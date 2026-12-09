@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { afterEach, describe, expect, it } from "vitest";
 import { LANGUAGE_CONSTRUCTION_ACTIVE_PROJECTION_RECIPE_ID, LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA, type LanguagePatternRecord } from "@scce/kernel";

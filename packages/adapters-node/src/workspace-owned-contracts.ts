@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import {canonicalStringify,resolveWorkspaceSourceOwnership,workspaceContractOwnerFromBinding,codeLanguageForPath,joinInformationLabels,WORKSPACE_CONTRACT_PROJECTION_SCHEMA,workspaceContractComponentRecipe,type EvidenceSpan,type SourceVersion,type ScceStorage,type WorkspaceRecord,type WorkspaceSourceFileRecord,type WorkspaceContractOwner,type WorkspaceContractReceipt,type WorkspaceContractProjection,type JsonValue} from "@scce/kernel";
 import {compileSourceOwnedContracts,type OwnedContractSnapshotFile} from "./source-owned-contract-compiler.js";

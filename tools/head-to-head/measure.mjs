@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 //
 // The measurement arithmetic of the head-to-head rig, separated from the clock, the server and the model so

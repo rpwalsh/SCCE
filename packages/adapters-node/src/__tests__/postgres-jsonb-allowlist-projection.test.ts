@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { afterEach, expect, it } from "vitest";
 import { REQUEST_SEED_FRAME_JSON_FIELDS, REQUEST_SEED_PATTERN_JSON_FIELDS, requestSeedLanguagePattern, type JsonValue } from "@scce/kernel";

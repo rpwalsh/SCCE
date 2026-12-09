@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 // Builds the evaluation site from recorded runs only: every number on the page is read from an artifact a tool wrote.
 //   node tools/build-parity-site.mjs [--out=artifacts/parity-site/index.html]

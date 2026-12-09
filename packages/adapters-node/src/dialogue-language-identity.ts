@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { canonicalStringify, joinInformationLabels, normalizeInformationLabel, LANGUAGE_IDENTITY_SCHEMA,
   type InformationLabel, type LanguageIdentityRecord } from "@scce/kernel";

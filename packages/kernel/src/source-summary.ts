@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { concentrationThreshold, corpusIdentityUnits } from "./corpus-identity.js";
 import { SENTENCE_BOUNDARY_SYMBOLS, collapseSurfaceWhitespace, splitSurfaceSentences } from "./surface-linguistics.js";

@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import {acquireSourceComputationConstructions,createHasher,canonicalStringify,SOURCE_COMPUTATION_CONSTRUCTION_SCHEMA as SCHEMA,SOURCE_COMPUTATION_CONSTRUCTION_RECIPE as RECIPE,SOURCE_COMPUTATION_SOURCE_SYSTEM as SYSTEM,type ConversationalConstructionDocument,type InformationLabel,type LanguagePatternProjection,type ScceStorage,type SourceVersionId,type TranscriptTurn} from "@scce/kernel";
 import {corpusSourceVersionIdFor} from "./language-corpus-trainer.js";

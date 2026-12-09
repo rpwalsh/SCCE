@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { induceLearnedConstructions, realizeLearnedSurface, CONVERSATION_INTERNAL_PROVENANCE_METHOD_ID,
   type AlignedSurfaceExample, type LearnedConstruction, type LearnedConstructionInduction } from "./language-construction.js";

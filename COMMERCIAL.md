@@ -71,6 +71,6 @@ layer where SCCE meets PostgreSQL, document parsers and tree-sitter.
 
 ## Getting a license
 
-Open an issue at [github.com/devgrrl/SCCE/issues](https://github.com/devgrrl/SCCE/issues)
+Open an issue at [github.com/rpwalsh/SCCE/issues](https://github.com/rpwalsh/SCCE/issues)
 with the label `licensing`, or contact the repository owner. Evaluation
 licenses are available.

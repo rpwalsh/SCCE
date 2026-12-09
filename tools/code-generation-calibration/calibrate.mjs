@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 //
 // What order should a code corpus be trained at, and how much should the corpus outweigh the file being edited?

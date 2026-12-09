@@ -77,3 +77,5 @@ Follow the [quickstart](QUICKSTART.md) to configure your local database, teach t
 | `packages/vscode` | Reviewed workspace integration |
 
 [Commercial licensing](COMMERCIAL.md) · [Source terms](LICENSE) · [Security](SECURITY.md)
+
+[![Ryan P. Walsh](.github/ryan-p-walsh.svg)](https://github.com/rpwalsh)

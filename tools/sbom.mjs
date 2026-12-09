@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 //
 // Generates docs/SBOM.json and docs/SBOM.md: every third-party component this repository declares or vendors, with the
@@ -235,7 +235,7 @@ const sbom = {
   },
   resolution,
   proprietary: {
-    holder: "Sarah M Walsh",
+    holder: "Ryan P. Walsh",
     statement: "SCCE's own source is proprietary and inspection-only; no right to use, copy, modify, distribute, sublicense, sell, or create derivative works is granted except by separate written agreement. See LICENSE.",
     thirdPartyDisclosure: "SCCE contains no open-source code of its own and does depend on third-party open-source components, listed below. The delivered system therefore contains open source; SCCE's own source is not open source."
   },

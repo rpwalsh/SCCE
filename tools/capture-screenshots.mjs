@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 // Captures the workbench against the running server with a headless Chromium (Edge or Chrome) driven over the
 // DevTools protocol: each shot opens the workbench with a `?q=` deep link, waits until the answer bubble is rendered

@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 export const CORPUS_SEGMENTATION_MIN_POOL_CONNECTIONS=2 as const;
 export interface CorpusSegmentationLeaseClient {

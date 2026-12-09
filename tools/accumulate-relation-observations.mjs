@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 // Relation promotion judges a relation by how many independent sources support it, but it only ever saw the
 // candidates of the ingestion run in hand -- so a corpus taken a batch at a time never reached that threshold

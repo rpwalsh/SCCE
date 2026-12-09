@@ -7,7 +7,7 @@ import concurrent.futures,hashlib,json,pathlib,re,shutil,urllib.request
 BASE=pathlib.Path(__file__).resolve().parent
 ROOT=BASE/'corpus-build'/'full-wikipedia';ROOT.mkdir(parents=True,exist_ok=True)
 HOST='https://dumps.wikimedia.org'
-HEADERS={'User-Agent':'SCCE-source-corpus-evaluation/1.0 (https://github.com/devgrrl/scce)'}
+HEADERS={'User-Agent':'SCCE-source-corpus-evaluation/1.0 (https://github.com/rpwalsh/scce)'}
 EDITIONS={'enwiki':'English','eswiki':'Spanish (Mexico uses this edition)','frwiki':'French','dewiki':'German','ptwiki':'Portuguese','itwiki':'Italian','nlwiki':'Dutch','ruwiki':'Russian','ukwiki':'Ukrainian','arwiki':'Arabic','hewiki':'Hebrew','hiwiki':'Hindi','guwiki':'Gujarati','bnwiki':'Bengali','zhwiki':'Chinese','kowiki':'Korean','jawiki':'Japanese','htwiki':'Haitian Creole','swwiki':'Swahili'}
 manifest={'schema':'scce.full_wikipedia_source_plan.v1','editions':{},'unavailable':{'tlhwiki':{'language':'Klingon','reason':'Wikimedia edition deleted/locked August2005 and moved offsite; no current Wikimedia multistream edition','source':'https://meta.wikimedia.org/wiki/History_of_the_Klingon_Wikipedia'}},'failures':[],'xmlDownloadsStarted':False,'indexesDownloaded':{}}
 if (ROOT/'manifest.json').exists():manifest=json.loads((ROOT/'manifest.json').read_text(encoding="utf-8"))

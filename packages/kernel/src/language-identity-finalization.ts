@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { LANGUAGE_IDENTITY_DISCOVERY_RECIPE, type LanguageIdentityRecord } from "./language-identity.js";
 import type { LanguageIdentityRuntime } from "./language-identity-runtime.js";

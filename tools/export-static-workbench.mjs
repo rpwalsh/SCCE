@@ -1,4 +1,4 @@
-// SCCE proprietary source. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE proprietary source. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Inspection only; no license is granted except by separate written agreement. See LICENSE.
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";

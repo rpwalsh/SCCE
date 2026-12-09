@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Resolve source/chunk blob bytes using the caller's connection, schema and transaction.
 import { createCanonicalBlobReader } from "../../packages/adapters-node/dist/canonical-evidence-text.js";
 

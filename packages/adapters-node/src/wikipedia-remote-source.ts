@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -42,7 +42,7 @@ export function createRemoteWikipediaReader(source: RemoteWikipediaSource, fetch
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     signal.throwIfAborted();
     const response = await fetchSource(source.url, { headers: { Range: `bytes=${start}-${endExclusive - 1}`,
-      "If-Match": source.etag, "Accept-Encoding": "identity", "User-Agent": "SCCE/3.0 (https://github.com/devgrrl/SCCE)" }, redirect: "error", signal });
+      "If-Match": source.etag, "Accept-Encoding": "identity", "User-Agent": "SCCE/3.0 (https://github.com/rpwalsh/SCCE)" }, redirect: "error", signal });
     try {
       if (response.status !== 206) throw new Error(`Remote Wikipedia requires HTTP 206; received ${response.status}`);
       if (response.headers.get("content-range") !== `bytes ${start}-${endExclusive - 1}/${source.byteLength}`) throw new Error("Remote Wikipedia Content-Range differs from the pinned source");

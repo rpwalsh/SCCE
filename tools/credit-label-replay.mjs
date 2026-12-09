@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Replays the 46 live credit episodes through the outcome label. Offline: the signals are the values
 // scce3_runtime.calibration_observations held on 2026-09-16, pasted as data. Reads no database.
 import { runtimeRewardTerms } from "../packages/kernel/dist/cognitive-credit.js";

@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { lexicalLookupUnits, LEXICAL_SENSE_SCHEMA, LEXICAL_SENSE_RECIPE, toJsonValue, type InformationLabel, type LexicalSense, type ScceStorage, type SourceVersionId } from "@scce/kernel";
 import { assertLexicalCorpusCapacity, persistLexicalCorpus } from "./lexical-corpus-store.js";

@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 // Which exported symbols the running system actually reaches, walked from the real entry points: server routes and
 // startup, the CLI, the production turn runtime, the kernel, the adapters, the VS Code extension, the workbench, and

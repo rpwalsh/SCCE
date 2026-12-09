@@ -21,7 +21,7 @@ def prepare(edition):
     if sha256.hexdigest() != index_record['sha256'] or sha1.hexdigest() != item['index']['providerSha1']:
         raise RuntimeError(f'{edition}: index differs from its pinned checksums')
     request = urllib.request.Request(item['xml']['url'], headers={
-        'User-Agent': 'SCCE-streaming-ingestion/1.0 (https://github.com/devgrrl/SCCE)',
+        'User-Agent': 'SCCE-streaming-ingestion/1.0 (https://github.com/rpwalsh/SCCE)',
         'Range': 'bytes=0-0', 'Accept-Encoding': 'identity',
     })
     with urllib.request.urlopen(request, timeout=30) as response:

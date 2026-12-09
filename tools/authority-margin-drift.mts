@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 // What 79f6136's rescaling did to the scoreMargin gates in production-turn-runtime, replayed offline over the
 // requirement fields recorded live on 2026-09-16. Run: pnpm --dir packages/kernel exec vite-node ../../tools/authority-margin-drift.mts

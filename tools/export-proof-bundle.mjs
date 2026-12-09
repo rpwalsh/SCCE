@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 // Exports the public proof bundle: recorded turns sliced from a kernel trace, the acceptance artifacts, the runtime
 // manifest and a source inventory. Everything written here is read back by a static viewer; nothing is computed
@@ -119,7 +119,7 @@ walkTests("packages");
 const manifest = {
   schema: "scce.proof.run_manifest.v1",
   generatedAt: new Date().toISOString(),
-  repository: { url: "https://github.com/devgrrl/SCCE", commit: sh("git rev-parse HEAD"), shortCommit: sh("git rev-parse --short HEAD"), branch: sh("git branch --show-current"), commitCount: Number(sh("git rev-list --count HEAD")), lastCommitDate: sh("git log -1 --format=%cI"), dirty: sh("git status --porcelain --untracked-files=no").length > 0 },
+  repository: { url: "https://github.com/rpwalsh/SCCE", commit: sh("git rev-parse HEAD"), shortCommit: sh("git rev-parse --short HEAD"), branch: sh("git branch --show-current"), commitCount: Number(sh("git rev-list --count HEAD")), lastCommitDate: sh("git log -1 --format=%cI"), dirty: sh("git status --porcelain --untracked-files=no").length > 0 },
   trace: { file: path.basename(traceFile), turns: index.length, firstTurnAt: turns[0]?.startedAt ?? null, lastTurnAt: turns[turns.length - 1]?.startedAt ?? null },
   environment: { node: process.version, platform: os.platform(), release: os.release(), arch: os.arch(), cpu: os.cpus()[0]?.model ?? null, cpuCount: os.cpus().length, totalMemoryGb: Math.round(os.totalmem() / 1e9), gpu: "none used; the runtime declares no GPU or accelerator dependency (see no-hidden-model-check.json and the dependency inventory)" },
   runtime: ready ? { ok: ready.ok, warmup: ready.warmup, postgres: { schema: ready.postgres?.database?.schema, schemaVersion: ready.postgres?.schemaVersion, tableCount: ready.postgres?.tableCount, countSemantics: ready.postgres?.countSemantics, tableCounts: ready.postgres?.tableCounts ?? null } } : null,

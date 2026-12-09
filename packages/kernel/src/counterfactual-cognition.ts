@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { GraphEdge, GraphNode, GraphSnapshot, Hasher, JsonValue, NodeId } from "./types.js";
 import { clamp01, createHasher, mean, normalizeVector, toJsonValue, weightedJaccard } from "./primitives.js";

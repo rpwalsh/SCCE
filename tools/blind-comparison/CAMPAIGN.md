@@ -7,7 +7,7 @@ For a current canonical public background-corpus inventory, use the read-only [p
 Start from a clean clone at the revision being evaluated, using Node.js `>=24.18.0 <25`, the repository's pinned pnpm version, and PostgreSQL. For example, before any freeze or secret selection:
 
 ```powershell
-git clone https://github.com/devgrrl/SCCE.git
+git clone https://github.com/rpwalsh/SCCE.git
 cd SCCE
 git checkout YOUR_EVALUATED_REVISION
 pnpm install --frozen-lockfile

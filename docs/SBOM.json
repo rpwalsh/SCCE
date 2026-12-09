@@ -31,7 +31,7 @@
   "workspaceCommit": "07c1dd7ed7c36692e753b97764ff6b86d2ef0e0e"
  },
  "proprietary": {
-  "holder": "Sarah M Walsh",
+  "holder": "Ryan P. Walsh",
   "statement": "SCCE's own source is proprietary and inspection-only; no right to use, copy, modify, distribute, sublicense, sell, or create derivative works is granted except by separate written agreement. See LICENSE.",
   "thirdPartyDisclosure": "SCCE contains no open-source code of its own and does depend on third-party open-source components, listed below. The delivered system therefore contains open source; SCCE's own source is not open source."
  },

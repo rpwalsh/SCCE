@@ -21,7 +21,7 @@ if target is None:raise SystemExit('Title absent from the pinned index: '+args.t
 end=(next_offset or edition['xml']['bytes'])-1
 length=end-target+1
 if length>128*1024*1024:raise SystemExit('Compressed block exceeds the explicit 128MiB acquisition safety bound')
-headers={'User-Agent':'SCCE-source-corpus-evaluation/1.0 (https://github.com/devgrrl/scce)','Range':f'bytes={target}-{end}','Accept-Encoding':'identity'}
+headers={'User-Agent':'SCCE-source-corpus-evaluation/1.0 (https://github.com/rpwalsh/scce)','Range':f'bytes={target}-{end}','Accept-Encoding':'identity'}
 request=urllib.request.Request(edition['xml']['url'],headers=headers)
 with urllib.request.urlopen(request,timeout=90) as response:
     if response.status!=206:raise RuntimeError('Provider did not honor byte Range; full-file response rejected before reading')

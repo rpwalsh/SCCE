@@ -1,4 +1,4 @@
-// SCCE. Copyright (c) 2026 Sarah M Walsh. All rights reserved.
+// SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 export const LANGUAGE_TRAINING_BATCH_RECIPE_ID = "kernel.language_training_batch.v8" as const;
 export const CREATIVE_SOURCE_UTTERANCE_RECIPE_ID = "kernel.creative_source_utterance.v1" as const;
