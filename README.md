@@ -8,6 +8,8 @@ Your material becomes persistent memory the engine can work with. Add sources, a
 
 The engine runs on your CPU, with PostgreSQL holding durable memory. Local operation has no per-token inference bill and requires no external model API or GPU.
 
+[Visit the SCCE project site at rpwalsh.com](https://rpwalsh.com/)
+
 ## Your knowledge, working together
 
 | Bring to SCCE | Put it to work |
