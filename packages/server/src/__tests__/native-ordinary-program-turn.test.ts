@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { createScceKernel, createInMemoryDialogueMemoryStore, createHasher, codeRequestSignal, programValidationApprovalInput, type ProgramGraph, type BuildTestResult, type CapabilityPlan, type ConstructGraph, type EpisodeId,
+import { createInMemoryDialogueMemoryStore, createHasher, codeRequestSignal, programValidationApprovalInput, type ProgramGraph, type BuildTestResult, type CapabilityPlan, type ConstructGraph, type EpisodeId,
   type UserModelClaimRecord, type TaskResumptionSnapshotRecord } from "@scce/kernel";
 import { storageFixtureForEvaluation } from "../../../kernel/src/__tests__/evidence-promotion-evaluation-fixture.js";
+import { createCapabilityTestKernel as createScceKernel } from "../../../kernel/src/__tests__/fixtures/capability-runtime.js";
 import { validateOwnerProgramLocalValidation } from "../../../kernel/src/program-local-validation.js";
 import { programResponseReadiness } from "../program-response-readiness.js";
 import { createApprovalSession } from "../../../adapters-node/src/approval-session.js";
