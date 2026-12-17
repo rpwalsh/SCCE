@@ -521,6 +521,7 @@ interface JudgeRequirementSample {
   requirementFeatures: Record<string, number>;
   qualityPositive: Record<JudgeRequirementQualityKey, number>;
   outcome: boolean;
+  taskClass: string;
 }
 
 function judgeRequirementSamplesFromObservations(observations: readonly CalibrationObservationRecord[]): JudgeRequirementSample[] {
@@ -533,7 +534,7 @@ function judgeRequirementSamplesFromObservations(observations: readonly Calibrat
     const requirementFeatures = numericRecordFromJson(metadata.requirementFeatures, requirementFeatureIds);
     const qualityPositive = numericRecordFromJson(metadata.qualityPositive, JUDGE_REQUIREMENT_QUALITY_KEYS);
     if (!requirementFeatures || !qualityPositive) continue;
-    samples.push({ requirementFeatures, qualityPositive: qualityPositive as Record<JudgeRequirementQualityKey, number>, outcome: observation.outcome });
+    samples.push({ requirementFeatures, qualityPositive: qualityPositive as Record<JudgeRequirementQualityKey, number>, outcome: observation.outcome, taskClass: observation.taskClass || CALIBRATION_TASK_CLASS_IDS.generalCognition });
   }
   return samples;
 }
@@ -581,6 +582,29 @@ export function buildJudgeRequirementModels(input: {
   const samples = judgeRequirementSamplesFromObservations(input.observations);
   const minSamples = Math.max(1, input.minSamples ?? 24);
   if (samples.length < minSamples) return {};
+  // Per-task-class fits where a class has enough of its own outcomes, plus
+  // the pooled fit under general cognition as the fallback every class can
+  // shrink toward. Pooling everything into one model taught code turns and
+  // creative turns the same weights; fitting per class on a handful of
+  // samples would be noise, hence the same minSamples bar per class.
+  const models: Record<string, JudgeRequirementModel> = {};
+  const pooled = fitJudgeRequirementModel(samples, CALIBRATION_TASK_CLASS_IDS.generalCognition, input);
+  if (pooled) models[CALIBRATION_TASK_CLASS_IDS.generalCognition] = pooled;
+  for (const taskClass of [...new Set(samples.map(sample => sample.taskClass))].sort()) {
+    if (taskClass === CALIBRATION_TASK_CLASS_IDS.generalCognition) continue;
+    const classSamples = samples.filter(sample => sample.taskClass === taskClass);
+    if (classSamples.length < minSamples) continue;
+    const model = fitJudgeRequirementModel(classSamples, taskClass, input);
+    if (model) models[taskClass] = model;
+  }
+  return models;
+}
+
+function fitJudgeRequirementModel(
+  samples: readonly JudgeRequirementSample[],
+  taskClass: string,
+  input: { l2?: number; iterations?: number; learningRate?: number; createdAt?: number; clock?: Clock; observations: readonly CalibrationObservationRecord[] }
+): JudgeRequirementModel | undefined {
   const l2 = Math.max(0, input.l2 ?? 0.01);
   const iterations = Math.max(1, Math.min(2_000, Math.floor(input.iterations ?? 320)));
   const learningRate = Math.max(1e-4, Math.min(1, input.learningRate ?? 0.15));
@@ -604,24 +628,27 @@ export function buildJudgeRequirementModels(input: {
   }
   const trainingLoss = judgeRequirementLoss({ samples, coefficients, l2 });
   const createdAt = resolveCreatedAt(input.createdAt, input.clock, latestCreatedAt(input.observations));
-  const modelBody = { taskClass: CALIBRATION_TASK_CLASS_IDS.generalCognition, coefficients, sampleCount: samples.length, trainingLoss };
+  const modelBody = { taskClass, coefficients, sampleCount: samples.length, trainingLoss };
   const modelHash = hashText(canonicalStringify(modelBody));
-  const model: JudgeRequirementModel = {
+  return {
     schema: "scce.judge_requirement_model.v1",
     id: `judge.requirement.model.${modelHash}`,
-    taskClass: CALIBRATION_TASK_CLASS_IDS.generalCognition,
+    taskClass,
     coefficients,
     sampleCount: samples.length,
     trainingLoss,
     modelHash,
     createdAt
   };
-  return { [CALIBRATION_TASK_CLASS_IDS.generalCognition]: model };
 }
 
 export function judgeRequirementModelFor(input: { modelSet?: CalibrationModelSet; taskClass?: string }): JudgeRequirementModel | undefined {
   if (!input.modelSet) return undefined;
-  return input.modelSet.judgeRequirementModels?.[input.taskClass ?? CALIBRATION_TASK_CLASS_IDS.generalCognition];
+  const models = input.modelSet.judgeRequirementModels;
+  if (!models) return undefined;
+  // Exact class fit when one earned its samples; otherwise the pooled fit.
+  return models[input.taskClass ?? CALIBRATION_TASK_CLASS_IDS.generalCognition]
+    ?? models[CALIBRATION_TASK_CLASS_IDS.generalCognition];
 }
 
 /**
@@ -665,6 +692,7 @@ export function judgeRequirementObservation(input: {
   requirement: TurnRequirementField;
   qualityPositive: Record<JudgeRequirementQualityKey, number>;
   outcome: boolean;
+  taskClass?: string;
   sourceTraceId?: string;
   sourceRecordId?: string;
   createdAt?: number;
@@ -674,7 +702,7 @@ export function judgeRequirementObservation(input: {
   return calibrationObservationRecord({
     calibrationId: CALIBRATION_IDS.judgeRequirementWeights,
     subsystemId: CALIBRATION_SUBSYSTEM_IDS.candidate,
-    taskClass: CALIBRATION_TASK_CLASS_IDS.generalCognition,
+    taskClass: input.taskClass ?? CALIBRATION_TASK_CLASS_IDS.generalCognition,
     rawScore: mean(JUDGE_REQUIREMENT_QUALITY_KEYS.map(key => input.qualityPositive[key])),
     outcome: input.outcome,
     finalOutcome: input.outcome ? "outcome.positive" : "outcome.negative",

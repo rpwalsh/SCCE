@@ -106,6 +106,6 @@ export function admitConnectorCall(input: ConnectorAdmissionInput): ConnectorAdm
     quota,
     phase: connectorPhaseFor(input.mutates),
     policy: input.policy,
-    temporaryOperatorGrant: input.approved
+    approved: input.approved
   });
 }

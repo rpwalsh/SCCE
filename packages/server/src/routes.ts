@@ -6,11 +6,11 @@ import { encodeProgramArtifactWire, programTaskArtifactsBound, restoreFetchedCap
 import { connectorOperationIdentity, executeConnectorOperation } from "@scce/adapters-node";
 import {pendingProgramValidationApproval} from "./program-validation-approval.js";
 import path from "node:path";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpath, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import { acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, automaticWebAcquisitionEnabled, completeInitialSourceBrainFromOssReport, publicNetworkAcquisitionEnabled, collectRepoFilesForCognition, prepareWorkspaceCodeCommand, runWorkspaceCodeCommand, createDockerSandboxPatchValidationProvider, createNodeRuntime, createWorkspaceRuntime, diagnoseDocumentTools, executeWorkspacePatchTransaction, resolveSecret, runStructuredPatchValidation, trustedHostPatchValidationProvider, DEFAULT_WORKSPACE_PATCH_VALIDATION_POLICY_ID, DOCKER_WORKSPACE_PATCH_VALIDATION_POLICY_ID, validateStructuredPatchValidationPolicy, verifiedCompilerPlansForTurn, WorkspacePatchTransactionError, DEFAULT_WEB_REQUESTS_PER_MINUTE, type GithubOssAcquisitionOptions, type GithubOssAcquisitionReport, type readScceRuntimeConfig, type StructuredPatchValidationPolicy, type StructuredPatchValidationProvider, type WorkspaceCodingPatchPlanningInput, type WorkspaceCodingPatchPlanningResult, type WorkspacePatchPlanningInput, type WorkspaceRuntimeOptions, applySetting, settingsView, listLocalModels, downloadModel, removeLocalModel, formatBytes, validateGithubCommitSha, validateGithubPublicRepositoryUrl } from "@scce/adapters-node";
+import { acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, automaticWebAcquisitionEnabled, completeInitialSourceBrainFromOssReport, publicNetworkAcquisitionEnabled, collectRepoFilesForCognition, prepareWorkspaceCodeCommand, runWorkspaceCodeCommand, createDockerSandboxPatchValidationProvider, createNodeRuntime, createWorkspaceRuntime, diagnoseDocumentTools, executeWorkspacePatchTransaction, runStructuredPatchValidation, trustedHostPatchValidationProvider, DEFAULT_WORKSPACE_PATCH_VALIDATION_POLICY_ID, DOCKER_WORKSPACE_PATCH_VALIDATION_POLICY_ID, validateStructuredPatchValidationPolicy, verifiedCompilerPlansForTurn, WorkspacePatchTransactionError, DEFAULT_WEB_REQUESTS_PER_MINUTE, type GithubOssAcquisitionOptions, type GithubOssAcquisitionReport, type readScceRuntimeConfig, type StructuredPatchValidationPolicy, type StructuredPatchValidationProvider, type WorkspaceCodingPatchPlanningInput, type WorkspaceCodingPatchPlanningResult, type WorkspacePatchPlanningInput, type WorkspaceRuntimeOptions, applySetting, settingsView, listLocalModels, downloadModel, removeLocalModel, formatBytes, validateGithubCommitSha, validateGithubPublicRepositoryUrl } from "@scce/adapters-node";
 import type { BenchmarkInput, CausalAnalysisRequest, CausalDiscoveryRequest, CausalAssumptionDag, CausalAssumptionEdge, CausalObservation, ConversationTurnRecord, DialogueInterpretationCorrectionInput, EventLedger, GraphSlice, IdentificationDesign, IngestInput, InspectionTarget, JsonValue, NodeId, OwnerInput, PatchTransactionPlan, ProgramGraph, RequestedAuthority, SourceAdmissionContext, SourceTrust, StorageStatusOptions, TrainInput, TurnDialogueBridge, TurnResult } from "@scce/kernel";
 import {
   behaviorRoleExecutionGraphInputFromTaskConstraintGraph, createProgramBehaviorValidationLedger, PROGRAM_BEHAVIOR_VALIDATION_PLAN_BINDING_SCHEMA, curriculumItemFromPlan,
@@ -32,6 +32,14 @@ import { createLocalGraphqlHandler, type LocalGraphqlHandler, type OperationDocu
 import type { VscodeApplication } from "./graphql-schema.js";
 import { readWorkbenchAsset } from "./workbench-assets.js";
 import { SourceApplication } from "./source-application.js";
+import { ROUTES, routeFor } from "./route-manifest.js";
+import { HttpError, httpStatusOf } from "./http-error.js";
+import { allowedPagesOrigin, assertAuthorizedRequest, assertHostAllowed, isLoopbackAddress, isSameRequestOrigin } from "./http-auth.js";
+import { declineViewFromDetail } from "./decline.js";
+import { openApiFromRoutes } from "./openapi.js";
+
+export { ROUTES } from "./route-manifest.js";
+export { HttpError } from "./http-error.js";
 
 export interface ApiContext {
   /** Path of scce.config.json; settings routes write back through the shared schema. */
@@ -49,6 +57,8 @@ export interface ApiContext {
   githubOssAcquisition?: (input: GithubOssAcquisitionOptions) => Promise<GithubOssAcquisitionReport>;
   /** Exact HTTPS origins allowed to reach this loopback API from a static Pages UI. */
   pagesOrigins?: readonly string[];
+  /** Extra Host header values to allow beyond loopback and the configured server host (SCCE_ALLOWED_HOSTS). */
+  allowedHosts?: readonly string[];
 }
 
 type LoadedConfig = Awaited<ReturnType<typeof readScceRuntimeConfig>>;
@@ -115,98 +125,6 @@ interface ProductionTurnDeadline {
   readonly deadlineMonotonicMs: number;
 }
 
-export const ROUTES = [
-  { method: "POST", path: "/api/graphql", label: "local GraphQL application", mutates: true, requiresDb: true },
-  { method: "GET", path: "/", label: "workbench", mutates: false, requiresDb: false },
-  { method: "GET", path: "/health", label: "health", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/manifest", label: "api manifest", mutates: false, requiresDb: false },
-  { method: "GET", path: "/api/settings", label: "settings view", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/settings", label: "settings update", mutates: true, requiresDb: false },
-  { method: "GET", path: "/api/models", label: "local models", mutates: true, requiresDb: false },
-  { method: "GET", path: "/api/learning/held", label: "material held for owner review", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/learning/review", label: "confirm or reject held material", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/learning/curriculum", label: "self-proposed learning awaiting consent", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/learning/pursue", label: "consent to a curriculum item and learn it", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/learning/about-me", label: "what the system has recorded about its owner", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/learning/forget", label: "withdraw one recorded claim for good", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/models/download", label: "model download (explicit)", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/models/remove", label: "model remove", mutates: true, requiresDb: false },
-  { method: "GET", path: "/api/brain/status", label: "brain status", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/language/finalization", label: "language identity finalization", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/ready", label: "readiness", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/db/init", label: "database initialize", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/db/migrate", label: "database migrate", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/executive/resume", label: "executive resume plan", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/executive/run", label: "run or resume an approved local task goal", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/db/verify", label: "database verify", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/db/stats", label: "database stats", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/tools", label: "tool diagnostics", mutates: false, requiresDb: false },
-  { method: "GET", path: "/api/session/approvals", label: "session approvals", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/session/approve", label: "approve pending capability", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/session/reject", label: "reject pending capability", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/session/operator-grant", label: "toggle temporary operator grant", mutates: true, requiresDb: false },
-  { method: "GET", path: "/api/connectors/quota", label: "connector quota", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/search", label: "web search", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/fetch", label: "web fetch", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/search", label: "outlook search mail", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/read", label: "outlook read mail", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/draft", label: "outlook create draft", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/send", label: "outlook send draft", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/calendar", label: "outlook read calendar", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/calendar/create", label: "outlook create calendar event", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/calendar/rollback", label: "roll back a created calendar event", mutates: true, requiresDb: false },
-  { method: "POST", path: "/api/connectors/outlook/contacts", label: "outlook read contacts", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/youtube/search", label: "youtube search", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/youtube/video", label: "youtube video metadata", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/youtube/channel", label: "youtube channel metadata", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/youtube/comments", label: "youtube comments", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/connectors/telephone/call", label: "telephone call", mutates: true, requiresDb: false },
-  { method: "GET", path: "/api/config/public", label: "public config", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/ingest", label: "ingest", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/ingest/github", label: "public GitHub OSS ingest", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/codebase/ingest", label: "codebase ingest", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/workspace/init", label: "workspace initialize", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/workspace/ingest", label: "workspace ingest", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/workspace/actions/register", label: "register bounded workspace actions", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/workspace/sources", label: "workspace sources", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/workspace/ask", label: "workspace ask", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/workspace/outcome", label: "workspace answer outcome", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/workspace/patch/plan", label: "workspace patch plan", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/workspace/patch/plan/request", label: "workspace coding request plan", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/workspace/patch", label: "workspace patch transaction", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/workspace/code/validation-policies", label: "workspace code validation policies", mutates: false, requiresDb: false },
-  { method: "POST", path: "/api/workspace/code", label: "workspace code edit", mutates: true, requiresDb: false },
-  // These legacy GET handlers persist workspace/report records. The manifest
-  // advertises that side effect so clients cannot mistake them for read-only.
-  { method: "GET", path: "/api/project/summary", label: "project summary", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/project/map", label: "project map", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/project/symbols", label: "project symbols", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/project/gaps", label: "project gaps", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/project/contradictions", label: "project contradictions", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/project/tasks", label: "project tasks", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/reports/brief", label: "workspace brief", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/reports/patch-plan", label: "workspace patch plan", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/reports/handoff", label: "workspace handoff", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/reports/review", label: "workspace review", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/train", label: "train", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/causal/analyze", label: "identified causal analysis", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/causal/discover", label: "temporal causal discovery", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/turn", label: "turn", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/turn/outcome", label: "turn dialogue outcome", mutates: true, requiresDb: true },
-  { method: "POST", path: "/api/turn/graded", label: "turn graded outcome", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/turn/task/:id", label: "long-running turn status", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/turn/task/:id/stream", label: "long-running turn stream", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/turn/task/:id/surface", label: "turn surface projection", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/turn/task/:id/cancel", label: "cancel long-running turn", mutates: true, requiresDb: true },
-  { method: "GET", path: "/api/turn/:id", label: "turn lookup", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/inspect/brain", label: "inspect brain", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/inspect/alpha", label: "inspect persisted alpha traces", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/inspect/grammar", label: "inspect learned construction grammar", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/inspect/import/:id", label: "inspect import", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/inspect", label: "inspect", mutates: false, requiresDb: true },
-  { method: "GET", path: "/api/replay/:episodeId", label: "replay", mutates: false, requiresDb: true },
-  { method: "POST", path: "/api/benchmark", label: "benchmark", mutates: true, requiresDb: true }
-];
 
 export async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, context: ApiContext): Promise<void> {
   const requestId = req.headers["x-request-id"]?.toString() ?? randomUUID();
@@ -216,6 +134,7 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
   const trace = (globalThis as any).__sccTrace;
   if (trace) traceEvent(trace, { stage: 'api.request', label: req.method + ' ' + (req.url ?? '/') });
   try {
+    assertHostAllowed(req, context);
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const pagesOrigin = allowedPagesOrigin(req, context);
     if (req.headers.origin && !isSameRequestOrigin(req) && !pagesOrigin) throw new HttpError(403, "browser origin is not configured for SCCE Pages access");
@@ -246,7 +165,6 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
       return;
     }
     if (url.pathname === "/api/graphql") {
-      if (!isLoopbackAddress(url.hostname.replace(/^\[|\]$/gu, "")) && !bearerAuthorized(req, context.config)) throw new HttpError(403, "GraphQL host must be loopback or authenticated");
       if (req.method !== "POST") throw new HttpError(405, "GraphQL uses POST");
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) throw new HttpError(415, "GraphQL requires application/json");
       const body = await readBody(req, Math.min(context.maxBodyBytes ?? 65_536, 65_536));
@@ -300,13 +218,17 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
       return;
     }
     error = domainHttpError(error);
-    const status = error instanceof HttpError ? error.status : 500;
+    const status = httpStatusOf(error);
+    const detail = error instanceof HttpError ? error.detail : undefined;
+    // A decline is an answer: the typed record stays in `detail`, its human rendering rides alongside.
+    const decline = declineViewFromDetail(detail);
     const body = {
       ok: false,
       requestId,
       error: error instanceof Error ? error.message : String(error),
       status,
-      ...(error instanceof HttpError && error.detail !== undefined ? { detail: error.detail } : {})
+      ...(detail !== undefined ? { detail } : {}),
+      ...(decline ? { decline } : {})
     };
     send(res, status, JSON.stringify(body, null, 2), "application/json; charset=utf-8", { requestId, started });
     if (trace) traceEvent(trace, { stage: 'runtime.error', label: `${status} ${req.method} ${req.url}`, durationMs: Date.now() - started, warnings: [String(error)] });
@@ -610,7 +532,16 @@ async function executeWorkspaceCodeEdit(context: ApiContext, value: Record<strin
     maxAttempts: attempts, informationAccess: context.config.security?.informationAccess,
     ...(validationPolicy ? { projectValidation: { policy: validationPolicy, provider: validationProvider } } : {}) };
   const prepared = await prepareWorkspaceCodeCommand(command);
-  const approvalInput = { ...(targetPath ? { path: targetPath } : { workspaceScope: prepared.scope }), request,
+  // The diff does not exist until the proposer runs, so approval binds the
+  // exact base state it will diff against: the target file's content hash
+  // (explicit path) or the prepared scope's manifest/graph hashes and
+  // writable paths (project mode). If the base moves, the approval no
+  // longer matches and the operator is asked again -- an approval of
+  // "edit this file" is not an approval of whatever it later contains.
+  const baseContentHash = targetPath
+    ? `sha256:${createHash("sha256").update(await readFile(path.resolve(workspaceRoot, targetPath))).digest("hex")}`
+    : undefined;
+  const approvalInput = { ...(targetPath ? { path: targetPath, baseContentHash } : { workspaceScope: prepared.scope }), request,
     ...(validationPolicy ? { validationPolicyId, validationBinding: workspacePatchValidationApprovalBinding(validationPolicy, validationProvider) } : {}) };
   if (!approved(context, "workspace.code", approvalInput)) {
     const pending = context.runtime.approvals.requestApproval({ capabilityId: "workspace.code", input: toJsonValue(approvalInput), reason: "operator-approval-required" });
@@ -634,113 +565,6 @@ async function executeWorkspaceCodeEdit(context: ApiContext, value: Record<strin
     ...(execution.projectVerification ? { projectVerification: execution.projectVerification } : {}) };
 }
 
-function assertAuthorizedRequest(req: http.IncomingMessage, url: URL, context: ApiContext): void {
-  const route = routeFor(req.method ?? "GET", url.pathname);
-  if (url.pathname.startsWith("/api/") && isConfiguredPagesRequest(req, context)) {
-    if (!bearerAuthorized(req, context.config)) throw new HttpError(401, "a bearer token is required for SCCE Pages access");
-    return;
-  }
-  if (!requiresApiAuth(url.pathname, route)) return;
-  if (isLocalRequest(req)) return;
-  if (bearerAuthorized(req, context.config)) return;
-  throw new HttpError(401, "authentication required for SCCE API route");
-}
-
-function allowedPagesOrigin(req: http.IncomingMessage, context: ApiContext): string | undefined {
-  const supplied = req.headers.origin;
-  if (!supplied) return undefined;
-  const origin = Array.isArray(supplied) ? supplied[0] : supplied;
-  const allowed = context.pagesOrigins ?? configuredPagesOrigins();
-  return allowed.includes(origin) && isExactHttpsOrigin(origin) ? origin : undefined;
-}
-
-function configuredPagesOrigins(): readonly string[] {
-  return (process.env.SCCE_PAGES_ORIGINS ?? "").split(",").map(value => value.trim()).filter(isExactHttpsOrigin);
-}
-
-function isExactHttpsOrigin(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" && parsed.origin === value && parsed.pathname === "/" && !parsed.search && !parsed.hash;
-  } catch {
-    return false;
-  }
-}
-
-function isConfiguredPagesRequest(req: http.IncomingMessage, context: ApiContext): boolean {
-  const origin = allowedPagesOrigin(req, context);
-  if (!origin) return false;
-  return !isSameRequestOrigin(req);
-}
-
-function isSameRequestOrigin(req: http.IncomingMessage): boolean {
-  const supplied = req.headers.origin;
-  const origin = Array.isArray(supplied) ? supplied[0] : supplied;
-  const host = String(req.headers.host ?? "");
-  return origin === `http://${host}` || origin === `https://${host}`;
-}
-
-function isLoopbackAddress(address: string | undefined): boolean {
-  const normalized = address?.replace(/^::ffff:/u, "").toLowerCase();
-  return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
-}
-
-function requiresApiAuth(pathname: string, route: (typeof ROUTES)[number] | undefined): boolean {
-  if (!pathname.startsWith("/api/")) return false;
-  if (pathname === "/api/manifest" || pathname === "/api/ready" || pathname === "/api/config/public") return false;
-  if (route?.mutates) return true;
-  return pathname.startsWith("/api/db/")
-    || pathname === "/api/tools"
-    || pathname.startsWith("/api/connectors/")
-    || pathname.startsWith("/api/session/")
-    || pathname.startsWith("/api/workspace/")
-    || pathname.startsWith("/api/project/")
-    || pathname.startsWith("/api/reports/")
-    || pathname.startsWith("/api/inspect")
-    || pathname.startsWith("/api/replay/")
-    || pathname.startsWith("/api/turn/");
-}
-
-function routeFor(method: string, pathname: string): (typeof ROUTES)[number] | undefined {
-  return ROUTES.find(route => route.method === method && routePathMatches(route.path, pathname));
-}
-
-function routePathMatches(routePath: string, pathname: string): boolean {
-  if (routePath === pathname) return true;
-  const routeParts = routePath.split("/").filter(Boolean);
-  const pathParts = pathname.split("/").filter(Boolean);
-  if (routeParts.length !== pathParts.length) return false;
-  return routeParts.every((part, index) => part.startsWith(":") || part === pathParts[index]);
-}
-
-function isLocalRequest(req: http.IncomingMessage): boolean {
-  const address = req.socket.remoteAddress?.replace(/^::ffff:/u, "") ?? "";
-  return address === "127.0.0.1" || address === "::1" || address === "localhost";
-}
-
-function bearerAuthorized(req: http.IncomingMessage, config: LoadedConfig): boolean {
-  const expectedRaw = config.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN || "";
-  if (!expectedRaw) return false;
-  const supplied = authorizationBearer(req.headers.authorization);
-  if (!supplied) return false;
-  const expected = expectedRaw.startsWith("enc:v1:")
-    ? resolveSecret(expectedRaw, config, "SCCE API bearer token")
-    : expectedRaw;
-  return timingSafeStringEqual(supplied, expected);
-}
-
-function authorizationBearer(value: string | string[] | undefined): string | undefined {
-  const raw = Array.isArray(value) ? value[0] : value;
-  const match = /^Bearer\s+(.+)$/iu.exec(raw ?? "");
-  return match?.[1]?.trim();
-}
-
-function timingSafeStringEqual(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 async function dispatch(
   req: http.IncomingMessage,
   url: URL,
@@ -748,7 +572,7 @@ async function dispatch(
   requestTiming: RequestTiming,
   preloadedBody?: unknown
 ): Promise<{ status: number; body: string; contentType: string }> {
-  if (req.method === "GET" && url.pathname === WORKBENCH_MODEL_ROUTE) return await workbenchModelModule();
+  if (req.method === "GET" && (url.pathname === WORKBENCH_MODEL_ROUTE || url.pathname === "/ui/decline.js")) return await workbenchModelModule(url.pathname);
   if (req.method === "GET" && url.pathname === "/health") {
     const status = { verify: await context.runtime.storage.verify() };
     const ok = healthOk(status);
@@ -757,7 +581,10 @@ async function dispatch(
   if (req.method === "GET" && url.pathname === "/api/manifest") {
     // What code repair this build actually supports, with its own stated limits, is part of the contract a client
     // needs before it composes a request. The descriptor set existed and was published nowhere.
-    return json({ routes: ROUTES, serverUrl: context.config.server.url, programRepairFamilies: SUPPORTED_PROGRAM_REPAIR_FAMILIES });
+    return json({ routes: ROUTES, serverUrl: context.config.server.url, programRepairFamilies: SUPPORTED_PROGRAM_REPAIR_FAMILIES, openapi: "/api/openapi.json" });
+  }
+  if (req.method === "GET" && url.pathname === "/api/openapi.json") {
+    return json(openApiFromRoutes(ROUTES, context.config.server.url));
   }
   if (req.method === "GET" && url.pathname === "/api/brain/status") return json(await context.runtime.kernel.inspect("brain"));
   if (req.method === "GET" && url.pathname === "/api/language/finalization") return json(await context.runtime.kernel.languageIdentityManifest());
@@ -832,7 +659,10 @@ async function dispatch(
   }
   if (req.method === "POST" && url.pathname === "/api/session/operator-grant") {
     const body = requireFields(await readBody(req, context.maxBodyBytes), ["enabled"]);
-    return json(context.runtime.approvals.setTemporaryOperatorGrant(Boolean(body.enabled)));
+    return json(context.runtime.approvals.setTemporaryOperatorGrant(Boolean(body.enabled), {
+      ...(Array.isArray(body.capabilityIds) ? { capabilityIds: body.capabilityIds.map(String) } : {}),
+      ...(Number.isFinite(Number(body.ttlMs)) && body.ttlMs !== undefined ? { ttlMs: Number(body.ttlMs) } : {})
+    }));
   }
   if (req.method === "GET" && url.pathname === "/api/connectors/quota") return json(context.runtime.connectors.audit());
   if (req.method === "POST" && url.pathname === "/api/connectors/search") {
@@ -4773,8 +4603,12 @@ function splitContactList(value: string): string[] {
 }
 
 /** The workbench page imports its state model as a module; it is served from the built UI package beside the page itself. */
-async function workbenchModelModule(): Promise<{ status: number; body: string; contentType: string }> {
-  const source = await readFile(workbenchModelModulePath(), "utf8").catch(() => undefined);
+async function workbenchModelModule(pathname: string): Promise<{ status: number; body: string; contentType: string }> {
+  // workbench-model.js imports ./decline.js; both are served from the built UI package.
+  const file = pathname === "/ui/decline.js"
+    ? path.join(path.dirname(workbenchModelModulePath()), "decline.js")
+    : workbenchModelModulePath();
+  const source = await readFile(file, "utf8").catch(() => undefined);
   if (source === undefined) return json({ error: "workbench model module is not built" }, 503);
   return { status: 200, body: source, contentType: "text/javascript; charset=utf-8" };
 }
@@ -4989,15 +4823,18 @@ async function streamTurnResponse(input: {
     error = domainHttpError(error);
     const current = await registry.get(task.taskId);
     if (current?.status !== "cancelled") {
-      const status = error instanceof HttpError ? error.status : 500;
+      const status = httpStatusOf(error);
       registry.append(task.taskId, {
         type: "error",
         requestId,
         status,
         elapsedMs: performance.now() - requestTiming.startedMonotonicMs,
         error: error instanceof Error ? error.message : String(error),
-        // A withheld turn is typed data, not a message: the stream must hand it on as the JSON path does.
-        ...(error instanceof HttpError && error.detail !== undefined ? { detail: error.detail } : {})
+        // A withheld turn is typed data, not a message: the stream must hand it on as the JSON path does,
+        // with the same human decline rendering the JSON error envelope carries.
+        ...(error instanceof HttpError && error.detail !== undefined ? { detail: error.detail } : {}),
+        ...(declineViewFromDetail(error instanceof HttpError ? error.detail : undefined)
+          ? { decline: declineViewFromDetail(error instanceof HttpError ? error.detail : undefined) as unknown as JsonValue } : {})
       });
     }
   } finally {
@@ -5199,13 +5036,6 @@ function send(res: http.ServerResponse, status: number, body: string, type: stri
 function domainHttpError(error: unknown): unknown {
   const readiness = unsupportedProgramResponseReadiness(error);
   return readiness ? new HttpError(422, "runtime.declined.program_not_ready", toJsonValue(readiness)) : error;
-}
-
-class HttpError extends Error {
-  // `detail` carries typed runtime data (never an assistant surface) so a client can render its own message.
-  constructor(readonly status: number, message: string, readonly detail?: JsonValue) {
-    super(message);
-  }
 }
 
 function modelDirectoryForConfig(config: ApiContext["config"]): string {

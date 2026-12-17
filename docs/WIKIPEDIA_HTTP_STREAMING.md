@@ -1,5 +1,19 @@
 # Wikipedia ingestion over HTTP ranges
 
+> Status as of 2026-12-16, revision `5fb7b3e`: the remote-source reader
+> exists in code (`packages/adapters-node/src/wikipedia-remote-source.ts`)
+> and is wired into the Wikipedia ingestor
+> (`packages/adapters-node/src/wikipedia.ts` resolves a `.remote.json`
+> descriptor and constructs the range reader), with unit tests in
+> `wikipedia-remote-source.test.ts`. What has **not** been established is
+> an end-to-end remote ingestion run against a real Wikimedia dump
+> producing a qualified brain; the guarantees below describe the code's
+> contract, not a completed production run. Treat a first real remote run
+> as a qualification run and record it. For a bounded first corpus, a
+> local dump is the simpler path — e.g. Simple English Wikipedia
+> (simplewiki) pages-articles is roughly 392 MB compressed, small enough
+> to download whole and ingest locally with no range machinery.
+
 The existing Wikipedia V3 ingestor can read a pinned Wikimedia multistream source through a small `.remote.json` descriptor. It keeps the matching index locally, requests one indexed compressed block at a time, and passes that block to the existing bzip2 decoder, page parser, training journal and PostgreSQL transaction path. It does not write a complete XML dump locally or require GitHub Actions.
 
 Existing local XML/bzip2 archives use the same CLI and parser directly. Pass their paths and matching indexes; no acquisition script or HTTP descriptor is needed.
@@ -35,7 +49,7 @@ The descriptor's filename retains the original dump name and appends `.remote.js
 Build the repository, then use the existing CLI:
 
 ```sh
-npm run build
+pnpm build
 node packages/cli/dist/index.js --config scce.config.json ingest wiki /absolute/path/htwiki-20261101-pages-articles-multistream.xml.bz2.remote.json --index=/absolute/path/htwiki-20261101-pages-articles-multistream-index.txt.bz2
 ```
 

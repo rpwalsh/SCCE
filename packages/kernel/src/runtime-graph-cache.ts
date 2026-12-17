@@ -219,3 +219,132 @@ export function uniqueById<T extends { id: unknown }>(values: readonly T[]): T[]
   }
   return [...byId.values()];
 }
+
+/**
+ * Graph slice cache (item 45).
+ *
+ * The retrieval layer's slice cache was a bare Map: entries never expired
+ * (an empty slice cached before ingestion was served forever in-process --
+ * one concrete way a small brain keeps declining after it learns), eviction
+ * rescanned every entry on each insert, and callers received the cached
+ * object itself, so one turn mutating its slice poisoned every later hit.
+ *
+ * This cache is LRU by Map order (O(1) touch/evict), byte- and entry-
+ * bounded, TTL-expiring with a shorter TTL for empty (negative) slices,
+ * and copy-on-read at the array level: node/edge/evidence objects are
+ * shared (they are treated as immutable records), but the containers a
+ * caller might sort, splice, or push into are not.
+ */
+export interface GraphSliceCacheStats {
+  hits: number;
+  misses: number;
+  expirations: number;
+  evictions: number;
+  entries: number;
+  bytes: number;
+}
+
+interface GraphSliceCacheRecord {
+  value: RuntimeGraphSliceValue;
+  bytes: number;
+  loadedAt: number;
+  source: string;
+}
+
+export class GraphSliceCache {
+  private readonly records = new Map<string, GraphSliceCacheRecord>();
+  private bytes = 0;
+  private hits = 0;
+  private misses = 0;
+  private expirations = 0;
+  private evictions = 0;
+
+  constructor(private readonly options: {
+    maxEntries: number;
+    maxBytes: number;
+    /** Lifetime of a non-empty slice. */
+    ttlMs: number;
+    /** Lifetime of an empty slice; negative results go stale fastest. Defaults to ttlMs / 10. */
+    negativeTtlMs?: number;
+    now: () => number;
+  }) {
+    if (!(options.maxEntries > 0) || !(options.maxBytes > 0) || !(options.ttlMs > 0)) {
+      throw new RangeError("graph slice cache bounds must be positive");
+    }
+  }
+
+  get(key: string): RuntimeGraphSliceValue | undefined {
+    const record = this.records.get(key);
+    if (!record) {
+      this.misses++;
+      return undefined;
+    }
+    const empty = record.value.graph.nodes.length === 0 && record.value.evidence.length === 0;
+    const ttl = empty ? (this.options.negativeTtlMs ?? this.options.ttlMs / 10) : this.options.ttlMs;
+    if (this.options.now() - record.loadedAt >= ttl) {
+      this.records.delete(key);
+      this.bytes -= record.bytes;
+      this.expirations++;
+      this.misses++;
+      return undefined;
+    }
+    // LRU touch: reinsertion moves the entry to the newest end.
+    this.records.delete(key);
+    this.records.set(key, record);
+    this.hits++;
+    return copyGraphSliceValue(record.value);
+  }
+
+  set(key: string, value: RuntimeGraphSliceValue, source: string): RuntimeGraphSliceValue {
+    const bytes = estimateRuntimeGraphSliceBytes(value);
+    if (bytes > this.options.maxBytes) return value;
+    const previous = this.records.get(key);
+    if (previous) {
+      this.bytes -= previous.bytes;
+      this.records.delete(key);
+    }
+    this.records.set(key, { value, bytes, loadedAt: this.options.now(), source });
+    this.bytes += bytes;
+    while (this.records.size > this.options.maxEntries || this.bytes > this.options.maxBytes) {
+      const oldest = this.records.keys().next();
+      if (oldest.done) break;
+      const victim = this.records.get(oldest.value)!;
+      this.records.delete(oldest.value);
+      this.bytes -= victim.bytes;
+      this.evictions++;
+    }
+    return value;
+  }
+
+  clear(): void {
+    this.records.clear();
+    this.bytes = 0;
+  }
+
+  stats(): GraphSliceCacheStats {
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      expirations: this.expirations,
+      evictions: this.evictions,
+      entries: this.records.size,
+      bytes: this.bytes
+    };
+  }
+}
+
+function copyGraphSliceValue(value: RuntimeGraphSliceValue): RuntimeGraphSliceValue {
+  return {
+    ...value,
+    graph: {
+      ...value.graph,
+      nodes: [...value.graph.nodes],
+      edges: [...value.graph.edges],
+      hyperedges: [...value.graph.hyperedges]
+    },
+    evidence: [...value.evidence],
+    ...(value.semanticFrameBoundEvidenceIds
+      ? { semanticFrameBoundEvidenceIds: [...value.semanticFrameBoundEvidenceIds] }
+      : {})
+  };
+}

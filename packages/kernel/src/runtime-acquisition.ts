@@ -88,7 +88,7 @@ async function dispatchAcquisitionCapability(input: {
     taskId: `task_${input.capabilityId}_${inputHash}`,
     ownerId: input.deps.informationAccess?.principalId ?? "scce-runtime",
     policyVersionId: `policy_${input.hasher.digestHex(canonicalStringify(input.deps.policy ?? {}))}`,
-    capabilityId: input.capabilityId, payload: input.payload, approved: true
+    capabilityId: input.capabilityId, payload: input.payload, approved: false
   });
   if (input.deps.storage.policyEvolution) await recordConnectorDispatchPolicyEvaluation({
     deps: input.deps, hasher: input.hasher, disposition: dispatched.disposition,

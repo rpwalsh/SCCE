@@ -13,6 +13,10 @@ import {
 
 export interface ApprovalSnapshot {
   operatorGrant: boolean;
+  /** When the temporary operator grant expires (epoch ms); absent when no grant is active. */
+  operatorGrantExpiresAt?: number;
+  /** Capability ids the grant is scoped to; absent means unscoped. */
+  operatorGrantCapabilityIds?: string[];
   runtimeSearchConsent?: boolean;
   runtimeSearchRefused?: boolean;
   /** Present when the refusal came from the deployment gate rather than the owner. */
@@ -34,8 +38,13 @@ export interface ApprovalRecord {
   rejectedAt?: number;
 }
 
+/** Default lifetime of a temporary operator grant and of an individual approval. */
+export const OPERATOR_GRANT_TTL_MS = 30 * 60_000;
+export const APPROVAL_TTL_MS = 10 * 60_000;
+
 export class ApprovalSession implements ApprovalPort {
-  private operatorGrant = false;
+  private operatorGrantExpiresAt = 0;
+  private operatorGrantCapabilityIds: string[] | undefined;
   private readonly pending = new Map<string, ApprovalRecord>();
   private readonly approved = new Map<string, ApprovalRecord>();
   private readonly rejected = new Map<string, ApprovalRecord>();
@@ -50,10 +59,22 @@ export class ApprovalSession implements ApprovalPort {
     return input.capabilityId === "network.search" ? this.runtimeSearchDisabled : undefined;
   }
 
+  private get operatorGrant(): boolean {
+    return this.operatorGrantExpiresAt > Date.now();
+  }
+
+  private grantCovers(capabilityId: string): boolean {
+    return this.operatorGrant
+      && (!this.operatorGrantCapabilityIds?.length || this.operatorGrantCapabilityIds.includes(capabilityId));
+  }
+
   isApproved(input: { capabilityId: string; input: JsonValue; approvalScope?: CapabilityPlan["approvalScope"] }): boolean {
-    if (this.operatorGrant) return true;
+    if (this.grantCovers(input.capabilityId)) return true;
     if (this.runtimeSearchConsent && input.capabilityId === "network.search") return true;
-    return this.approved.has(fingerprint(input.capabilityId, input.input, input.approvalScope));
+    const record = this.approved.get(fingerprint(input.capabilityId, input.input, input.approvalScope));
+    // Approvals expire: an approval granted for one moment is not a
+    // standing permission to repeat the action indefinitely.
+    return Boolean(record && (record.approvedAt ?? 0) + APPROVAL_TTL_MS > Date.now());
   }
 
   isRejected(input: { capabilityId: string; input: JsonValue; approvalScope?: CapabilityPlan["approvalScope"] }): boolean {
@@ -102,13 +123,22 @@ export class ApprovalSession implements ApprovalPort {
     return structuredClone(rejected);
   }
 
-  setTemporaryOperatorGrant(enabled: boolean): ApprovalSnapshot {
-    this.operatorGrant = enabled;
+  /**
+   * A temporary operator grant is scoped and expiring by construction:
+   * it dies after `ttlMs` (default OPERATOR_GRANT_TTL_MS) and, when
+   * `capabilityIds` is given, covers only those capabilities. It used to
+   * be a boolean that approved everything forever.
+   */
+  setTemporaryOperatorGrant(enabled: boolean, options: { capabilityIds?: readonly string[]; ttlMs?: number } = {}): ApprovalSnapshot {
+    this.operatorGrantExpiresAt = enabled ? Date.now() + Math.max(1, options.ttlMs ?? OPERATOR_GRANT_TTL_MS) : 0;
+    this.operatorGrantCapabilityIds = enabled && options.capabilityIds?.length ? [...options.capabilityIds] : undefined;
     return this.snapshot();
   }
 
   policyPatch(): Partial<PolicyProfile> {
-    return this.operatorGrant
+    // A capability-scoped grant must not widen global policy; isApproved
+    // carries its scope. Only an unscoped, unexpired grant patches policy.
+    return this.operatorGrant && !this.operatorGrantCapabilityIds?.length
       ? { allowMutation: true, dryRunByDefault: false, requireTwoPhaseCommit: false, alphaRiskCeiling: 1 }
       : {};
   }
@@ -116,6 +146,9 @@ export class ApprovalSession implements ApprovalPort {
   snapshot(): ApprovalSnapshot {
     return structuredClone({
       operatorGrant: this.operatorGrant,
+      ...(this.operatorGrant ? { operatorGrantExpiresAt: this.operatorGrantExpiresAt } : {}),
+      ...(this.operatorGrant && this.operatorGrantCapabilityIds?.length
+        ? { operatorGrantCapabilityIds: [...this.operatorGrantCapabilityIds] } : {}),
       runtimeSearchConsent: this.runtimeSearchConsent,
       runtimeSearchRefused: this.runtimeSearchRefused,
       ...(this.runtimeSearchDisabled ? { runtimeSearchDisabled: this.runtimeSearchDisabled } : {}),

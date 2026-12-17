@@ -1,5 +1,7 @@
 # SCCE v3 User Guide
 
+> As of 2026-12-16, revision `5fb7b3e`. "Benchmarked" refers to the dated, revision-bound results in [COMMERCIAL.md](../COMMERCIAL.md) and the evaluation index, not to the current tree.
+
 ## Current Product Boundary
 
 SCCE is an implemented, benchmarked local cognitive runtime. Its PostgreSQL persistence, cognitive pipeline, application surfaces, and evaluation harness are operational and documented in this repository.

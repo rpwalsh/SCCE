@@ -69,8 +69,10 @@ describe("a withheld turn reaches the extension as a withhold, not as a failure"
       const view = withheldSurfaceView({ ...NO_EVIDENCE, reasonId });
       expect(view, reasonId).toBeDefined();
       expect(view?.reasonId).toBe(reasonId);
-      // Not an empty bubble, and not the generic "no answer" filler the view falls back to.
-      expect(view?.reasonId, reasonId).toBe(reasonId);
+      // A human answer, not the raw reason id and not an empty bubble.
+      expect(view?.message, reasonId).toBeTruthy();
+      expect(view?.message, reasonId).not.toBe(reasonId);
+      expect(view?.hint, reasonId).toBeTruthy();
     }
     expect(withheldSurfaceView({ ...NO_EVIDENCE, reasonId: "withheld.no_admitted_evidence" })?.reasonId)
       .not.toBe(withheldSurfaceView({ ...NO_EVIDENCE, reasonId: "withheld.surface_refused" })?.reasonId);

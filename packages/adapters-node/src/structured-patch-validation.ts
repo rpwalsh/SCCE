@@ -2,6 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { killProcessGroup, processGroupSpawnOptions } from "./process-group.js";
 import { createReadStream } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -297,6 +298,7 @@ async function runStructuredCommand(input: {
       env: validationEnvironment(input.policy.environment),
       shell: false,
       windowsHide: true,
+      ...processGroupSpawnOptions(),
       stdio: ["ignore", "pipe", "pipe"]
     });
     const stdout: Buffer[] = [];
@@ -308,9 +310,7 @@ async function runStructuredCommand(input: {
     let spawnError: Error | undefined;
     let settled = false;
 
-    const kill = (): void => {
-      if (!child.killed) child.kill("SIGKILL");
-    };
+    const kill = (): void => killProcessGroup(child);
     const collect = (target: Buffer[], chunk: unknown, stream: "stdout" | "stderr"): void => {
       const bytes = Buffer.from(chunk as Uint8Array);
       if (stream === "stdout") stdoutBytes += bytes.length;

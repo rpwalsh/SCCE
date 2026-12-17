@@ -47,8 +47,18 @@ export const DEFERRED_INDEX_RESTORE_SORT_MEMORY = "768MB";
 
 export const DEFERRED_INDEX_RESTORE_PARALLEL_WORKERS = 2;
 
-/** Tables whose secondary indexes exist to serve reads and can be rebuilt after a corpus build. */
-export const BULK_LOAD_DEFERRABLE_TABLES = ["ngram_observations"] as const;
+/**
+ * Tables whose secondary indexes exist to serve reads and can be rebuilt after a corpus build (item 11).
+ * Every index on these tables is declared in the always-run migration, so
+ * `db migrate` really is the way back. Excluded on purpose: events and
+ * brain_import_lifecycle (unique secondary indexes carry invariants), and
+ * ngram_models (two fresh-schema-only indexes a later migrate would not
+ * restore on a populated schema).
+ */
+export const BULK_LOAD_DEFERRABLE_TABLES = [
+  "ngram_observations", "graph_edges", "graph_nodes", "evidence_spans",
+  "language_patterns", "language_units", "semantic_frames"
+] as const;
 
 /**
  * Exact continuation counts projected once per model.  The canonical model

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import * as vscode from "vscode";
 import { ChatViewProvider } from "./chat-view.js";
+import { registerChatParticipant } from "./chat-participant.js";
 import { ScceClient } from "./client.js";
 import { normalizeLocalServerUrl, normalizeRequestTimeout, normalizeToken } from "./config.js";
 import { TaskTimeline, type ExtensionTaskRecord } from "./task-timeline.js";
@@ -122,7 +123,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const chatViewProvider = new ChatViewProvider(context.extensionUri, context.workspaceState, client, output);
   void autoIngestOpenWorkspace(client, output);
   context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatViewProvider)
+    vscode.window.registerWebviewViewProvider(ChatViewProvider.viewId, chatViewProvider),
+    registerChatParticipant(client, output)
   );
 
   const run = async <T>(

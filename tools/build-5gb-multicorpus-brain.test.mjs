@@ -26,7 +26,10 @@ import {
   finalizeBuildLanguageIdentities,
   validateAcceptanceCases,
   verifyBrainBuildPrerequisites,
-  walkdirCiAcceptanceCase
+  walkdirCiAcceptanceCase,
+  compactBuildState,
+  databaseMeasurement,
+  retainedQaExecution
 } from "./build-5gb-multicorpus-brain.mjs";
 
 test("lexical inputs are optional and require a complete manifest pin", () => {
@@ -175,7 +178,7 @@ test("existing fresh config mode never requests a second output config", () => {
     "--receipt", ".scce/verification/receipt.json"
   ], "C:/workspace/scce");
   assert.equal(parsed.existingFreshConfig, true);
-  assert.equal(parsed.configPath, "C:\\workspace\\scce\\.scce\\fresh.json");
+  assert.equal(parsed.configPath, path.resolve("C:/workspace/scce", ".scce/fresh.json"));
   assert.equal(parsed.outputConfigPath, parsed.configPath);
   assert.equal(parsed.budgetBytes, 5_000_000_000);
   assert.equal(parsed.guardBytes, 200_000_000);
@@ -194,7 +197,7 @@ test("English-only corpus scope is explicit and cannot be repeated", () => {
 });
 
 test("English-only training and acceptance read the same OpenAssistant root", () => {
-  assert.equal(selectedOasstRoot({ englishOnly: true, oasstRoot: "C:\\corpus\\oasst" }), "C:\\corpus\\oasst\\en");
+  assert.equal(selectedOasstRoot({ englishOnly: true, oasstRoot: "C:\\corpus\\oasst" }), path.join("C:\\corpus\\oasst", "en"));
   assert.equal(selectedOasstRoot({ englishOnly: false, oasstRoot: "C:\\corpus\\oasst" }), "C:\\corpus\\oasst");
 });
 
@@ -435,4 +438,77 @@ test("a heap checkpoint retains dependency acquisition progress before the selec
   assert.equal(state.lanes.code.cursor, 3);
   assert.equal(state.lanes.code.exhausted, false);
   assert.deepEqual(result.details.contextAcquisition.preacquiredPaths, ["tsconfig.json"]);
+});
+
+test("simplewiki-test profile supplies bounded defaults; explicit flags win", () => {
+  const machine = { totalBytes: 8 * 1024 ** 3, availableBytes: 4 * 1024 ** 3, cpus: 4 };
+  const parsed = parseArguments(
+    ["--fresh-config", "fresh.json", "--receipt", "receipt.json", "--profile", "simplewiki-test"], "/tmp/scce", machine);
+  assert.equal(parsed.profile, "simplewiki-test");
+  assert.equal(parsed.budgetBytes, 2_000_000_000);
+  assert.equal(parsed.targetBytes, 750_000_000);
+  assert.equal(parsed.englishOnly, true);
+  assert.equal(parsed.heapCheckpointMb, 2611);
+  assert.equal(parsed.wikipediaBatchPages, 50);
+  const overridden = parseArguments(
+    ["--fresh-config", "fresh.json", "--receipt", "receipt.json", "--profile", "simplewiki-test",
+     "--budget-bytes", "900000000", "--target-bytes", "500000000"], "/tmp/scce", machine);
+  assert.equal(overridden.budgetBytes, 900_000_000);
+  assert.equal(overridden.targetBytes, 500_000_000);
+  assert.throws(() => parseArguments(
+    ["--fresh-config", "fresh.json", "--receipt", "receipt.json", "--profile", "huge"], "/tmp/scce", machine),
+    /--profile must be/u);
+});
+
+test("heap checkpoint default is machine-sized on 8GB", () => {
+  const machine = { totalBytes: 8 * 1024 ** 3, availableBytes: 4 * 1024 ** 3, cpus: 4 };
+  const parsed = parseArguments(["--fresh-config", "fresh.json", "--receipt", "receipt.json"], "/tmp/scce", machine);
+  assert.equal(parsed.heapCheckpointMb, 2611);
+  assert.equal(parsed.wikiSelection, undefined);
+  assert.equal(parsed.parallelLanes, 2); // machine-adaptive default, no opt-out
+});
+
+test("retained QA execution adapts workers to the machine", () => {
+  const tight = retainedQaExecution({}, { totalBytes: 8 * 1024 ** 3, availableBytes: 900 * 1024 * 1024, cpus: 4 });
+  assert.equal(tight.workers, 1);
+  assert.ok(tight.maxNodeRssBytes < 2_000_000_000);
+  const roomy = retainedQaExecution({}, { totalBytes: 32 * 1024 ** 3, availableBytes: 16 * 1024 ** 3, cpus: 16 });
+  assert.equal(roomy.workers, 5);
+  assert.equal(roomy.workerHeapMb, 576);
+  const pinned = retainedQaExecution({ qaWorkers: 2, qaWorkerHeapMb: 384 },
+    { totalBytes: 32 * 1024 ** 3, availableBytes: 16 * 1024 ** 3, cpus: 16 });
+  assert.equal(pinned.workers, 2);
+  assert.equal(pinned.workerHeapMb, 384);
+});
+
+test("database measurement samples the per-table scan", async () => {
+  let tableScans = 0;
+  const storage = {
+    schema: "scce_runtime",
+    query: async sql => {
+      if (sql.includes("pg_database_size")) return [{ bytes: "12345" }];
+      tableScans++;
+      return [{ name: "language_patterns", bytes: "999" }];
+    }
+  };
+  const first = await databaseMeasurement(storage);
+  assert.equal(first.largestTablesSampleAge, 0);
+  const second = await databaseMeasurement(storage);
+  assert.equal(second.databaseBytes, 12345);
+  assert.equal(second.largestTablesSampleAge, 1);
+  assert.equal(tableScans, 1);
+  await databaseMeasurement(storage, { full: true });
+  assert.equal(tableScans, 2);
+});
+
+test("state compaction bounds measurements and skip lists", () => {
+  const state = {
+    measurements: Array.from({ length: 200 }, (_, i) => ({ stage: `s${i}` })),
+    batches: [{ lane: "code", details: { filesSkipped: Array.from({ length: 100 }, (_, i) => ({ path: `f${i}` })) } }]
+  };
+  compactBuildState(state);
+  assert.equal(state.measurements.length, 64);
+  assert.equal(state.measurements[0].stage, "s0");
+  assert.equal(state.batches[0].details.filesSkipped.length, 16);
+  assert.equal(state.batches[0].details.filesSkippedTruncated, 84);
 });

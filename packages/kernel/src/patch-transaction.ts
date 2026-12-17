@@ -89,8 +89,12 @@ export function createPatchTransactionPlan(
   operations.sort((a, b) => compareCanonical(a.path, b.path) || compareCanonical(a.kind, b.kind));
   const paths = new Set<string>();
   for (const operation of operations) {
-    if (paths.has(operation.path)) throw new Error(`patch transaction contains duplicate path: ${operation.path}`);
-    paths.add(operation.path);
+    // Case-folded: on case-insensitive filesystems (default macOS/Windows)
+    // "Src/A.ts" and "src/a.ts" are one file, and a plan naming both would
+    // apply two operations to it while each receipt claims a distinct path.
+    const folded = operation.path.toLocaleLowerCase();
+    if (paths.has(folded)) throw new Error(`patch transaction contains duplicate path: ${operation.path}`);
+    paths.add(folded);
   }
   const payload = { schemaVersion: PATCH_TRANSACTION_PLAN_SCHEMA, operations };
   return deepFreeze({ ...payload, planHash: hashCanonical(payload, hasher) });
@@ -205,11 +209,52 @@ function normalizeOperation(operation: PatchOperationInput, hasher: Hasher): Str
   return { kind: "delete", path, beforeContentHash: operation.baseContentHash, afterContentHash: null };
 }
 
+/**
+ * Trusted-host boundary (item 56). A patch plan is data a proposer produced;
+ * the host that applies it must not let that data reach outside the workspace
+ * or into the host's own trust machinery. Beyond relative/NFC/segment checks:
+ *
+ * - control characters and Windows alternate-data-stream colons are refused
+ *   (a colon segment is a different file on NTFS, the same string here);
+ * - trailing dots/spaces per segment are refused (Windows strips them, so
+ *   "config. " and "config" collide after the host normalizes);
+ * - reserved DOS device names are refused in any segment;
+ * - `.git/`, `.ssh/` and `.scce/` are refused outright at any depth (a nested
+ *   repo or vendored tree carries the same hooks/config), as are SCCE's own
+ *   config files and `.env*`: rewriting VCS hooks, SSH material, or the
+ *   host's own configuration is host compromise, not a code patch, and no
+ *   legitimate repair needs it. `.github/` stays patchable -- it is project
+ *   content.
+ *
+ * Symlink traversal cannot be decided from the path string; the applying
+ * host must still resolve realpaths inside the workspace root. That hook is
+ * the adapter's, and this kernel check does not pretend to replace it.
+ */
+const RESERVED_SEGMENT = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+const FORBIDDEN_SEGMENTS = new Set([".git", ".ssh", ".scce", ".gnupg", ".aws"]);
+const FORBIDDEN_BASENAME = /^(scce(\.[^.]+)*\.config(\.[^.]+)*\.json|\.env(\..*)?)$/i;
+
+export function patchPathTrustTier(path: string): "project" | "host_config" {
+  const segments = path.split("/");
+  const base = segments[segments.length - 1]!.toLocaleLowerCase();
+  if (segments.some(segment => segment.startsWith(".") && segment !== ".github")) return "host_config";
+  if (/^(package\.json|.*\.config\.[^.]+|tsconfig.*\.json|\.env.*)$/.test(base)) return "host_config";
+  return "project";
+}
+
 function validatePatchPath(value: string): string {
   if (!value || value !== value.trim() || value.includes("\u0000") || value.includes("\\")) throw new Error(`invalid patch path: ${JSON.stringify(value)}`);
+  if (/[\u0001-\u001f\u007f]/.test(value)) throw new Error(`patch path contains a control character: ${JSON.stringify(value)}`);
   if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) throw new Error(`patch path must be workspace relative: ${value}`);
+  if (value.includes(":")) throw new Error(`patch path must not contain a colon (alternate data stream / drive syntax): ${value}`);
   const parts = value.split("/");
   if (parts.some(part => part === "" || part === "." || part === "..")) throw new Error(`patch path contains an unsafe segment: ${value}`);
+  if (parts.some(part => part !== part.trim() || part.endsWith("."))) throw new Error(`patch path segment has a trailing dot or space the host would strip: ${value}`);
+  if (parts.some(part => RESERVED_SEGMENT.test(part))) throw new Error(`patch path contains a reserved device name: ${value}`);
+  if (parts.some(part => FORBIDDEN_SEGMENTS.has(part.toLocaleLowerCase()))
+    || FORBIDDEN_BASENAME.test(parts[parts.length - 1]!)) {
+    throw new Error(`patch path reaches into host trust machinery and is refused: ${value}`);
+  }
   if (value.normalize("NFC") !== value) throw new Error(`patch path must use NFC normalization: ${value}`);
   return value;
 }

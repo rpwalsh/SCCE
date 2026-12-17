@@ -22,6 +22,7 @@
  */
 
 import { extractFileSymbols, extractSqlTableSymbols, localizeIssueToSymbols, type SourceSymbol, type SourceSymbolKind, type SymbolLocalizationCandidate } from "./issue-symbol-localization.js";
+import type { RepoMapCache, RepoMapUpdateReport } from "./repo-map-cache.js";
 import { predictAffectedTests } from "./affected-test-prediction.js";
 import { resolveTreeSitterStructuralEdges } from "./repo-semantic-resolver.js";
 import type { RepositorySemanticEdge, RepositorySyntaxNode, RepositorySyntaxNodeKind } from "./repo-syntax-graph.js";
@@ -34,6 +35,8 @@ export interface RepoCognitionFile {
 
 export interface RepoCognitionResult {
   filesConsidered: number;
+  /** Incremental-index report when the caller supplied a RepoMapCache; absent on the cold path. */
+  repoMap?: RepoMapUpdateReport;
   symbolLocalization: SymbolLocalizationCandidate[];
   changedFilePaths: string[];
   affectedTests: string[];
@@ -50,11 +53,22 @@ const SYNTAX_KIND_TO_SOURCE_SYMBOL_KIND: Partial<Record<RepositorySyntaxNodeKind
   variable: "const"
 };
 
-function lineNumberAtByteOffset(text: string, byteOffset: number): number {
-  let line = 1;
-  const bound = Math.min(byteOffset, text.length);
-  for (let index = 0; index < bound; index++) if (text[index] === "\n") line++;
-  return line;
+/** Line-start offsets, computed once per file; per-node rescans made this quadratic in file size. */
+function lineStartsOf(text: string): number[] {
+  const starts = [0];
+  for (let index = 0; index < text.length; index++) if (text[index] === "\n") starts.push(index + 1);
+  return starts;
+}
+
+function lineNumberAtOffset(lineStarts: readonly number[], offset: number): number {
+  let low = 0;
+  let high = lineStarts.length - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (lineStarts[mid]! <= offset) low = mid;
+    else high = mid - 1;
+  }
+  return low + 1;
 }
 
 /**
@@ -68,6 +82,7 @@ function lineNumberAtByteOffset(text: string, byteOffset: number): number {
  * silently assumed correct.
  */
 function symbolsFromSyntaxNodes(path: string, text: string, syntaxNodes: readonly RepositorySyntaxNode[]): SourceSymbol[] {
+  const lineStarts = lineStartsOf(text);
   const symbols: SourceSymbol[] = [];
   for (const node of syntaxNodes) {
     const kind = SYNTAX_KIND_TO_SOURCE_SYMBOL_KIND[node.kind];
@@ -77,8 +92,8 @@ function symbolsFromSyntaxNodes(path: string, text: string, syntaxNodes: readonl
       kind,
       name: node.name,
       path,
-      lineStart: lineNumberAtByteOffset(text, node.byteStart),
-      lineEnd: lineNumberAtByteOffset(text, node.byteEnd),
+      lineStart: lineNumberAtOffset(lineStarts, Math.min(node.byteStart, text.length)),
+      lineEnd: lineNumberAtOffset(lineStarts, Math.min(node.byteEnd, text.length)),
       context: text.slice(node.byteStart, node.byteEnd)
     });
   }
@@ -113,12 +128,24 @@ export function repoCognitionForTurn(input: {
   requestText: string;
   files: readonly RepoCognitionFile[];
   closedClassWords?: ReadonlySet<string>;
+  /**
+   * Caller-owned incremental repo map (repo-map-cache.ts). Files without
+   * syntax nodes go through it, so unchanged files are not re-extracted
+   * turn after turn. Without it, extraction is cold every turn.
+   */
+  repoMapCache?: RepoMapCache;
 }): RepoCognitionResult | undefined {
   if (!input.files.length) return undefined;
 
-  const symbols = input.files.flatMap(file => file.syntaxNodes
-    ? [...symbolsFromSyntaxNodes(file.path, file.text, file.syntaxNodes), ...extractSqlTableSymbols(file.path, file.text)]
-    : extractFileSymbols(file.path, file.text));
+  const plainFiles = input.files.filter(file => !file.syntaxNodes);
+  const repoMap = input.repoMapCache && plainFiles.length
+    ? input.repoMapCache.update(plainFiles)
+    : undefined;
+  const symbols = [
+    ...(repoMap ? repoMap.symbols : plainFiles.flatMap(file => extractFileSymbols(file.path, file.text))),
+    ...input.files.filter(file => file.syntaxNodes)
+      .flatMap(file => [...symbolsFromSyntaxNodes(file.path, file.text, file.syntaxNodes!), ...extractSqlTableSymbols(file.path, file.text)])
+  ];
   const symbolLocalization = localizeIssueToSymbols(input.requestText, symbols, { limit: 10, closedClassWords: input.closedClassWords });
   const semanticEdges = resolveTreeSitterStructuralEdges(input.files.flatMap(file => file.syntaxNodes ?? []));
 
@@ -136,6 +163,7 @@ export function repoCognitionForTurn(input: {
 
   return {
     filesConsidered: input.files.length,
+    ...(repoMap ? { repoMap: repoMap.report } : {}),
     symbolLocalization,
     changedFilePaths,
     affectedTests,

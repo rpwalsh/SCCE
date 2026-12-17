@@ -1,5 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
+import { declineViewFor } from "./decline.js";
+
 export type WorkbenchPane = "explorer" | "search" | "proof" | "program" | "config" | "terminal" | "approvals";
 export type WorkbenchEditorKind = "chat" | "proof" | "program" | "graph" | "event" | "config" | "benchmark" | "pca" | "self" | "action";
 
@@ -210,6 +212,9 @@ export const WITHHELD_SURFACE_SCHEMA = "scce.runtime.withheld_surface.v1";
 
 export interface WithheldSurfaceViewModel {
   reasonId: string;
+  message: string;
+  hint?: string;
+  evidenceCount?: number;
   detail: Record<string, unknown>;
 }
 
@@ -220,7 +225,7 @@ export function withheldSurfaceView(payload: unknown): WithheldSurfaceViewModel 
   if (record.schema !== WITHHELD_SURFACE_SCHEMA) return undefined;
   const reasonId = typeof record.reasonId === "string" ? record.reasonId : "";
   if (!reasonId) return undefined;
-  return { reasonId, detail: record };
+  return { ...declineViewFor(reasonId, record.decline, record), detail: record };
 }
 
 export function programArtifactsFromTurn(turn: unknown): WorkbenchProgramArtifact[] {

@@ -20,11 +20,24 @@ A self-contained cognitive runtime that:
   regulated, and privacy-critical environments where LLM APIs and GPU
   clusters are non-starters.
 - **Is auditable end to end.** Sealed evaluation harness with a
-  cryptographic custody chain, 1,704 kernel tests (2,228 across the
-  workspace), and a no-hidden-model gate that fails the build on any model
-  endpoint or generation call in 997 scanned source and package files.
+  cryptographic custody chain, and a no-hidden-model gate that fails the
+  build on any model endpoint or generation call in the scanned source
+  and package files. Counts are generated, not hand-written — as of
+  2026-12-16 at revision `5fb7b3e` (working tree with uncommitted
+  hardening changes): 3,523 static `it(`/`test(` call sites in the kernel
+  (5,356 across the workspace, in 931 test files) and 2,098 scanned
+  source/package files. Call sites are not executed tests; the executed
+  count comes only from a test run at a named revision. Regenerate with
+  `node tools/repo-facts.mjs --write`; see
+  [docs/REPO_FACTS.md](docs/REPO_FACTS.md). The previously quoted
+  1,704 / 2,228 / 997 figures were stale hand counts and are withdrawn.
 
 ## Verified performance
+
+> Every number in this section is as of the run named beside it. Nothing
+> here is a claim about the current tree until it is re-run at a named
+> revision; the sealed score below predates the current schema and
+> calibration state.
 
 On this repository's sealed cloze benchmark (168 questions, real Wikipedia
 corpus, 2026-09-06, revision `663afa2`): **161/168** exact answers against
@@ -50,6 +63,15 @@ one-time seed of roughly 2.4 s.
 
 Methodology and custody chain: [the sealed evaluation kit](tools/sealed-eval/README_FIRST.md); the per-run record is available on request.
 
+## What is not being sold
+
+There is no withheld private runtime and no fitted private calibration
+behind this source: the shipped calibration values are the public
+bootstrap values, and a trained brain is the operator's own PostgreSQL
+state. See [private-runtime/README.md](private-runtime/README.md). A
+license buys the engine and the right to run it, not accumulated state
+that does not exist.
+
 ## Intellectual property and dependencies
 
 SCCE's own source is proprietary and inspection-only (see [LICENSE](LICENSE)).
@@ -72,5 +94,8 @@ layer where SCCE meets PostgreSQL, document parsers and tree-sitter.
 ## Getting a license
 
 Open an issue at [github.com/rpwalsh/SCCE/issues](https://github.com/rpwalsh/SCCE/issues)
-with the label `licensing`, or contact the repository owner. Evaluation
-licenses are available.
+with the label `licensing`, or contact the repository owner. Proposed
+evaluation terms are drafted in
+[docs/EVALUATION_LICENSE.md](docs/EVALUATION_LICENSE.md); they are a
+proposal awaiting the owner's decision, not an offer, until adopted.
+Support expectations are stated in [docs/SUPPORT.md](docs/SUPPORT.md).

@@ -618,7 +618,8 @@ export function createIngestionRuntime(options: {
         const models = labelRecords(compiledBatch.models, informationLabel);
         const units = labelRecords(compiledBatch.units, informationLabel);
         const capabilityPatterns = compileCapabilityDemonstrations({ sourceText,
-          owner: { sourceId, sourceVersionId, contentHash: source.contentHash, profileId: profile.id }, evidence: admittedSpans, hasher, updatedAt: now });
+          owner: { sourceId, sourceVersionId, contentHash: source.contentHash, profileId: profile.id }, evidence: admittedSpans, hasher, updatedAt: now,
+          explicitRequest: input.compileCapabilityDemonstrations === true });
         const learnedPatterns = labelRecords([...compiledBatch.patterns, ...capabilityPatterns], informationLabel);
         const requestRequirementPatternIds = new Set(
           (requestRequirementLearning?.patterns ?? []).map(pattern => pattern.id)

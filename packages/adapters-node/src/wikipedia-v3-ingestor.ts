@@ -101,6 +101,8 @@ export interface WikipediaV3IngestOptions {
   startOffset?: number;
   memorySafetyBoundMb?: number;
   heapCheckpointMb?: number;
+  /** Stratified block selection; acquisition-only (see streamWikipediaMultistream). */
+  selectedBlockOffsets?: readonly number[];
   stopFile?: string;
   onStatus?: (status: WikipediaV3IngestStatus) => Promise<void> | void;
 }
@@ -424,9 +426,16 @@ export class WikipediaV3Ingestor {
       }
     });
     corpus.remoteSource = inputManifest.inputs.remoteDump;
-    // Wikipedia remains in its pinned multistream archive. Adapters must persist archive/range
-    // references; silently falling back to expanded article copies defeats this ingestion path.
-    if (corpus.remoteSource) throw new Error("retained Wikipedia ingestion requires a local dump; remote archive reconstruction is not implemented");
+    // Remote descriptors are first-class (item 16): blocks are fetched by
+    // HTTP Range from the pinned URL/ETag and archive references reconstruct
+    // through the same range reader, so retained evidence never needs the
+    // multi-GB local dump. The local index + descriptor pin identity.
+    if (input.selectedBlockOffsets?.length && !input.acquireOnly) {
+      throw new Error("stratified Wikipedia block selection requires acquire-only ingestion; train from stored sources afterwards");
+    }
+    if (corpus.remoteSource && !corpus.indexPath) {
+      throw new Error("remote Wikipedia ingestion requires its pinned local multistream index");
+    }
     if (!this.storage.blobs.putArchiveReferences || !this.storage.blobs.putRanges) {
       throw new Error("Wikipedia ingestion requires archive-reference and byte-range blob storage");
     }
@@ -731,7 +740,8 @@ export class WikipediaV3Ingestor {
           resumeBlockOrdinal: resumedBlockOrdinal || undefined,
           resumeAfterBlock: resumeAfterBlock,
           discoverIndex: false,
-          signal: input.signal
+          signal: input.signal,
+          ...(input.selectedBlockOffsets?.length ? { selectedBlockOffsets: input.selectedBlockOffsets } : {})
         });
       }
       if (stream) for await (const item of stream) {
@@ -1211,7 +1221,7 @@ export class WikipediaV3Ingestor {
     const revisionId = archiveMetadata.revisionId;
     if (typeof blockOffset !== "number" || !Number.isSafeInteger(blockOffset) || blockOffset < 0
       || typeof blockEnd !== "number" || !Number.isSafeInteger(blockEnd) || blockEnd <= blockOffset
-      || blockEnd > archive.manifest.inputs.dump.byteLength
+      || blockEnd > (archive.manifest.inputs.remoteDump?.byteLength ?? archive.manifest.inputs.dump.byteLength)
       || typeof pageId !== "string" || !/^\d+$/u.test(pageId)
       || typeof revisionId !== "string" || !/^\d+$/u.test(revisionId)) {
       throw new Error(`Wikipedia page has no valid retained archive location: ${file.uri}`);
@@ -1331,13 +1341,17 @@ export class WikipediaV3Ingestor {
         role: "original", derivation: undefined });
     }
     await this.storage.evidence.putSourceVersion(source);
-    await this.storage.events.append(this.events.create({ episodeId, typeId: "SourceObserved", payload: { sourceId, uri: file.uri, namespace: file.namespace, sourceSystem: "wikipedia" } }));
-    if (derivative) await this.storage.events.append(this.events.create({ episodeId, typeId: "SourceVersionObserved", payload: {
-      sourceVersionId: originalVersionId, contentHash: originalContentHash, byteLength: originalFile.bytes.byteLength, role: "original"
-    } }));
-    await this.storage.events.append(this.events.create({ episodeId, typeId: "SourceVersionObserved", payload: {
-      sourceVersionId, contentHash, byteLength: file.bytes.byteLength, role: source.role, derivation: toJsonValue(source.derivation ?? null)
-    } }));
+    // One hash-chain batch per page group (item 13): appendBatch takes the
+    // advisory lock and reads the ledger head once, preserving event order.
+    await this.storage.events.appendBatch([
+      this.events.create({ episodeId, typeId: "SourceObserved", payload: { sourceId, uri: file.uri, namespace: file.namespace, sourceSystem: "wikipedia" } }),
+      ...(derivative ? [this.events.create({ episodeId, typeId: "SourceVersionObserved", payload: {
+        sourceVersionId: originalVersionId, contentHash: originalContentHash, byteLength: originalFile.bytes.byteLength, role: "original"
+      } })] : []),
+      this.events.create({ episodeId, typeId: "SourceVersionObserved", payload: {
+        sourceVersionId, contentHash, byteLength: file.bytes.byteLength, role: source.role, derivation: toJsonValue(source.derivation ?? null)
+      } })
+    ]);
     // The page's own profile is computed for extraction and then discarded. Its signature is what identity
     // discovery counts documents with, so it is kept: a shard may hold any amount of text without shrinking
     // the population the closed class is measured over. The profile itself still does not become a durable
@@ -1433,34 +1447,34 @@ export class WikipediaV3Ingestor {
     // Split three ways: this call writes 21 nodes and 27 edges in 3,909ms while the next writes 231 nodes and
     // 260 edges in 1,278ms -- thirty times the cost per row, same tables, same transaction. A fixed cost lives
     // in one of these three and the aggregate span could not say which.
+    // Graph-persist fixed cost (item 12): typed and built producers wrote the
+    // same tables in six upsert calls per page. Merge into three calls,
+    // deduping by id with last-wins (built after typed, exactly the old
+    // sequential upsert order; a single ON CONFLICT statement also cannot
+    // touch the same row twice).
+    const builtNodes = stampGraphNodes(builtGraph.nodes, WIKIPEDIA_INFORMATION_LABEL);
+    const builtEdges = stampGraphEdges(builtGraph.edges, WIKIPEDIA_INFORMATION_LABEL);
+    const builtHyperedges = builtGraph.hyperedges.map(hyperedge => ({ ...hyperedge, informationLabel: WIKIPEDIA_INFORMATION_LABEL }));
+    const mergedNodes = dedupeGraphRowsById([...typedNodes, ...builtNodes]);
+    const mergedEdges = dedupeGraphRowsById([...typedEdges, ...builtEdges]);
+    const mergedHyperedges = dedupeGraphRowsById([...typedHyperedges, ...builtHyperedges]);
     const graphSpan = pageTrace.span("page.graph-persist");
     const nodeSpan = pageTrace.span("page.graph-nodes");
-    if (this.storage.graph.upsertNodes) await this.storage.graph.upsertNodes(typedNodes);
-    else for (const node of typedNodes) await this.storage.graph.upsertNode(node);
-    nodeSpan.end({ nodes: typedNodes.length });
+    if (this.storage.graph.upsertNodes) await this.storage.graph.upsertNodes(mergedNodes);
+    else for (const node of mergedNodes) await this.storage.graph.upsertNode(node);
+    nodeSpan.end({ nodes: mergedNodes.length });
     const edgeSpan = pageTrace.span("page.graph-edges");
-    if (this.storage.graph.upsertEdges) await this.storage.graph.upsertEdges(typedEdges);
-    else for (const edge of typedEdges) await this.storage.graph.upsertEdge(edge);
-    edgeSpan.end({ edges: typedEdges.length });
+    if (this.storage.graph.upsertEdges) await this.storage.graph.upsertEdges(mergedEdges);
+    else for (const edge of mergedEdges) await this.storage.graph.upsertEdge(edge);
+    edgeSpan.end({ edges: mergedEdges.length });
     const hyperSpan = pageTrace.span("page.graph-hyperedges");
-    if (this.storage.graph.upsertHyperedges) await this.storage.graph.upsertHyperedges(typedHyperedges);
-    else for (const hyperedge of typedHyperedges) await this.storage.graph.upsertHyperedge(hyperedge);
-    hyperSpan.end({ hyperedges: typedHyperedges.length });
-    graphSpan.end({ nodes: typedNodes.length, edges: typedEdges.length, hyperedges: typedHyperedges.length });
+    if (this.storage.graph.upsertHyperedges) await this.storage.graph.upsertHyperedges(mergedHyperedges);
+    else for (const hyperedge of mergedHyperedges) await this.storage.graph.upsertHyperedge(hyperedge);
+    hyperSpan.end({ hyperedges: mergedHyperedges.length });
+    graphSpan.end({ nodes: mergedNodes.length, edges: mergedEdges.length, hyperedges: mergedHyperedges.length });
     graphNodes += typedProjection.graphNodes.length;
     graphEdges += typedProjection.graphEdges.length;
     let graphHyperedges = typedProjection.graphHyperedges.length;
-    const builtNodes = stampGraphNodes(builtGraph.nodes, WIKIPEDIA_INFORMATION_LABEL);
-    const builtEdges = stampGraphEdges(builtGraph.edges, WIKIPEDIA_INFORMATION_LABEL);
-    const builtGraphSpan = pageTrace.span("page.graph-persist-built");
-    if (this.storage.graph.upsertNodes) await this.storage.graph.upsertNodes(builtNodes);
-    else for (const node of builtNodes) await this.storage.graph.upsertNode(node);
-    if (this.storage.graph.upsertEdges) await this.storage.graph.upsertEdges(builtEdges);
-    else for (const edge of builtEdges) await this.storage.graph.upsertEdge(edge);
-    const builtHyperedges = builtGraph.hyperedges.map(hyperedge => ({ ...hyperedge, informationLabel: WIKIPEDIA_INFORMATION_LABEL }));
-    if (this.storage.graph.upsertHyperedges) await this.storage.graph.upsertHyperedges(builtHyperedges);
-    else for (const hyperedge of builtHyperedges) await this.storage.graph.upsertHyperedge(hyperedge);
-    builtGraphSpan.end({ nodes: builtNodes.length, edges: builtEdges.length, hyperedges: builtHyperedges.length });
     graphNodes += builtGraph.nodes.length;
     graphEdges += builtGraph.edges.length;
     graphHyperedges += builtGraph.hyperedges.length;
@@ -1483,8 +1497,10 @@ export class WikipediaV3Ingestor {
     });
     checkpointSpan.end();
     const eventSpan = pageTrace.span("page.events");
-    await this.storage.events.append(this.events.create({ episodeId, typeId: "EvidenceLinked", payload: { sourceVersionId, evidence: admittedSpans.length, sourceSystem: "wikipedia" } }));
-    await this.storage.events.append(this.events.create({ episodeId, typeId: "GraphUpdated", payload: { sourceVersionId, typed: typedProjection.diagnostics, built: builtGraph.diagnostics } }));
+    await this.storage.events.appendBatch([
+      this.events.create({ episodeId, typeId: "EvidenceLinked", payload: { sourceVersionId, evidence: admittedSpans.length, sourceSystem: "wikipedia" } }),
+      this.events.create({ episodeId, typeId: "GraphUpdated", payload: { sourceVersionId, typed: typedProjection.diagnostics, built: builtGraph.diagnostics } })
+    ]);
     eventSpan.end();
 
     return {
@@ -2562,4 +2578,11 @@ function stringValue(value: JsonValue | undefined): string | undefined {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Last occurrence wins, matching sequential upsert order. Exported for tests. */
+export function dedupeGraphRowsById<T extends { id: unknown }>(rows: readonly T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const row of rows) byId.set(String(row.id), row);
+  return [...byId.values()];
 }

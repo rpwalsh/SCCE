@@ -182,6 +182,7 @@ import { collapseSurfaceWhitespace, splitSurfaceSentences, surfaceUnits, tidySur
 import { createEmissionEngine, createProgramGraphBuilder, createValidationGraphBuilder } from "./program.js";
 import { createProofCarryingAnswer } from "./proof-carrying-answer.js";
 import { repoCognitionForTurn } from "./repo-cognition.js";
+import { RepoMapCache } from "./repo-map-cache.js";
 import { deriveClosedClassWords, requestClosedClassWords as requestClosedClassWordsFor } from "./closed-class-words.js";
 import { primeFreeFormLexicon } from "./free-form-lexicon.js";
 import { primeLearnedAnswerUnitForms } from "./learned-answer-unit-forms.js";
@@ -734,6 +735,10 @@ export function createProductionTurnRuntime(options: {
   let turnRequirementModel: TurnRequirementCoefficientModel | undefined;
   let turnRequirementModelDirtySteps = 0;
   let turnRequirementModelFlush: Promise<void> | undefined;
+  let turnRequirementModelLastFlushAt = 0;
+  // Incremental repo map for the runtime's lifetime: unchanged files are
+  // not re-extracted turn after turn (repo-map-cache.ts).
+  const repoMapCache = new RepoMapCache();
 
   /**
    * The routing patterns that carry the requirement coefficients, held for the process.
@@ -800,7 +805,10 @@ export function createProductionTurnRuntime(options: {
         counts: { weights: turnRequirementModelWeightCount(after), pendingSteps: turnRequirementModelDirtySteps },
         support: { reliability: after.reliability, version: after.version }
       });
-      if (turnRequirementModelDirtySteps < TURN_REQUIREMENT_FLUSH_STEPS || turnRequirementModelFlush) return;
+      const flushDue = turnRequirementModelDirtySteps >= TURN_REQUIREMENT_FLUSH_STEPS
+        || Date.now() - turnRequirementModelLastFlushAt >= TURN_REQUIREMENT_FLUSH_MS;
+      if (!flushDue || turnRequirementModelFlush) return;
+      turnRequirementModelLastFlushAt = Date.now();
       const flushing = after;
       turnRequirementModelDirtySteps = 0;
       turnRequirementModelFlush = (async () => {
@@ -1279,6 +1287,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         ? toJsonValue(repoCognitionForTurn({
           requestText: input.text,
           files: repoFiles,
+          repoMapCache,
           closedClassWords: deriveClosedClassWords({ models: authorityLanguage.state.models ?? [], continuationPopulation: authorityLanguage.state.continuationPopulation })
         }))
         : undefined;
@@ -3506,12 +3515,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         };
       // What this turn may treat as form: the learned closed class of its language, read for the corpus role it
       // speaks in. The role's own families first, the identity's own class otherwise; never a union of families.
-      const surfaceClosedClass = requestLanguage
+      const identityClosedClass = requestLanguage
         ? closedClassForFamilies(
           requestLanguage.identity,
           preferredSurfaceCorpusRole ? corpusFamiliesForRole(surfaceLanguageRuntime.corpusRegistry, preferredSurfaceCorpusRole) : []
         )
         : [];
+      // One-document brains have no identity closed class (document share
+      // cannot separate form from content in a single document); derive it
+      // from the resident models/population instead of judging every
+      // function word an unlicensed commitment.
+      const surfaceClosedClass = identityClosedClass.length
+        ? identityClosedClass
+        : [...deriveClosedClassWords({
+          models: scopedSurfaceLanguageMemory.models ?? [],
+          continuationPopulation: scopedSurfaceLanguageMemory.continuationPopulation
+        })];
       const surfaceLanguageMemory = surfaceClosedClass.length
         ? { ...scopedSurfaceLanguageMemory, closedClass: surfaceClosedClass }
         : scopedSurfaceLanguageMemory;
@@ -4576,7 +4595,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         requirementField,
         deterministicReplay: deps.deterministicReplay,
         functionalGate,
-        calibrationModelSet: calibrationModels
+        calibrationModelSet: calibrationModels,
+        calibrationTaskClass
       });
       // The judge's rejected candidates are NOT deleted from working
       // memory: they stay as provisional, unpromoted entries (with their
@@ -4832,7 +4852,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             })));
             let executiveDispatch: Awaited<ReturnType<typeof dispatchBuildTestThroughExecutive>> | undefined;
             const executeValidatedProgram = async (run: { episodeId: EpisodeId; construct: ConstructGraph }): Promise<BuildTestResult> => {
-              executiveDispatch = await dispatchBuildTestThroughExecutive({ deps, ...run, capabilityId: capability.id,
+              executiveDispatch = await dispatchBuildTestThroughExecutive({ deps, ...run, capabilityId: capability.id, approved,
                 planId: String(plan.id), conversationId: dialogueConversationId, operatorIds: activeOperatorIds,
                 hasher, clock, faultInjection: buildFaultInjection, signal: requestSignal });
               return executiveDispatch.buildTest;
@@ -4898,7 +4918,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               const retryPermission = retryPlan.permission as { allowed?: boolean; dryRun?: boolean };
               if (!retryPermission.allowed || retryPermission.dryRun) return undefined;
               events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityInvoked", payload: { capabilityId: retryCapability.id, planId: String(retryPlan.id) } })));
-              return (await dispatchBuildTestThroughExecutive({ deps, episodeId, construct: candidate, capabilityId: retryCapability.id,
+              return (await dispatchBuildTestThroughExecutive({ deps, episodeId, construct: candidate, capabilityId: retryCapability.id, approved: retryApproved,
                 planId: String(retryPlan.id), conversationId: dialogueConversationId, operatorIds: activeOperatorIds, hasher, clock, signal: requestSignal })).buildTest;
             };
             if (ownerProgramFailedToBuild) {
@@ -5262,12 +5282,20 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           hasSemanticConstruct: Boolean(semanticAnswerConstructFacts(spokenConstructGraph))
         }
       });
-      const realizeOnce = (realizationInput: SpeakInput) => evaluationComponent(
-        "learned-mouth",
-        "mouth.realize",
-        () => mouth.speak(realizationInput),
-        () => deterministicMouth.speak(realizationInput)
-      );
+      // Hard deadline: when the learned mouth is not admitted by the
+      // deadline checkpoint, the turn still answers -- with the
+      // deterministic mouth's partial (request-window/exact-span) surface
+      // -- instead of running the learned realization past the deadline
+      // or returning nothing. The decision was computed and traced but
+      // never routed on.
+      const realizeOnce = (realizationInput: SpeakInput) => learnedMouthDecision?.allowed === false
+        ? deterministicMouth.speak(realizationInput)
+        : evaluationComponent(
+          "learned-mouth",
+          "mouth.realize",
+          () => mouth.speak(realizationInput),
+          () => deterministicMouth.speak(realizationInput)
+        );
       // Plan items 221-228, live routing: a turn whose own learned
       // requirement field demands extended generation must not collapse
       // into one realization call. It produces a real multi-section plan,
@@ -5646,6 +5674,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             requirement: judged.requirementSnapshot.requirement,
             qualityPositive: judged.requirementSnapshot.quality,
             outcome: turnOutcome,
+            taskClass: calibrationTaskClass,
             sourceRecordId: judged.selected.id,
             createdAt: clock.now()
           }));
@@ -6416,7 +6445,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
 
 // Build, repair, and connector operators share the same durable dispatcher and result store.
 async function dispatchBuildTestThroughExecutive(input: {
-  deps: ScceKernelDeps; episodeId: EpisodeId; construct: ConstructGraph; capabilityId: string; planId: string;
+  deps: ScceKernelDeps; episodeId: EpisodeId; construct: ConstructGraph; capabilityId: string; planId: string; approved: boolean;
   conversationId: string; operatorIds: readonly CognitiveOperatorId[]; hasher: ReturnType<typeof createHasher>;
   clock: ReturnType<typeof createClock>; faultInjection?: string;
   signal?: AbortSignal;
@@ -6429,7 +6458,10 @@ async function dispatchBuildTestThroughExecutive(input: {
     capabilities: input.deps.capabilities, episodeId: input.episodeId, taskId: `task_build_test_${input.planId}`,
     ownerId: input.deps.informationAccess?.principalId ?? "scce-runtime",
     policyVersionId: `policy_${input.hasher.digestHex(JSON.stringify(input.deps.policy ?? {}))}`,
-    capabilityId: input.capabilityId, approved: true,
+    // The planner already decided permission from the operator's actual
+    // approval (or the capability needs none); dispatch carries that
+    // decision, never a hardcoded approval of generated-program execution.
+    capabilityId: input.capabilityId, approved: input.approved,
     ...(input.signal ? { signal: input.signal } : {}),
     payload: toJsonValue({ episodeId: input.episodeId, construct: input.construct,
       ...(input.faultInjection ? { faultInjection: input.faultInjection } : {}) }),
@@ -6736,7 +6768,12 @@ const LANGUAGE_CLUSTER_ESCALATION_MS = 900;
 const REQUEST_SEMANTIC_FRAME_ESCALATION_MS = 900;
 
 /** Calibration steps to accumulate before one write. Learning is per turn; persistence is not. */
-const TURN_REQUIREMENT_FLUSH_STEPS = 16;
+// Flush cadence for the fitted turn-requirement model: every few learned
+// steps or half a minute, whichever first. Sixteen steps meant a short
+// session's learning died with the process and the shipped path restarted
+// from bootstrap forever.
+const TURN_REQUIREMENT_FLUSH_STEPS = 4;
+const TURN_REQUIREMENT_FLUSH_MS = 30_000;
 
 /** What the durable retrieval escalation must be able to spend before the deadline guard refuses it. */
 const DURABLE_RETRIEVAL_ESCALATION_MS = 1_200;

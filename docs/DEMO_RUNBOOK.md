@@ -1,5 +1,7 @@
 # Demo runbook
 
+> As of 2026-12-16, revision `5fb7b3e`. Timings below are operator observations from the author's machine, not benchmarks; re-measure on the demo machine.
+
 How to run SCCE in front of an audience, what to ask it, and how to reproduce every number shown.
 Commands use the configured local PostgreSQL brain through the product's HTTP API.
 

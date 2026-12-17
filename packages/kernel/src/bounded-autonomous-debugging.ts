@@ -4,6 +4,7 @@ import type { ProgramDiagnostic, RepairOperation } from "./program-repair-kernel
 import type { Hasher } from "./types.js";
 import { canonicalStringify, clamp01, createHasher } from "./primitives.js";
 import { evaluateMetacognitiveControl, type MetacognitiveSnapshot } from "./metacognitive-control.js";
+import { calibrated } from "./calibrations/prod-calibrations.js";
 
 /**
  * Plan items 191-193. Bounded autonomous debugging: a real, pure
@@ -28,6 +29,31 @@ export interface BoundedDebugBudget {
   maxWallClockMs: number;
   /** Distinct file paths mutated across the whole session, unioned across every attempt. */
   maxMutatedFiles: number;
+  /**
+   * Test-feedback budget (item 53): test runs this session may spend.
+   * Defaults to the calibration table. Iterating against a test suite is
+   * the expensive, overfitting-prone feedback channel; attempts alone do
+   * not bound it when one attempt can run the suite repeatedly.
+   */
+  maxTestRuns?: number;
+  /** Consecutive attempts with no diagnostic improvement before iteration stops. Defaults to calibration. */
+  maxStagnantAttempts?: number;
+}
+
+/**
+ * Reproduce-first record (item 51): the failing observation that licenses
+ * patching at all. A patch proposed against a failure nobody observed is a
+ * guess wearing a repair's clothes, and its "fix" can never be checked
+ * against the original failure because there wasn't one.
+ */
+export interface DebugReproduction {
+  commandId: string;
+  exitCode: number;
+  diagnosticsSignature: string;
+  diagnosticsCount: number;
+  recordedAt: number;
+  /** True only when the observation actually failed: nonzero exit or diagnostics present. */
+  reproduced: boolean;
 }
 
 export interface DebugAttemptRecord {
@@ -49,13 +75,17 @@ export interface BoundedDebugSession {
   startedAt: number;
   attempts: DebugAttemptRecord[];
   totalMutatedFiles: number;
+  reproduction?: DebugReproduction;
+  testRunsUsed: number;
 }
 
 export function createBoundedDebugSession(budget: BoundedDebugBudget, startedAt: number): BoundedDebugSession {
   if (budget.maxAttempts <= 0) throw new Error("maxAttempts must be positive");
   if (budget.maxWallClockMs <= 0) throw new Error("maxWallClockMs must be positive");
   if (budget.maxMutatedFiles <= 0) throw new Error("maxMutatedFiles must be positive");
-  return { budget, startedAt, attempts: [], totalMutatedFiles: 0 };
+  if (budget.maxTestRuns !== undefined && budget.maxTestRuns <= 0) throw new Error("maxTestRuns must be positive");
+  if (budget.maxStagnantAttempts !== undefined && budget.maxStagnantAttempts <= 0) throw new Error("maxStagnantAttempts must be positive");
+  return { budget, startedAt, attempts: [], totalMutatedFiles: 0, testRunsUsed: 0 };
 }
 
 function diagnosticsSignature(diagnostics: readonly ProgramDiagnostic[], hasher: Hasher): string {
@@ -77,6 +107,24 @@ function operationSetHash(operations: readonly RepairOperation[], hasher: Hasher
     .map(op => [op.id, op.kind, op.path, op.startLine ?? null, op.endLine ?? null, op.content ?? null, op.packageName ?? null])
     .sort((left, right) => canonicalStringify(left).localeCompare(canonicalStringify(right)));
   return hasher.digestHex(canonicalStringify(edits)).slice(0, 24);
+}
+
+/** Record the observed failure. Must precede the first patch plan; a passing observation reproduces nothing. */
+export function recordDebugReproduction(
+  session: BoundedDebugSession,
+  input: { commandId: string; exitCode: number; diagnostics: readonly ProgramDiagnostic[]; now: number; hasher?: Hasher }
+): BoundedDebugSession {
+  if (!input.commandId.trim()) throw new Error("reproduction requires the command that was run");
+  if (!Number.isSafeInteger(input.exitCode)) throw new Error("reproduction exit code must be an integer");
+  const reproduction: DebugReproduction = {
+    commandId: input.commandId,
+    exitCode: input.exitCode,
+    diagnosticsSignature: diagnosticsSignature(input.diagnostics, input.hasher ?? createHasher()),
+    diagnosticsCount: input.diagnostics.length,
+    recordedAt: input.now,
+    reproduced: input.exitCode !== 0 || input.diagnostics.length > 0
+  };
+  return { ...session, reproduction };
 }
 
 export interface DebugAttemptPlanCheck {
@@ -103,6 +151,23 @@ export function planDebugAttempt(
 ): DebugAttemptPlanCheck {
   const diagnosticsBeforeSignature = diagnosticsSignature(diagnosticsBefore, hasher);
   const candidateOperationSetHash = operationSetHash(candidateOperations, hasher);
+  if (!session.reproduction?.reproduced) {
+    return {
+      permitted: false,
+      reason: "reproduce-first: no failing reproduction recorded for this session -- observe the failure before patching it",
+      diagnosticsBeforeSignature,
+      operationSetHash: candidateOperationSetHash
+    };
+  }
+  const maxTestRuns = session.budget.maxTestRuns ?? calibrated("debug.test_feedback_max_runs");
+  if (session.testRunsUsed >= maxTestRuns) {
+    return {
+      permitted: false,
+      reason: `test-feedback budget exhausted (${session.testRunsUsed}/${maxTestRuns} test runs spent)`,
+      diagnosticsBeforeSignature,
+      operationSetHash: candidateOperationSetHash
+    };
+  }
   if (session.attempts.length >= session.budget.maxAttempts) {
     return {
       permitted: false,
@@ -133,6 +198,8 @@ export interface DebugAttemptInput {
   buildSucceeded: boolean;
   testsSucceeded: boolean;
   diagnosticsAfter: readonly ProgramDiagnostic[];
+  /** Test runs this attempt spent; defaults to 1 when tests ran, 0 when the build failed first. */
+  testRuns?: number;
   hasher?: Hasher;
 }
 
@@ -141,6 +208,7 @@ export type DebugLoopOutcome =
   | "continue"
   | "stopped_repeated_failure"
   | "stopped_budget_exhausted"
+  | "stopped_test_feedback_budget"
   | "stopped_wall_clock_exhausted";
 
 export interface DebugLoopDecision {
@@ -193,10 +261,13 @@ export function recordDebugAttempt(
     diagnosticsAfterSignature: diagnosticsSignature(input.diagnosticsAfter, hasher),
     diagnosticsAfterCount: input.diagnosticsAfter.length
   };
+  const testRuns = input.testRuns ?? (input.buildSucceeded ? 1 : 0);
+  if (!Number.isSafeInteger(testRuns) || testRuns < 0) throw new Error("testRuns must be a nonnegative integer");
   const nextSession: BoundedDebugSession = {
     ...session,
     attempts: [...session.attempts, record],
-    totalMutatedFiles: mutatedUnion.size
+    totalMutatedFiles: mutatedUnion.size,
+    testRunsUsed: session.testRunsUsed + testRuns
   };
   return { session: nextSession, decision: decideDebugLoopContinuation(nextSession) };
 }
@@ -211,6 +282,20 @@ function decideDebugLoopContinuation(session: BoundedDebugSession): DebugLoopDec
   }
   if (session.attempts.length >= session.budget.maxAttempts) {
     return { outcome: "stopped_budget_exhausted", reason: `attempt budget of ${session.budget.maxAttempts} reached without resolving all diagnostics` };
+  }
+  const maxTestRuns = session.budget.maxTestRuns ?? calibrated("debug.test_feedback_max_runs");
+  if (session.testRunsUsed >= maxTestRuns) {
+    return { outcome: "stopped_test_feedback_budget", reason: `test-feedback budget of ${maxTestRuns} test runs spent without resolving all diagnostics` };
+  }
+  const maxStagnant = session.budget.maxStagnantAttempts ?? calibrated("debug.test_feedback_max_stagnant_attempts");
+  let stagnant = 0;
+  for (let index = session.attempts.length - 1; index >= 0; index--) {
+    const attempt = session.attempts[index]!;
+    if (attempt.diagnosticsAfterCount >= attempt.diagnosticsBeforeCount) stagnant++;
+    else break;
+  }
+  if (stagnant >= maxStagnant) {
+    return { outcome: "stopped_test_feedback_budget", reason: `${stagnant} consecutive attempts without diagnostic improvement; further test feedback is overfitting, not debugging` };
   }
 
   const initialDiagnosticCount = session.attempts[0]!.diagnosticsBeforeCount || 1;

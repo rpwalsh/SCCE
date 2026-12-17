@@ -8,5 +8,6 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -b"
-  }
+  },
+  "description": "DEPRECATED legacy SCCE surface; canonical workbench is packages/workbench. See README.md."
 }

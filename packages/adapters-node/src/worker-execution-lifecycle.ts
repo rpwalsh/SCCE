@@ -2,6 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { Worker } from "node:worker_threads";
 import { getHeapStatistics } from "node:v8";
+import { workerReservationBytes } from "./memory-admission.js";
 
 export interface WorkerExecutionResources {
   workers: number;
@@ -20,9 +21,16 @@ export interface WorkerExecutionRecord {
 export function validateWorkerExecutionResources<T extends WorkerExecutionResources>(value: T, coordinatorHeapLimitBytes?: number): Readonly<T> {
   if (!value || [value.workers, value.workerHeapMb, value.maxNodeRssBytes, value.abortGraceMs]
     .some(number => !Number.isSafeInteger(number) || number < 1)) throw Error("Invalid worker execution resource declaration");
-  if (coordinatorHeapLimitBytes !== undefined && (!Number.isSafeInteger(coordinatorHeapLimitBytes) || coordinatorHeapLimitBytes < 1
-    || value.maxNodeRssBytes < coordinatorHeapLimitBytes + value.workers * (value.workerHeapMb * 1024 * 1024 + 64 * 1024 * 1024))) {
-    throw Error("Worker memory declaration cannot reserve coordinator heap, worker heaps and page budgets");
+  if (coordinatorHeapLimitBytes !== undefined) {
+    const required = Number.isSafeInteger(coordinatorHeapLimitBytes) && coordinatorHeapLimitBytes >= 1
+      ? workerReservationBytes({ coordinatorHeapBytes: coordinatorHeapLimitBytes, workers: value.workers, workerHeapMb: value.workerHeapMb })
+      : Number.POSITIVE_INFINITY;
+    if (value.maxNodeRssBytes < required) {
+      throw Error(`Worker memory declaration cannot reserve coordinator heap, worker heaps and page budgets: `
+        + `declared maxNodeRssBytes=${value.maxNodeRssBytes}, required=${required} `
+        + `(coordinatorHeapLimitBytes=${coordinatorHeapLimitBytes}, workers=${value.workers}, workerHeapMb=${value.workerHeapMb}); `
+        + `raise --max-node-rss-bytes to at least ${required} or reduce workers/heap`);
+    }
   }
   return Object.freeze({ ...value });
 }

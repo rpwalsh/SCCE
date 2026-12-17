@@ -1,5 +1,7 @@
 # API Surface
 
+> As of 2026-12-16, revision `5fb7b3e`. Generated counts live in [REPO_FACTS.md](REPO_FACTS.md).
+
 The current package and command boundary. Package manifests, `package.json`, and the exported source are authoritative wherever this document drifts; `GET /api/manifest` returns the live route list and the supported program-repair families.
 
 ## Root verification and runtime scripts
@@ -40,7 +42,7 @@ After one exhausted acquisition attempt, the current user policy licenses a term
 ### `@scce/adapters-node`
 
 - Dependencies: `@scce/kernel`, `pg`, `mammoth`, `typescript`, and the locally vendored SheetJS CE 0.20.3 archive.
-- Storage: `PostgresStorageAdapter` at schema v35 (`POSTGRES_SCHEMA_VERSION`), with lifecycle enforcement, durable segmentation populations, and canonical arbitrary-arity hyperedge fields.
+- Storage: `PostgresStorageAdapter` at schema v42 (`POSTGRES_SCHEMA_VERSION` in `packages/kernel/src/storage.ts`; generated value in [REPO_FACTS.md](REPO_FACTS.md), enforced by `pnpm facts:check`), with lifecycle enforcement, durable segmentation populations, and canonical arbitrary-arity hyperedge fields.
 - Runtime: `NodeScceRuntime` and hydration/import/corpus adapters. A non-empty `SCCE_DATABASE_URL` overrides `database.url` while configuration is loaded, allowing the PostgreSQL secret to stay outside `scce.config.json`. The server does not run schema migration automatically; run `pnpm scce db migrate` before startup for the exact checkout.
 - Workspace: `WorkspaceRuntime`, filesystem inspection, exact-byte durable-revision verification, content-addressed patch-plan generation and execution, source-proven unused type-only import repair, and official TypeScript LanguageService code fixes. Compiler fixes use only durable snapshot files plus the TypeScript standard library. The source-observed direct `tsc` invocation must resolve an exact snapshot project config and include the sole requested diagnostic file. Structured positive integer `diagnosticCodes` (`--diagnostic-code=<integer>` in the CLI) must scope the compiler candidates to one action; request prose is never a selector. That compiler-owned action may include up to 32 affected files and 128 exact text changes as one transaction, including `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, or `.cjs` creation under an existing snapshot directory. Command-bearing actions, implicit or ambiguous selection, paths outside the workspace, stale or absent replacement bases, and creation outside an existing directory are rejected. Validation uses the default trusted-host provider or the optional server-selected digest-pinned Docker provider.
 - Connectors: `ConfiguredConnectorAdapter` under configured policy.

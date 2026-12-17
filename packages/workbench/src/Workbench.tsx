@@ -25,6 +25,8 @@ import type { WorkspaceActionContextInput } from "./__generated__/WorkbenchStart
 import { WorkbenchTurnController, pendingCapabilityApproval, type PendingCapabilityApproval } from "./turn-controller";
 import { createRelayTurnController } from "./relay-turn-controller";
 import { command } from "./relay-command";
+import { declineView } from "./decline";
+import { filterEvidence, filterFrames, provenanceLines, summarizePhases } from "./trace-explorer";
 
 export const runtimeQuery = graphql`query WorkbenchRuntimeQuery { runtime { protocolVersion generation phase ready } }`;
 const sourcesQuery = graphql`query WorkbenchSourcesQuery { ...WorkbenchSources_sources }`;
@@ -69,9 +71,9 @@ const taskQuery = graphql`query WorkbenchTaskQuery($id: ID!) { turnTask(id: $id)
 const taskSubscription = graphql`subscription WorkbenchTaskSubscription($id: ID!, $afterSequence: Int!) {
   turnTaskUpdated(id: $id, afterSequence: $afterSequence) {
     id status latestSequence persistence
-    latestFrame { id phase kind answer error sequence status detail assistantForce }
+    latestFrame { id phase kind answer error sequence status detail decline assistantForce }
     result {
-      id answer error httpStatus episodeId value detail entailment
+      id answer error httpStatus episodeId value detail decline entailment
       guardFlags { sourceBacked }
       evidence { id sourceId textPreview provenance }
     }
@@ -331,17 +333,19 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
     @argumentDefinitions(count: {type: "Int", defaultValue: 20}, cursor: {type: "String"})
     @refetchable(queryName: "WorkbenchTaskPaginationQuery") {
       id status latestSequence persistence
-      latestFrame { id phase kind answer error sequence status detail assistantForce }
+      latestFrame { id phase kind answer error sequence status detail decline assistantForce }
       result {
-        id answer error httpStatus episodeId value detail entailment
+        id answer error httpStatus episodeId value detail decline entailment
         guardFlags { sourceBacked }
         evidence { id sourceId textPreview provenance }
       }
       frames(first: $count, after: $cursor) @connection(key: "WorkbenchTask_frames") {
-        edges { node { id sequence kind phase } }
+        edges { node { id sequence kind phase status error elapsedMs } }
       }
     }`, task);
   const [streamError, setStreamError] = useState("");
+  const [traceQuery, setTraceQuery] = useState("");
+  const [evidenceQuery, setEvidenceQuery] = useState("");
   const [retry, setRetry] = useState(0);
   const [deciding, setDeciding] = useState(false), [decisionError, setDecisionError] = useState("");
   const [initialSequence] = useState(data.latestSequence);
@@ -356,7 +360,15 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
     catch (failure) { setStreamError(message(failure)); }
   }
   const stale = /stale|generation|runtime changed/iu.test(streamError);
-  const evidence = (data.result?.evidence ?? []).slice(0, 12);
+  const allEvidence = data.result?.evidence ?? [];
+  const evidence = filterEvidence(allEvidence, evidenceQuery).slice(0, 12);
+  const frames = data.frames.edges.map(edge => edge.node);
+  const visibleFrames = filterFrames(frames, traceQuery);
+  const phases = summarizePhases(frames);
+  // A decline is the answer, rendered in place of the empty answer -- not as an error banner.
+  const decline = !data.result?.answer && !data.latestFrame?.answer
+    ? declineView(data.result?.decline ?? data.latestFrame?.decline, data.result?.detail ?? data.latestFrame?.detail)
+    : undefined;
   const outcome = taskOutcome(data.result?.value);
   const pending = data.result?.httpStatus === 202 && (data.latestFrame?.phase === "application.turn.awaiting_approval" || data.latestFrame?.kind === "result")
     ? pendingCapabilityApproval(data.result.value) : undefined;
@@ -370,15 +382,16 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
     finally { setDeciding(false); }
   }
   return <article className="response"><div className="response-heading"><strong>SCCE</strong><span className={`state ${taskStateClass(data.status)}`} role="status">{data.status}</span>{!terminal && <button onClick={() => void cancel()}>Stop task</button>}</div>
-    <div className="answer" dir="auto">{data.result?.answer || data.latestFrame?.answer || (!terminal ? "Working..." : "")}</div>
-    {(data.result?.error || data.latestFrame?.error) && <p role="alert">{data.result?.error || data.latestFrame?.error}</p>}
+    <div className="answer" dir="auto">{data.result?.answer || data.latestFrame?.answer || decline?.message || (!terminal ? "Working..." : "")}</div>
+    {decline && <p className="availability">{decline.hint ? `${decline.hint} ` : ""}<code>{decline.reasonId}</code>{decline.evidenceCount !== undefined ? ` · evidence admitted: ${decline.evidenceCount}` : ""}</p>}
+    {!decline && (data.result?.error || data.latestFrame?.error) && <p role="alert">{data.result?.error || data.latestFrame?.error}</p>}
     {data.persistence !== "durable" && <StatusNotice tone="warning" title="Persistence pending">The latest task activity is not yet confirmed durable.</StatusNotice>}
     {data.status === "interrupted" && <StatusNotice tone="warning" title="Task interrupted">The host restarted before completion. Recorded work is preserved and will not execute again automatically. Start a new task to continue.</StatusNotice>}
     {data.status === "cancelled" && <StatusNotice tone="neutral" title="Task cancelled">Execution stopped by request. Activity already committed remains available below.</StatusNotice>}
     {data.status === "failed" && <StatusNotice tone="warning" title="Task failed">Review the recorded error and activity. Retrying creates a new operation; it does not replay this task.</StatusNotice>}
     {streamError && <p role="alert">{streamError} {stale ? <button onClick={disconnect}>Reconnect local engine</button> : <button onClick={() => { setStreamError(""); setRetry(value => value + 1); }}>Reconnect task stream</button>}</p>}
     {(data.result?.guardFlags || data.result?.entailment) && <section className="result-section" aria-labelledby="uncertainty-heading"><h3 id="uncertainty-heading">Support and uncertainty</h3><dl className="facts"><dt>Source backed</dt><dd>{data.result.guardFlags?.sourceBacked === true ? "Yes" : data.result.guardFlags?.sourceBacked === false ? "No" : "Not recorded"}</dd><dt>Entailment</dt><dd>{uncertainty(data.result.entailment)}</dd></dl></section>}
-    {!!evidence.length && <section className="result-section" aria-labelledby="evidence-heading"><h3 id="evidence-heading">Evidence used</h3><ol className="evidence-list">{evidence.map((item, index) => <li key={item.id ?? `${item.sourceId ?? "evidence"}-${index}`}><strong>{item.sourceId || item.id || "Evidence span"}</strong>{item.textPreview && <p>{item.textPreview}</p>}</li>)}</ol>{(data.result?.evidence?.length ?? 0) > evidence.length && <p className="availability">Showing the first {evidence.length} evidence spans.</p>}</section>}
+    {!!allEvidence.length && <section className="result-section" aria-labelledby="evidence-heading"><h3 id="evidence-heading">Evidence explorer · {allEvidence.length} spans</h3><label htmlFor="evidence-filter">Filter evidence</label><input id="evidence-filter" type="search" value={evidenceQuery} onChange={event => setEvidenceQuery(event.target.value)} placeholder="source, text, provenance…" /><ol className="evidence-list">{evidence.map((item, index) => <li key={item.id ?? `${item.sourceId ?? "evidence"}-${index}`}><strong>{item.sourceId || item.id || "Evidence span"}</strong>{item.textPreview && <p>{item.textPreview}</p>}{provenanceLines(item.provenance).length > 0 && <details><summary>Provenance</summary><ul>{provenanceLines(item.provenance).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>}</li>)}</ol>{!evidence.length && <p className="availability">No evidence span matches that filter.</p>}{allEvidence.length > evidence.length && <p className="availability">Showing {evidence.length} of {allEvidence.length} evidence spans.</p>}</section>}
     {pending ? <section className="result-section" aria-labelledby="action-approval-heading"><h3 id="action-approval-heading">Review proposed action</h3>
       <dl className="facts"><dt>Capability</dt><dd>{pending.capabilityId}</dd><dt>Reason</dt><dd>{pending.reason || "Owner approval required"}</dd>
         <dt>Plan</dt><dd><code>{pending.planId}</code></dd><dt>Action fingerprint</dt><dd><code>{pending.fingerprint}</code></dd></dl>
@@ -391,7 +404,7 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
         <button disabled={!saved || deciding || !ready || stale} onClick={() => void decide(pending, "refresh")}>Refresh proposal</button></div>
       <p className="availability">If the host restarted, refresh the proposal before deciding. Refresh uses the saved request and grants no approval.</p>
     </section> : outcome && <section className="result-section" aria-labelledby="outcome-heading"><h3 id="outcome-heading">Approval or receipt</h3><dl className="facts">{outcome.map(row => <Fragment key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></Fragment>)}</dl></section>}
-    <details><summary>Task activity · {data.latestSequence} events · {data.persistence}</summary><ol className="events">{data.frames.edges.map(edge => <li key={edge.node.id}><span>{edge.node.sequence}</span>{edge.node.phase || edge.node.kind}</li>)}</ol>{hasNext && <button disabled={isLoadingNext} onClick={() => loadNext(20)}>{isLoadingNext ? "Loading..." : "Load 20 more events"}</button>}</details>
+    <details><summary>Trace explorer · {data.latestSequence} events · {data.persistence}</summary><label htmlFor="trace-filter">Filter trace</label><input id="trace-filter" type="search" value={traceQuery} onChange={event => setTraceQuery(event.target.value)} placeholder="phase, kind, status, error…" />{phases.length > 0 && <ul className="events">{phases.map(phase => <li key={phase.phase}><span>#{phase.firstSequence}–{phase.lastSequence}</span>{phase.phase} · {phase.frames} frames{phase.errors ? ` · ${phase.errors} errors` : ""}</li>)}</ul>}<ol className="events">{visibleFrames.map(frame => <li key={frame.id}><span>{frame.sequence}</span>{frame.phase || frame.kind}{frame.status ? ` · HTTP ${frame.status}` : ""}{frame.elapsedMs !== null && frame.elapsedMs !== undefined ? ` · ${Math.round(frame.elapsedMs)}ms` : ""}{frame.error ? ` · ${frame.error}` : ""}</li>)}</ol>{!visibleFrames.length && <p className="availability">No trace frame matches that filter.</p>}{hasNext && <button disabled={isLoadingNext} onClick={() => loadNext(20)}>{isLoadingNext ? "Loading..." : "Load 20 more events"}</button>}</details>
   </article>;
 }
 

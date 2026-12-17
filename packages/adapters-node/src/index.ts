@@ -1,6 +1,9 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 export * from "./config.js";
+export * from "./memory-admission.js";
+export * from "./schema-compat.js";
+export * from "./brain-ops.js";
 export * from "./workspace-capability-operations.js";
 export * from "./workspace-code-command.js";
 export * from "./postgres.js";
@@ -31,6 +34,7 @@ export * from "./local-executive-goal.js";
 export * from "./process.js";
 export * from "./program-repair.js";
 export * from "./workspace-patch-transaction.js";
+export * from "./process-group.js";
 export * from "./structured-patch-validation.js";
 export * from "./docker-sandbox-patch-validation.js";
 export * from "./code-graph.js";

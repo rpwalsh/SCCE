@@ -1,5 +1,13 @@
 # Cognitive Architecture Acceptance Suite
 
+> Coverage status as of 2026-12-16, revision `5fb7b3e`. The per-behaviour
+> "Today" notes below were largely written against September 2026 runs
+> (named inline) and have **not** been re-verified end to end against the
+> current tree. Treat any "covered/partial" without a 2026-12 date as
+> stale-unverified: the mechanism may have improved or regressed since.
+> Re-verification means running the named test/tool at a recorded
+> revision and updating the date here, not editing the adjective.
+
 The finish gate for SCCE, defined as behaviour rather than as a checklist of files. Each entry states what must be
 proved, the pass condition, and what covers it today. "Covered" means a test or tool that would fail if the behaviour
 regressed. "Partial" means the mechanism is exercised but not end to end. "Not covered" means exactly that.
@@ -173,7 +181,13 @@ Run cognition, modify the corpus, run the same query.
 **Pass:** the cognitive state reflects the changed evidence and stale evidence does not remain authoritative.
 **Today:** this is the one with real scar tissue. Corpus mutation between 2026-09-04 and 2026-09-05 dropped the sealed
 score from 168 to 153, and the cause was two defects this exact test would have caught. Quarantine and supersession
-machinery exists; the test does not.
+machinery exists. As of 2026-12-16 a unit-level regression exists
+(`tools/corpus-mutation-regression.test.mjs`, fixtures in
+`tools/fixtures/corpus-mutation/`): a mutated fixture fact supersedes the
+original, current belief reflects the mutation, as-of belief still
+reconstructs the original, and double-supersession is rejected. That is
+supersession semantics, **not** the end-to-end ingest → mutate → re-query
+test this entry specifies; that remains uncovered.
 
 ### 20. Full-system one shot
 A genuinely novel task requiring understanding, retrieval, graph construction, evidence evaluation, reasoning,
@@ -230,14 +244,14 @@ exercised, the systematic kill-at-every-write-boundary and version-compatibility
 
 | Requirement | Status |
 |---|---|
-| Proprietary boundary stated and enforced | Met — `LICENSE`, `NOTICE`, `pnpm proprietary:check` over 984 tracked files across 9 packages |
+| Proprietary boundary stated and enforced | Met as of its last recorded run — `LICENSE`, `NOTICE`, `pnpm proprietary:check` (the 984-files/9-packages figure is a stale hand count; regenerate counts via [REPO_FACTS.md](REPO_FACTS.md)) |
 | Dependency and IP manifest | Met — [`docs/SBOM.md`](SBOM.md), anchored to commit and lockfile, closure-wide license scan |
 | Reproducible build from clean checkout | Partial — `pnpm validate` passes end to end here; never run on a clean machine by another person |
 | Independent operation without the author | Not established |
 | Architectural documentation | Substantial — [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/SCCE_MAP.md`](SCCE_MAP.md), normative contracts |
 | Ablation evidence | Met — preregistered conditions in `evaluation-flags.ts`, swept and reported in [`docs/ABLATION.md`](ABLATION.md), regenerated from the run's own records |
 | Acceptance suite | Specified here, with per-behaviour coverage recorded |
-| Reachability accounted for | Met — [`docs/RUNTIME_REACHABILITY.json`](RUNTIME_REACHABILITY.json): 17 implemented-but-uncalled exports remain, 13 with a written reason, none without a caller anywhere |
+| Reachability accounted for | Recorded, stale-unverified — [`docs/RUNTIME_REACHABILITY.json`](RUNTIME_REACHABILITY.json) (17 implemented-but-uncalled exports, 13 with a written reason, as of that file's generation; re-run `pnpm reachability` before quoting) |
 
 ## The finish criterion
 

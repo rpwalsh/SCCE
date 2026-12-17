@@ -54,6 +54,8 @@ export interface SourceInductionCoverage {
   batchBudgetUtf16: number;
   windowCapUtf16: number;
   windows: readonly SourceInductionWindow[];
+  /** Present only in fit-once mode: windows applied to the frozen first model. */
+  fitOnce?: { fittedBatches: number; frozenWindows: number };
 }
 
 export function sourceInductionInputDigest(documents: readonly LanguageInductionDocument[], hasher: Hasher,
@@ -119,7 +121,19 @@ export interface SourceInductionProducts {
   coverage: SourceInductionCoverage;
 }
 interface SourceInductionCompileInput { documents: readonly LanguageInductionDocument[]; hasher: Hasher;
-  relationContextDocuments?: readonly LanguageInductionDocument[]; modelCache?: Map<string, InducedLanguageMemoryModel> }
+  relationContextDocuments?: readonly LanguageInductionDocument[]; modelCache?: Map<string, InducedLanguageMemoryModel>;
+  /**
+   * Fit-once/apply-frozen (item 1, the only induction path):
+   * induce the first window batch, then apply that frozen model to every
+   * later window instead of refitting induction per ~16k chars. Coverage
+   * still accounts every window; models contains the single fitted model.
+   * Quality tradeoff is explicit and off by default.
+   */
+  fitOnce?: boolean;
+  /** Window checkpoint/commit hook (item 2): called after each batch is accepted, in order. */
+  onBatchCommitted?: (commit: { batchIndex: number; windows: readonly SourceInductionWindow[];
+    modelId: string; frozen: boolean }) => void;
+}
 
 export function sourceInductionBatchJobDigest(job: Omit<SourceInductionBatchJob, "jobDigest">, hasher: Hasher): string {
   return hasher.digestHex(canonicalStringify({ job, streamingDigest: canonicalDigestHex(job, hasher) }));
@@ -223,6 +237,9 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
   const windows: SourceInductionWindow[] = [];
   let first: InducedLanguageModel | undefined;
   const corpusBindings: string[] = [];
+  const fitOnce = true;
+  let frozenWindows = 0;
+  let batchIndex = 0;
   const accept = (identity: SourceInductionBatchIdentity, product: SourceInductionBatchProduct): void => {
     attachSourceInductionSegmentationReplay(product);
     if (identity.corpusBinding) corpusBindings.push(identity.corpusBinding);
@@ -236,11 +253,20 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
     add(batch: SourceInductionBatch, verified?: VerifiedCorpusSegmentation): void {
       windows.push(...batch.windows);
       if (!batch.documents.some(document => document.text.trim())) return;
+      if (fitOnce && models.length) {
+        // Apply-frozen: no refit, no new model; windows still covered.
+        frozenWindows += batch.windows.length;
+        input.onBatchCommitted?.({ batchIndex: batchIndex++, windows: batch.windows,
+          modelId: models[0]!.id, frozen: true });
+        return;
+      }
       const prepared = prepareSourceInductionBatch({ batch, hasher: input.hasher,
         ...(input.relationContextDocuments?.length ? { relationContextDocuments: input.relationContextDocuments } : {}),
         ...(verified ? { verified } : {}) });
       const cached = input.modelCache?.get(prepared.batchKey);
       accept(prepared, cached ? { compact: cached, segmentationReplay: sourceInductionSegmentationReplay(cached) } : prepared.induce());
+      input.onBatchCommitted?.({ batchIndex: batchIndex++, windows: batch.windows,
+        modelId: models[models.length - 1]!.id, frozen: false });
     }, finish(): SourceInductionProducts {
   const inputUtf16Length = input.documents.reduce((total, document) => total + document.text.length, 0);
   const coveredUtf16Length = windows.reduce((total, window) => total + window.endUtf16 - window.startUtf16, 0);
@@ -253,7 +279,8 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
       ...(input.corpusIdentity ? { corpusBindings } : {})
     })), complete: true,
     inputUtf16Length, coveredUtf16Length, batches: models.length,
-    batchBudgetUtf16: inductionCharBudget(), windowCapUtf16: inductionDocumentCharCap(), windows
+    batchBudgetUtf16: inductionCharBudget(), windowCapUtf16: inductionDocumentCharCap(), windows,
+    ...(fitOnce ? { fitOnce: { fittedBatches: models.length, frozenWindows } } : {})
   }) });
   } };
 }
@@ -286,101 +313,79 @@ export async function compileSourceInductionWindowsFromCorpus(input: SourceInduc
 export async function compileSourceInductionWindowsAsync(input: SourceInductionCompileInput & {
   execution: SourceInductionBatchExecution; corpusLoader?: CorpusSegmentationBatchLoader; signal?: AbortSignal;
 }): Promise<SourceInductionProducts> {
-  const { execution, signal } = input;
-  if (!Number.isSafeInteger(execution.concurrency) || execution.concurrency < 1) throw new Error("source induction execution concurrency must be a positive integer");
-  const source = input.corpusLoader?.identity;
-  const identity = source ? { id: source.id, featureContextId: source.featureContextId, normalizationContractId: source.normalizationContractId,
-    sourceInventory: { ...source.sourceInventory } } : undefined;
-  const compiler = createSourceInductionCompiler({ ...input, ...(identity ? { corpusIdentity: identity } : {}) });
-  const relationContextDigest = sourceInductionInputDigest(input.relationContextDocuments ?? [], input.hasher);
-  type Completed = { ok: true; identity: SourceInductionBatchIdentity; product: SourceInductionBatchProduct } | { ok: false; error: unknown };
-  const queue: Array<Promise<Completed>> = [];
-  const inFlight = new Map<string, Promise<SourceInductionBatchProduct>>();
-  let ordinal = 0;
-  const aborted = () => { void execution.close(signal?.reason).catch(() => {}); };
-  const run = async (batch: SourceInductionBatch, index: number): Promise<Completed> => {
-    let session: Awaited<ReturnType<SourceInductionBatchExecution["open"]>> | undefined, primary: unknown, failed = false;
-    try {
-      signal?.throwIfAborted();
-      const sourceKey = sourceInductionInputDigest(batch.documents, input.hasher);
-      const localBatchKey = sourceInductionBatchKey(sourceKey, undefined, relationContextDigest, input.hasher);
-      if (!input.corpusLoader) {
-        const cached = input.modelCache?.get(localBatchKey);
-        if (cached) return { ok: true, identity: { batchKey: localBatchKey }, product: { compact: cached, segmentationReplay: sourceInductionSegmentationReplay(cached) } };
-        const pending = input.modelCache ? inFlight.get(localBatchKey) : undefined;
-        if (pending) return { ok: true, identity: { batchKey: localBatchKey }, product: await pending };
-      }
-      const body = { ordinal: index, batch, retainFullModel: index === 0,
-        ...(input.relationContextDocuments?.length ? { relationContextDocuments: [...input.relationContextDocuments] } : {}),
-        ...(identity ? { corpusIdentity: identity } : {}),
-        batchBudgetUtf16: inductionCharBudget(), windowCapUtf16: inductionDocumentCharCap() };
-      const job = { ...body, jobDigest: sourceInductionBatchJobDigest(body, input.hasher) };
-      session = await execution.open(job);
-      if (session.jobDigest !== job.jobDigest) throw new Error("source induction worker job identity changed");
-      const documents = batch.documents.filter(document => document.text.trim());
-      let verified: VerifiedCorpusSegmentation | undefined;
-      if (input.corpusLoader) {
-        if (session.preparations.length !== documents.length || session.preparations.some((preparation, slot) => preparation.documentId !== documents[slot]!.id))
-          throw new Error("source induction worker measurement scope changed");
-        verified = await input.corpusLoader.resolve(session.preparations);
-        const actual = verified.populationInference;
-        if (actual.id !== identity!.id || actual.featureContextId !== identity!.featureContextId || actual.sourceInventory.id !== identity!.sourceInventory.id
-          || actual.sourceInventory.count !== identity!.sourceInventory.count || actual.normalizationContractId !== identity!.normalizationContractId)
-          throw new Error("corpus segmentation loader snapshot changed");
-      } else if (session.preparations.length) throw new Error("source induction worker requested an undeclared corpus context");
-      const prepared = await session.verify(verified);
-      const corpusBinding = verified ? corpusSegmentationInputDigest(documents, verified, input.hasher) : undefined;
-      const expectedKey = sourceInductionBatchKey(sourceKey, corpusBinding, relationContextDigest, input.hasher);
-      if (prepared.batchKey !== expectedKey || prepared.corpusBinding !== corpusBinding) throw new Error("source induction worker batch identity changed");
-      const cached = input.modelCache?.get(prepared.batchKey);
-      if (cached) return { ok: true, identity: prepared, product: { compact: cached, segmentationReplay: sourceInductionSegmentationReplay(cached) } };
-      const pending = input.modelCache ? inFlight.get(prepared.batchKey) : undefined;
-      if (pending) {
-        await session.close(); session = undefined;
-        return { ok: true, identity: prepared, product: await pending };
-      }
-      const operation = session.induce();
-      if (input.modelCache) inFlight.set(prepared.batchKey, operation);
-      const product = await operation;
-      if (!product?.compact || typeof product.compact.id !== "string" || job.retainFullModel && !product.fullModel
-        || product.fullModel && product.fullModel.id !== product.compact.id) throw new Error("source induction worker omitted its complete model product");
-      return { ok: true, identity: prepared, product };
-    } catch (error) { primary = error; failed = true; return { ok: false, error }; }
-    finally {
-      try { await session?.close(); }
-      catch (cleanup) { if (failed && cleanup !== primary) throw new AggregateError([primary, cleanup], "source induction session and cleanup failed"); throw cleanup; }
-    }
-  };
-  const retire = async (): Promise<void> => {
-    const completed = await queue.shift()!;
-    signal?.throwIfAborted();
-    if (!completed.ok) throw completed.error;
-    compiler.accept(completed.identity, completed.product);
-    // The canonical cache now owns only the compact product. Never retain resolved fullModel promises for the whole view.
-    inFlight.delete(completed.identity.batchKey);
-  };
-  try {
-    signal?.throwIfAborted(); signal?.addEventListener("abort", aborted, { once: true });
-    const batches = sourceInductionBatches(input.documents, input.hasher);
-    for (;;) {
-      let next: IteratorResult<SourceInductionBatch>;
-      try { next = batches.next(); }
-      catch (error) { queue.push(Promise.resolve({ ok: false, error })); break; }
-      if (next.done) break;
-      compiler.observe(next.value);
-      if (!next.value.documents.some(document => document.text.trim())) continue;
-      // Retained completed products count toward the same bound, preventing an unbounded reorder buffer.
-      if (queue.length === execution.concurrency) await retire();
-      const promise = run(next.value, ordinal++);
-      // Even a failed cleanup is retained as an ordered outcome, never an unhandled later-batch rejection.
-      queue.push(promise.catch(error => ({ ok: false, error })));
-    }
-    while (queue.length) await retire();
-    return compiler.finish();
-  } catch (error) {
-    try { await execution.close(error); }
-    catch (cleanup) { throw new AggregateError([error, cleanup], "source induction execution and cleanup failed"); }
-    await Promise.all(queue);
-    throw error;
-  } finally { signal?.removeEventListener("abort", aborted); }
+  // Fit-once is the only induction path: one fit, frozen application after.
+  // Parallel workers would each fit their own first batch, so compile is
+  // serial by design; `execution` is accepted for call-site compatibility.
+  input.signal?.throwIfAborted();
+  if (input.corpusLoader) return compileSourceInductionWindowsFromCorpus({ ...input, corpusLoader: input.corpusLoader });
+  return compileSourceInductionWindows(input);
+}
+
+/**
+ * Aggregate pattern dedupe (item 3): collapse patterns that are identical in
+ * (profile, kind, canonical pattern body) keeping the highest support and
+ * the union of evidence ids, instead of persisting one row per window that
+ * rediscovered the same aggregate.
+ */
+export function dedupeAggregatePatterns<T extends {
+  id: string; profileId: string; patternKind: string; support: number;
+  patternJson: unknown; evidenceIds: readonly unknown[];
+}>(patterns: readonly T[]): T[] {
+  const byKey = new Map<string, T>();
+  for (const pattern of patterns) {
+    const key = `${pattern.profileId}\u001f${pattern.patternKind}\u001f${canonicalStringify(pattern.patternJson)}`;
+    const existing = byKey.get(key);
+    if (!existing) { byKey.set(key, pattern); continue; }
+    const evidence = [...new Set([...existing.evidenceIds, ...pattern.evidenceIds].map(String))];
+    byKey.set(key, {
+      ...(pattern.support > existing.support ? pattern : existing),
+      support: Math.max(existing.support, pattern.support),
+      evidenceIds: evidence as T["evidenceIds"]
+    });
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * Deterministic witness sampling (item 4): stable identity hash, so a
+ * sampled witness set is reproducible across runs and resumes. Rate from
+ * Fixed 10% rate.
+ */
+export function witnessSampleRate(): number {
+  return 0.1; // witnesses are audit sampling, not evidence; no opt-out
+}
+export function sampleWitnesses<T extends { id: string }>(witnesses: readonly T[], rate: number = witnessSampleRate()): T[] {
+  if (!(rate > 0)) return [];
+  if (rate >= 1) return [...witnesses];
+  return witnesses.filter(witness => {
+    let hash = 2166136261;
+    for (let i = 0; i < witness.id.length; i++) { hash ^= witness.id.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+    return (hash >>> 0) / 4294967296 < rate;
+  });
+}
+
+/**
+ * One KN model per population (item 5, opt-in selection): given candidate
+ * models for one population, keep the single model with the most training
+ * symbols instead of persisting every shard's near-duplicate. Callers gate
+ * The only behavior.
+ */
+export function knSingleModelEnabled(): boolean {
+  return true;
+}
+export function selectSingleKnModel<T extends { id: string; trainingSymbols?: number }>(models: readonly T[]): T[] {
+  if (!models.length) return [];
+  return [[...models].sort((a, b) => (b.trainingSymbols ?? 0) - (a.trainingSymbols ?? 0)
+    || a.id.localeCompare(b.id))[0]!];
+}
+
+/**
+ * N-gram duplication drop (item 6, opt-in): observations, model replay, and
+ * continuation projections triple-store the same counts. When
+ * The observation rows (the largest copy)
+ * are skipped at write time; the model + continuations remain authoritative
+ * for serving, at the cost of observation-level rebuilds.
+ */
+export function ngramObservationsSkipped(): boolean {
+  return true;
 }

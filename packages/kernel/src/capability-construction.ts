@@ -177,7 +177,13 @@ function compileFamilies(input: { sourceText: string; owner: ConstructionOwner; 
   });
 }
 
-export function compileCapabilityDemonstrations(input: { sourceText: string; owner: ConstructionOwner; evidence: readonly EvidenceSpan[]; hasher: Hasher; updatedAt: number }): LanguagePatternRecord[] {
+/**
+ * Compiling demonstrations turns ingested text into actions the runtime can
+ * execute, so it happens only on an explicit request, never as a side effect
+ * of ingestion. Without `explicitRequest: true` this compiles nothing.
+ */
+export function compileCapabilityDemonstrations(input: { sourceText: string; owner: ConstructionOwner; evidence: readonly EvidenceSpan[]; hasher: Hasher; updatedAt: number; explicitRequest?: boolean }): LanguagePatternRecord[] {
+  if (input.explicitRequest !== true) return [];
   return compileFamilies(input).map(row => row.pattern);
 }
 

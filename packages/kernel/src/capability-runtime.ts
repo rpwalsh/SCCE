@@ -228,6 +228,11 @@ export async function invokeRuntimeCapabilityPlan(input: {
     if (!operation) throw new Error(`capability unavailable: ${step.capabilityId}`);
     const inputRef = hasher.digestHex(canonicalStringify(step.payload));
     const policyId = `approval.${step.capabilityId}`;
+    // Plan steps stay approval-pending regardless of requiresApproval:
+    // the bound-capability loopback pauses on each pending task to run the
+    // action planner, observe the pending plan, and account network/tool
+    // budgets before approving that exact step. Letting read steps execute
+    // in the first pass bypassed that accounting.
     const controls = {
       authority: { authorityClassId: `authority.${step.capabilityId}`, subjectId: input.ownerId, requiredScopeIds: [], state: "not_required" as const, justificationRef: inputRef },
       approval: { policyId, state: "pending" as const, approverClassIds: [input.ownerId], justificationRef: inputRef }
@@ -273,9 +278,14 @@ export async function invokeRuntimeCapability(input: {
   const inputRef = createHasher().digestHex(canonicalStringify(input.payload));
   const goalId = `goal_${input.taskId}`;
   const approvalPolicyId = `approval.${input.capabilityId}`;
+  // One risk/approval model for single calls: the capability's own
+  // requiresApproval flag (the same flag the action planner reads) decides
+  // whether approval is pending. Read-only capabilities no longer need a
+  // fabricated approval decision to become ready, and mutating ones still
+  // wait for a real approval.
   const controls = {
     authority: { authorityClassId: `authority.${input.capabilityId}`, subjectId: input.ownerId, requiredScopeIds: [], state: "not_required" as const, justificationRef: inputRef },
-    approval: { policyId: approvalPolicyId, state: "pending" as const, approverClassIds: [input.ownerId], justificationRef: inputRef }
+    approval: { policyId: approvalPolicyId, state: operation.capability.requiresApproval ? "pending" as const : "not_required" as const, approverClassIds: [input.ownerId], justificationRef: inputRef }
   };
   return input.capabilities.dispatch({
     episodeId: input.episodeId, ownerId: input.ownerId, policyVersionId: input.policyVersionId,
@@ -286,7 +296,7 @@ export async function invokeRuntimeCapability(input: {
         planId: `rollback_${input.taskId}`, inputRef, justificationRef: inputRef,
         controls: { authority: controls.authority, approval: { ...controls.approval, state: "not_required" } } }
         : { mode: "not_required", justificationRef: inputRef } },
-    ...(input.approved ? { approvalDecision: { decisionId: `approval_${input.taskId}`, decision: "approved" as const,
+    ...(input.approved && operation.capability.requiresApproval ? { approvalDecision: { decisionId: `approval_${input.taskId}`, decision: "approved" as const,
       policyId: approvalPolicyId, decidedBy: input.ownerId, evidenceRefs: [inputRef] } } : {}),
     payload: input.payload, outcomeEvidenceRefs: [], operatorOutcome: input.operatorOutcome
   }, input.signal ? { signal: input.signal } : undefined);

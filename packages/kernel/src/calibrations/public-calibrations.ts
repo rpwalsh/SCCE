@@ -1037,7 +1037,44 @@ export const PUBLIC_CALIBRATIONS = Object.freeze({
 
   // --- contradiction pressure (proof-calculus.ts boundaries, production-turn-runtime.ts contradiction fallback)
   /** Claim-versus-evidence contradiction above which the turn holds a real contradiction, not an absent fact. */
-  "calculus.contradiction_pressure_floor": 0.2
+  "calculus.contradiction_pressure_floor": 0.2,
+
+  // --- meaning survival (mouth-source-facts.ts meaningSurvivalVerdict); bootstrap, unfitted
+  /** Entailment support a rewording must reach when a verifier is supplied. */
+  "mouth.meaning_support_floor": 0.3,
+  /** Entailment contradiction a rewording must stay below when a verifier is supplied. */
+  "mouth.meaning_contradiction_ceiling": 0.45,
+  /** Below this excerpt length there is no sentence to reword, only a fragment. */
+  "mouth.excerpt_paraphrase_floor_chars": 24,
+  /** Passage length at or above which a surface carrying a source whole is recitation. */
+  "mouth.verbatim_recitation_floor_chars": 160,
+  /** Final question fit a learned fact must reach for the learned-fact route. */
+  "mouth.learned_fact_question_fit_floor": 0.44,
+
+  // --- semantic round trip (semantic-round-trip.ts matchAtoms); bootstrap, unfitted
+  /** Token-overlap similarity at or above which two atoms are the same claim for diagnostics. */
+  "round_trip.atom_match_similarity_floor": 0.5,
+
+  // --- small-brain decline thresholds (decline-thresholds.ts); bootstrap, unfitted.
+  // Floors were tuned against a large corpus, where support mass accumulates from many
+  // corroborating priors. A one-document brain cannot accumulate that mass, so the same
+  // floors decline questions its only document directly answers. The scale below relaxes
+  // floors only as a function of measured brain size and only down to a bounded fraction;
+  // it never relaxes the subject-affinity/overlap evidence a small brain must still show.
+  /** Brain evidence count at or above which decline floors apply unscaled. */
+  "decline.small_brain_reference_evidence": 4096,
+  /** Smallest fraction of a decline floor a tiny brain may be held to. */
+  "decline.small_brain_floor_scale_min": 0.45,
+  /** Subject affinity a small brain must still show before any floor relaxation applies. */
+  "decline.small_brain_subject_affinity_floor": 0.35,
+  /** Question overlap a small brain must still show before any floor relaxation applies. */
+  "decline.small_brain_question_overlap_floor": 0.2,
+
+  // --- bounded debugging test-feedback budget (bounded-autonomous-debugging.ts); bootstrap, unfitted
+  /** Test runs a debug session may spend before it must stop iterating on test feedback. */
+  "debug.test_feedback_max_runs": 12,
+  /** Consecutive attempts with no diagnostic-count improvement before test-feedback iteration stops. */
+  "debug.test_feedback_max_stagnant_attempts": 3
 });
 
 export type CalibrationKey = keyof typeof PUBLIC_CALIBRATIONS;

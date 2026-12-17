@@ -169,7 +169,7 @@ describe("compositional per-claim force (Valid(Y) = ∧i Valid(yi | force(yi)))"
       contradiction: 0.9,
       selectedProposal: { id: "proposal.story", claims }
     });
-    expect(decision.force).toBe("insufficient_support");
+    expect(decision.force).toBe("premise_contradicted");
     expect(decision.reasonIds).toContain("assistant_force.contradiction_pressure");
   });
 

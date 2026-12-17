@@ -87,6 +87,97 @@ export class WorkspacePatchTransactionError extends Error {
   }
 }
 
+/**
+ * Crash journal: written (and fsynced) before the first mutation and
+ * updated after each applied operation, deleted on commit or completed
+ * rollback. If the process dies mid-transaction, the journal plus the
+ * per-file backups it names are enough to roll the workspace back --
+ * `recoverWorkspacePatchJournal` is that path. Without it a crash left a
+ * half-applied plan with anonymous backup siblings and no record of what
+ * had already changed.
+ */
+export interface WorkspacePatchJournal {
+  readonly schema: "scce.workspace_patch_journal.v1";
+  readonly planHash: PatchContentHash;
+  readonly applied: readonly {
+    readonly index: number;
+    readonly kind: StructuredPatchOperation["kind"];
+    readonly path: string;
+    readonly targetPath: string;
+    readonly backupPath: string;
+    readonly beforeContentHash: PatchContentHash | null;
+    readonly afterContentHash: PatchContentHash | null;
+  }[];
+}
+
+export function workspacePatchJournalPath(workspaceRoot: string, planHash: PatchContentHash): string {
+  return join(workspaceRoot, `.scce-patch-journal-${planHash.slice(7, 23)}.json`);
+}
+
+async function writePatchJournal(root: string, planHash: PatchContentHash, applied: readonly AppliedOperation[]): Promise<void> {
+  const journal: WorkspacePatchJournal = {
+    schema: "scce.workspace_patch_journal.v1",
+    planHash,
+    applied: applied.map(item => ({
+      index: item.prepared.index,
+      kind: item.prepared.operation.kind,
+      path: item.prepared.operation.path,
+      targetPath: item.prepared.targetPath,
+      backupPath: item.prepared.backupPath,
+      beforeContentHash: item.prepared.operation.beforeContentHash,
+      afterContentHash: item.prepared.operation.afterContentHash
+    }))
+  };
+  const journalPath = workspacePatchJournalPath(root, planHash);
+  const handle = await open(journalPath, "w", 0o600);
+  try {
+    await handle.writeFile(`${JSON.stringify(journal)}\n`, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Roll back a crashed patch transaction from its journal. Returns the
+ * rollback report, or undefined when no journal for this plan exists.
+ * The journal is removed only when rollback fully succeeds, so a failed
+ * recovery can be retried/inspected rather than silently forgotten.
+ */
+export async function recoverWorkspacePatchJournal(input: {
+  workspaceRoot: string;
+  planHash: PatchContentHash;
+}): Promise<WorkspacePatchRollbackReport | undefined> {
+  const root = await canonicalWorkspaceRoot(input.workspaceRoot, input.planHash);
+  const journalPath = workspacePatchJournalPath(root, input.planHash);
+  let journal: WorkspacePatchJournal;
+  try {
+    journal = JSON.parse(await readFile(journalPath, "utf8")) as WorkspacePatchJournal;
+  } catch (cause) {
+    if (isMissing(cause)) return undefined;
+    throw cause;
+  }
+  if (journal.schema !== "scce.workspace_patch_journal.v1" || journal.planHash !== input.planHash) {
+    fail("INVALID_PLAN", "patch journal does not match the requested plan", input.planHash);
+  }
+  const applied: AppliedOperation[] = journal.applied.map(row => ({
+    prepared: {
+      index: row.index,
+      operation: (row.kind === "create"
+        ? { kind: "create", path: row.path, beforeContentHash: null, afterContentHash: row.afterContentHash!, content: "" }
+        : row.kind === "replace"
+          ? { kind: "replace", path: row.path, beforeContentHash: row.beforeContentHash!, afterContentHash: row.afterContentHash!, content: "" }
+          : { kind: "delete", path: row.path, beforeContentHash: row.beforeContentHash!, afterContentHash: null }) as StructuredPatchOperation,
+      targetPath: row.targetPath,
+      backupPath: row.backupPath
+    },
+    receipt: undefined as unknown as PatchMutationReceipt
+  }));
+  const report = await rollbackApplied(applied, input.planHash);
+  if (!report.failures.length) await rm(journalPath, { force: true });
+  return report;
+}
+
 export interface WorkspacePatchTransactionOptions {
   readonly workspaceRoot: string;
   readonly plan: PatchTransactionPlan;
@@ -186,6 +277,7 @@ export async function executeWorkspacePatchTransaction(options: WorkspacePatchTr
       await assertBaseState(entry.targetPath, entry.operation, options.plan.planHash);
     }
 
+    await writePatchJournal(root, options.plan.planHash, applied);
     for (const entry of prepared) {
       // A per-operation check narrows the race window after earlier operations.
       await resolveSecureTarget(root, entry.operation.path, entry.operation.kind === "create", options.plan.planHash);
@@ -200,6 +292,7 @@ export async function executeWorkspacePatchTransaction(options: WorkspacePatchTr
         afterContentHash: entry.operation.afterContentHash
       });
       applied.push({ prepared: entry, receipt });
+      await writePatchJournal(root, options.plan.planHash, applied);
       await options.testFailpoint?.({ phase: "afterApply", operationIndex: entry.index, path: entry.operation.path });
     }
 
@@ -210,9 +303,11 @@ export async function executeWorkspacePatchTransaction(options: WorkspacePatchTr
       mutations: applied.map(item => item.receipt)
     });
     await cleanupPrepared(prepared, stageRoot);
+    await rm(workspacePatchJournalPath(root, options.plan.planHash), { force: true });
     return receipt;
   } catch (cause) {
     const rollback = await rollbackApplied(applied, options.plan.planHash);
+    if (!rollback.failures.length) await rm(workspacePatchJournalPath(root, options.plan.planHash), { force: true }).catch(() => undefined);
     await cleanupCreatedDirectories(createdDirectories);
     await cleanupPrepared(prepared, stageRoot);
     const originalCode = cause instanceof WorkspacePatchTransactionError ? cause.code : "COMMIT_FAILED";

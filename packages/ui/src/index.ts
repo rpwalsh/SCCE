@@ -1,6 +1,12 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
+/**
+ * @deprecated Legacy surface. The canonical workbench is packages/workbench
+ * (served at /workbench/); this package remains for the static Pages export
+ * and the shared workbench-model module. See README.md in this package.
+ */
 export * from "./workbench-model.js";
+export * from "./decline.js";
 export * from "./developer-surface.js";
 
 import path from "node:path";
@@ -393,7 +399,7 @@ export function renderWorkbench(serverUrl: string, options: WorkbenchRenderOptio
     function withheldRow(error) {
       const view = withheldSurfaceView(error && error.detail);
       if (!view) return false;
-      add('notice', view.reasonId, view.detail);
+      add('notice', view.message + (view.hint ? ' ' + view.hint : ''), { ...view.detail, reasonId: view.reasonId });
       return true;
     }
     function turnDetail(r) {

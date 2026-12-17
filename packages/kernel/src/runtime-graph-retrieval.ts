@@ -44,6 +44,7 @@ import type { KneserNeyModel } from "./kneser-ney.js";
 import { anchorFeatureSet, clamp01, createClock, createHasher, featureSet, toJsonValue } from "./primitives.js";
 import type { RuntimeGraphSliceValue } from "./runtime-graph-cache.js";
 import {
+  GraphSliceCache,
   estimateRuntimeGraphSliceBytes,
   estimateEvidenceSpanBytes,
   fitRuntimeGraphSliceToBudget,
@@ -95,14 +96,7 @@ export function discourseEvidenceAdmissionForRequest(
 }
 
 
-interface GraphSliceCacheEntry {
-  loadedAt: number;
-  accessedAt: number;
-  hits: number;
-  bytes: number;
-  source: "hot-neighborhood" | "postgres";
-  value: RuntimeGraphSliceValue;
-}
+type GraphSliceCacheSource = "hot-neighborhood" | "postgres";
 
 
 interface HotGraphNeighborhood {
@@ -252,7 +246,13 @@ export function createRuntimeGraphRetrieval(options: {
   const sourceAnchorEvidenceCacheMaxBytes = options.sourceAnchorEvidenceCacheMaxBytes
     ?? positiveRuntimeInt("SCCE_SOURCE_ANCHOR_EVIDENCE_CACHE_MB", graphSliceCacheMaxBytes / 1024 / 1024) * 1024 * 1024;
 
-  const graphSliceCache = new Map<string, GraphSliceCacheEntry>();
+  const graphSliceCache = new GraphSliceCache({
+    maxEntries: graphSliceCacheMaxEntries,
+    maxBytes: graphSliceCacheMaxBytes,
+    ttlMs: surfaceLanguageMemoryCacheMs,
+    negativeTtlMs: positiveRuntimeInt("SCCE_GRAPH_SLICE_NEGATIVE_CACHE_MS", 30_000),
+    now: () => clock.now()
+  });
   const graphSliceInFlight = new Map<string, { epoch: number; promise: Promise<RuntimeGraphSliceValue> }>();
   const evidenceBatchInFlight = new Map<string, { epoch: number; promise: Promise<EvidenceSpan[]> }>();
   // Source anchored turns already deduplicate equivalent queries within one
@@ -264,7 +264,6 @@ export function createRuntimeGraphRetrieval(options: {
     promise: Promise<Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>>;
   }>();
 
-  let graphSliceCacheBytes = 0;
 
   let runtimeCacheEpoch = 0;
 
@@ -382,43 +381,12 @@ export function createRuntimeGraphRetrieval(options: {
 
 
   function cachedGraphSlice(cacheKey: string): RuntimeGraphSliceValue | undefined {
-    const cached = graphSliceCache.get(cacheKey);
-    if (!cached) return undefined;
-    cached.accessedAt = clock.now();
-    cached.hits++;
-    return cached.value;
+    return graphSliceCache.get(cacheKey);
   }
 
 
-  function cacheGraphSlice(cacheKey: string, value: RuntimeGraphSliceValue, source: GraphSliceCacheEntry["source"]): RuntimeGraphSliceValue {
-    const bytes = estimateRuntimeGraphSliceBytes(value);
-    if (bytes > graphSliceCacheMaxBytes) return value;
-    const now = clock.now();
-    const previous = graphSliceCache.get(cacheKey);
-    if (previous) graphSliceCacheBytes -= previous.bytes;
-    graphSliceCache.set(cacheKey, { loadedAt: now, accessedAt: now, hits: previous?.hits ?? 0, bytes, source, value });
-    graphSliceCacheBytes += bytes;
-    evictGraphSliceCache();
-    return value;
-  }
-
-
-  function evictGraphSliceCache(): void {
-    while (graphSliceCache.size > graphSliceCacheMaxEntries || graphSliceCacheBytes > graphSliceCacheMaxBytes) {
-      let victimKey: string | undefined;
-      let victimEntry: GraphSliceCacheEntry | undefined;
-      for (const [key, entry] of graphSliceCache) {
-        if (!victimEntry
-          || entry.accessedAt < victimEntry.accessedAt
-          || (entry.accessedAt === victimEntry.accessedAt && entry.hits < victimEntry.hits)) {
-          victimKey = key;
-          victimEntry = entry;
-        }
-      }
-      if (victimKey === undefined || !victimEntry) return;
-      graphSliceCache.delete(victimKey);
-      graphSliceCacheBytes -= victimEntry.bytes;
-    }
+  function cacheGraphSlice(cacheKey: string, value: RuntimeGraphSliceValue, source: GraphSliceCacheSource): RuntimeGraphSliceValue {
+    return graphSliceCache.set(cacheKey, value, source);
   }
 
 
@@ -1602,7 +1570,7 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
           closureNodes: hot.value.graph.nodes
             .filter(node => loadedClosureNodeIds.has(String(node.id))).length,
           bytes: hot.bytes,
-          cacheBytes: graphSliceCacheBytes
+          cacheBytes: graphSliceCache.stats().bytes
         }
       });
       return hot;
@@ -2715,7 +2683,7 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
   return {
     sourceAnchorEvidenceCacheMaxEntries,
     cacheOccupancy() {
-      return { sourceAnchorEvidenceEntries: sourceAnchorEvidenceCache.size, sourceAnchorEvidenceBytes: sourceAnchorEvidenceCacheBytes, sourceAnchorEvidenceMaxBytes: sourceAnchorEvidenceCacheMaxBytes, graphSliceCacheBytes };
+      return { sourceAnchorEvidenceEntries: sourceAnchorEvidenceCache.size, sourceAnchorEvidenceBytes: sourceAnchorEvidenceCacheBytes, sourceAnchorEvidenceMaxBytes: sourceAnchorEvidenceCacheMaxBytes, graphSliceCacheBytes: graphSliceCache.stats().bytes, graphSliceCache: graphSliceCache.stats() };
     },
     hotNeighborhoodCached,
     sourceAnchorEvidenceBatchCached,
@@ -2737,7 +2705,6 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
       runtimeCacheEpoch++;
       requireDurableGraphLookup = true;
       graphSliceCache.clear();
-      graphSliceCacheBytes = 0;
       graphSliceInFlight.clear();
       evidenceBatchInFlight.clear();
       evidenceSearchInFlight.clear();

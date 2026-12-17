@@ -24,6 +24,9 @@ describe("the workbench renders a withheld turn from its reason id", () => {
     expect(missing?.reasonId).toBe("withheld.no_admitted_evidence");
     expect(refused?.reasonId).toBe("withheld.surface_refused");
     expect(missing?.detail).toMatchObject({ schema: WITHHELD_SURFACE_SCHEMA, reasonId: "withheld.no_admitted_evidence" });
+    expect(missing?.message).toContain("don't have admitted evidence");
+    expect(refused?.message).toContain("couldn't build a supported answer");
+    expect(missing?.message).not.toBe(refused?.message);
   });
 
   it("renders nothing for a payload that is not a withheld record", () => {

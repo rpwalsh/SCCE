@@ -9,6 +9,7 @@ import {
 import type { PlannedClaim } from "./cognitive-planner.js";
 import type { ConversationTurnSurface } from "./language-construction.js";
 import { factualRoundTripGate } from "./semantic-round-trip.js";
+import type { IntendedRelation } from "./intended-semantics.js";
 import { toJsonValue } from "./primitives.js";
 import type { JsonValue } from "./types.js";
 
@@ -52,6 +53,10 @@ export interface SurfaceContractMaterial {
   closedClass?: readonly string[];
   /** The meaning this turn selected, as text. Absent means the strategy constructed no intended semantics. */
   intendedText?: string;
+  /** The typed relations behind intendedText (intended-semantics.ts), when the strategy selected facts. */
+  intendedRelations?: readonly IntendedRelation[];
+  /** Digest naming the whole intended meaning, so audits can tell two turns intended the same thing. */
+  intendedDigest?: string;
 }
 
 export interface SurfaceContractResult {
@@ -63,9 +68,14 @@ export interface SurfaceContractResult {
 /**
  * Runs the contract over one realized surface and reports, stage by stage, what it passed.
  *
- * `commitmentsDecide` is the one stage that withholds here: it is the gate the runtime-motion composer already
+ * Two stages withhold here. `commitmentsDecide` is the gate the runtime-motion composer already
  * applied to its own surface, lifted to the boundary so every strategy carries it instead of only the one whose
- * producer happened to hold the licensing material.
+ * producer happened to hold the licensing material. The round-trip stage decides on mutation:
+ * when intended semantics exist and re-parsing the surface shows it changed a claim it was given
+ * (reversal, polarity, quantity, time, modality, role binding), the surface is withheld however
+ * well licensed its individual units are. Added atoms alone do not withhold -- discourse framing
+ * produces them without asserting a falsehood -- but they are audited, and an added-atom surface
+ * whose commitments are also unlicensed is already withheld by the commitment stage.
  */
 export function evaluateSurfaceContract(input: {
   surface: string;
@@ -98,7 +108,10 @@ export function evaluateSurfaceContract(input: {
   const roundTrip = intendedText && surface.trim()
     ? factualRoundTripGate({ intendedText, realizedText: surface })
     : undefined;
-  const withheld = Boolean(surface.trim()) && input.commitmentsDecide && !licensed;
+  const roundTripWithholds = Boolean(roundTrip && !roundTrip.accepted
+    && (roundTrip.rejectionKind === "mutation" || roundTrip.rejectionKind === "invalid"));
+  const withheld = Boolean(surface.trim())
+    && ((input.commitmentsDecide && !licensed) || roundTripWithholds);
   const audit = toJsonValue({
     schema: "scce.mouth.surface_contract.v1",
     strategyId: input.strategyId,
@@ -111,7 +124,11 @@ export function evaluateSurfaceContract(input: {
       SURFACE_CONTRACT_STAGE_IDS.roundTrip,
       SURFACE_CONTRACT_STAGE_IDS.surface
     ],
-    meaning: { intendedSemanticsPresent: Boolean(intendedText) },
+    meaning: {
+      intendedSemanticsPresent: Boolean(intendedText),
+      intendedRelationCount: material.intendedRelations?.length ?? 0,
+      intendedDigest: material.intendedDigest ?? null
+    },
     commitments: {
       decides: input.commitmentsDecide,
       // False means the turn held no learned closed class, so `licensed` below is a verdict about a language it
@@ -119,6 +136,7 @@ export function evaluateSurfaceContract(input: {
       closedClassMeasured: inventory.closedClassMeasured,
       licensed,
       unlicensedUnits: inventory.unlicensedUnits.map(unit => unit.surface).slice(0, 24),
+      relationViolations: inventory.relationViolations.map(violation => violation.surfaces.join(" ")).slice(0, 24),
       authorityIds: [...inventory.authorityIds]
     },
     authority: {
@@ -132,11 +150,14 @@ export function evaluateSurfaceContract(input: {
     roundTrip: roundTrip
       ? {
         applied: true,
+        decides: true,
         accepted: roundTrip.accepted,
+        rejectionKind: roundTrip.rejectionKind ?? null,
+        withheld: roundTripWithholds,
         reason: roundTrip.reason ?? null,
         addedAtoms: roundTrip.cycleTrace.distance.added.length
       }
-      : { applied: false, accepted: null, reason: "no-intended-semantics-for-this-strategy", addedAtoms: null },
+      : { applied: false, decides: false, accepted: null, rejectionKind: null, withheld: false, reason: "no-intended-semantics-for-this-strategy", addedAtoms: null },
     surface: { emitted: !withheld && Boolean(surface.trim()), withheld, chars: withheld ? 0 : surface.length }
   });
   return { surface: withheld ? "" : surface, withheld, audit };

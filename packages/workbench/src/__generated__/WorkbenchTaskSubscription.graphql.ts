@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<8a66b793c7d77395d2e83138044d6011>>
+ * @generated SignedSource<<415f0bbccdb06db410f494492400891a>>
  * @lightSyntaxTransform
  */
 
@@ -18,6 +18,7 @@ export type WorkbenchTaskSubscription$data = {
     readonly latestFrame: {
       readonly answer: string | null | undefined;
       readonly assistantForce: string | null | undefined;
+      readonly decline: any | null | undefined;
       readonly detail: any | null | undefined;
       readonly error: string | null | undefined;
       readonly id: string;
@@ -30,6 +31,7 @@ export type WorkbenchTaskSubscription$data = {
     readonly persistence: string;
     readonly result: {
       readonly answer: string | null | undefined;
+      readonly decline: any | null | undefined;
       readonly detail: any | null | undefined;
       readonly entailment: any | null | undefined;
       readonly episodeId: string | null | undefined;
@@ -101,7 +103,14 @@ v6 = {
   "name": "detail",
   "storageKey": null
 },
-v7 = [
+v7 = {
+  "alias": null,
+  "args": null,
+  "kind": "ScalarField",
+  "name": "decline",
+  "storageKey": null
+},
+v8 = [
   {
     "alias": null,
     "args": [
@@ -171,6 +180,7 @@ v7 = [
           },
           (v3/*:: as any*/),
           (v6/*:: as any*/),
+          (v7/*:: as any*/),
           {
             "alias": null,
             "args": null,
@@ -214,6 +224,7 @@ v7 = [
             "storageKey": null
           },
           (v6/*:: as any*/),
+          (v7/*:: as any*/),
           {
             "alias": null,
             "args": null,
@@ -288,7 +299,7 @@ return {
     "kind": "Fragment",
     "metadata": null,
     "name": "WorkbenchTaskSubscription",
-    "selections": (v7/*:: as any*/),
+    "selections": (v8/*:: as any*/),
     "type": "Subscription",
     "abstractKey": null
   },
@@ -300,19 +311,19 @@ return {
     ],
     "kind": "Operation",
     "name": "WorkbenchTaskSubscription",
-    "selections": (v7/*:: as any*/)
+    "selections": (v8/*:: as any*/)
   },
   "params": {
-    "cacheID": "efaa9c79cf26773c144b40cd1f4d6ae6",
+    "cacheID": "e022dc40a5d849a912e51998119686be",
     "id": null,
     "metadata": {},
     "name": "WorkbenchTaskSubscription",
     "operationKind": "subscription",
-    "text": "subscription WorkbenchTaskSubscription(\n  $id: ID!\n  $afterSequence: Int!\n) {\n  turnTaskUpdated(id: $id, afterSequence: $afterSequence) {\n    id\n    status\n    latestSequence\n    persistence\n    latestFrame {\n      id\n      phase\n      kind\n      answer\n      error\n      sequence\n      status\n      detail\n      assistantForce\n    }\n    result {\n      id\n      answer\n      error\n      httpStatus\n      episodeId\n      value\n      detail\n      entailment\n      guardFlags {\n        sourceBacked\n      }\n      evidence {\n        id\n        sourceId\n        textPreview\n        provenance\n      }\n    }\n  }\n}\n"
+    "text": "subscription WorkbenchTaskSubscription(\n  $id: ID!\n  $afterSequence: Int!\n) {\n  turnTaskUpdated(id: $id, afterSequence: $afterSequence) {\n    id\n    status\n    latestSequence\n    persistence\n    latestFrame {\n      id\n      phase\n      kind\n      answer\n      error\n      sequence\n      status\n      detail\n      decline\n      assistantForce\n    }\n    result {\n      id\n      answer\n      error\n      httpStatus\n      episodeId\n      value\n      detail\n      decline\n      entailment\n      guardFlags {\n        sourceBacked\n      }\n      evidence {\n        id\n        sourceId\n        textPreview\n        provenance\n      }\n    }\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "907508f3175950eb813f77eac23999c0";
+(node as any).hash = "10835e7725f6f6bb84ba547c526d7160";
 
 export default node;

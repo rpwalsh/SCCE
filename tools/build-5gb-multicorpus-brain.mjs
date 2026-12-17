@@ -9,6 +9,10 @@ import { createBrainDatabase } from "./create-brain-database.mjs";
 import { atomicWriteJson, publishBrainBuildCheckpoint } from "./lib/brain-build-publication.mjs";
 import { assertStoredDialogueQaPublication, runStoredDialogueQaPublication } from "./lib/stored-dialogue-qa-publication.mjs";
 import {
+  adaptiveWorkerPlan, createCommitQueue, createStageProfiler, heapCheckpointMbFor, machineHeapMb,
+  machineSnapshot, orderLanesByValue, simpleWikiTestProfile, stratifiedBlockOffsets
+} from "./lib/machine-profile.mjs";
+import {
   dialoguePairBoundAcceptanceCase,
   firstSentenceWithDistinctiveTerms,
   lineWindowBoundAcceptanceCase,
@@ -23,14 +27,28 @@ const RETAINED_QA_FINALIZATION_BOUNDS = Object.freeze({
   maxSourceAttempts: 2048,
   sourcePageSize: 128
 });
-const RETAINED_QA_EXECUTION = Object.freeze({
-  backend: "node_workers.v1",
-  workers: 5,
-  workerHeapMb: 576,
-  coordinatorHeapMb: 512,
-  maxNodeRssBytes: 7_000_000_000,
-  abortGraceMs: 5_000
-});
+/**
+ * Retained-QA finalization workers adapt to the machine (item 22). The old
+ * declaration hardcoded 5 workers x 576MB + coordinator and required ~3.7GB
+ * of freemem, so finalization refused on 8GB boxes after the whole build.
+ * Now: at most 5, at least 1, heap shrinks before parallelism dies, and the
+ * RSS cap is the shared reservation formula rather than a round 7GB.
+ */
+export function retainedQaExecution(options = {}, machine = machineSnapshot()) {
+  const plan = adaptiveWorkerPlan({
+    requestedWorkers: options.qaWorkers ?? 5,
+    workerHeapMb: options.qaWorkerHeapMb ?? 576,
+    cpus: machine.cpus, availableBytes: machine.availableBytes, coordinatorHeapMb: 512
+  });
+  return Object.freeze({
+    backend: "node_workers.v1",
+    workers: plan.workers,
+    workerHeapMb: plan.workerHeapMb,
+    coordinatorHeapMb: 512,
+    maxNodeRssBytes: plan.maxNodeRssBytes,
+    abortGraceMs: 5_000
+  });
+}
 const STATE_SCHEMA = "scce.multicorpus_5gb_build_state.v1";
 const RECEIPT_SCHEMA = "scce.multicorpus_5gb_build_receipt.v1";
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -45,10 +63,13 @@ const valueFlags = new Map([
   ["--lexical-manifest", "lexicalManifestPath"], ["--lexical-manifest-hash", "lexicalManifestHash"],
   ["--guard-bytes", "guardBytes"], ["--target-bytes", "targetBytes"], ["--heap-checkpoint-mb", "heapCheckpointMb"],
   ["--source-workers", "sourceWorkers"], ["--source-worker-heap-mb", "sourceWorkerHeapMb"],
-  ["--max-node-rss-bytes", "maxNodeRssBytes"]
+  ["--max-node-rss-bytes", "maxNodeRssBytes"],
+  ["--profile", "profile"], ["--qa-workers", "qaWorkers"], ["--qa-worker-heap-mb", "qaWorkerHeapMb"],
+  ["--wiki-stratified-blocks", "wikiStratifiedBlocks"],
+  ["--parallel-lanes", "parallelLanes"]
 ]);
 
-export function parseArguments(args, cwd = process.cwd()) {
+export function parseArguments(args, cwd = process.cwd(), machine = machineSnapshot()) {
   const result = { resume: false };
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
@@ -73,10 +94,19 @@ export function parseArguments(args, cwd = process.cwd()) {
   }
   const absolute = value => path.resolve(cwd, value);
   const outputConfigPath = absolute(result.freshConfigPath ?? result.outputConfigPath);
-  const budgetBytes = positiveInteger(result.budgetBytes ?? DEFAULT_BUDGET_BYTES, "budget-bytes");
-  const guardBytes = positiveInteger(result.guardBytes ?? Math.min(DEFAULT_GUARD_BYTES, Math.floor(budgetBytes / 20)), "guard-bytes");
+  // Build profiles (items 17/26): explicit flags always win over profile defaults.
+  const profile = result.profile ?? "standard";
+  if (!["standard", "simplewiki-test", "8gb"].includes(profile)) {
+    throw new Error("--profile must be standard, simplewiki-test, or 8gb");
+  }
+  const profileDefaults = profile === "simplewiki-test" ? simpleWikiTestProfile(machine) : undefined;
+  const budgetBytes = positiveInteger(result.budgetBytes ?? profileDefaults?.budgetBytes ?? DEFAULT_BUDGET_BYTES, "budget-bytes");
+  const guardBytes = positiveInteger(result.guardBytes ?? profileDefaults?.guardBytes
+    ?? Math.min(DEFAULT_GUARD_BYTES, Math.floor(budgetBytes / 20)), "guard-bytes");
   if (guardBytes >= budgetBytes) throw new Error("guard-bytes must be smaller than budget-bytes");
-  const targetBytes = result.targetBytes === undefined ? undefined : positiveInteger(result.targetBytes, "target-bytes");
+  const targetBytes = result.targetBytes === undefined
+    ? profileDefaults?.targetBytes
+    : positiveInteger(result.targetBytes, "target-bytes");
   if (targetBytes !== undefined && targetBytes > budgetBytes) throw new Error("target-bytes must not exceed budget-bytes");
   let codeDependencyManifest;
   if (result.codeDependencyManifestPath !== undefined || result.codeDependencyManifestHash !== undefined) {
@@ -117,12 +147,23 @@ export function parseArguments(args, cwd = process.cwd()) {
     ...(codeDependencyManifest ? { codeDependencyManifest } : {}),
     ...(lexicalManifest ? { lexicalManifest } : {}),
     budgetBytes, guardBytes, ...(targetBytes === undefined ? {} : { targetBytes }),
-    heapCheckpointMb: positiveInteger(result.heapCheckpointMb ?? 7168, "heap-checkpoint-mb"),
+    // Machine-sized checkpoint (item 23): 85% of this machine's build heap,
+    // not a hardcoded 7168 that only fits the author's workstation.
+    heapCheckpointMb: positiveInteger(result.heapCheckpointMb
+      ?? profileDefaults?.heapCheckpointMb
+      ?? heapCheckpointMbFor(machineHeapMb({ totalBytes: machine.totalBytes })), "heap-checkpoint-mb"),
     ...(sourceInductionExecution ? { sourceInductionExecution } : {}),
-    resume: result.resume, englishOnly: result.englishOnly === true,
+    profile,
+    ...(result.qaWorkers === undefined ? {} : { qaWorkers: positiveInteger(result.qaWorkers, "qa-workers") }),
+    ...(result.qaWorkerHeapMb === undefined ? {} : { qaWorkerHeapMb: positiveInteger(result.qaWorkerHeapMb, "qa-worker-heap-mb") }),
+    wikiStratifiedBlocks: positiveInteger(result.wikiStratifiedBlocks ?? 64, "wiki-stratified-blocks"),
+    wikipediaBatchPages: profileDefaults?.wikipediaBatchPages ?? 20,
+    parallelLanes: positiveInteger(result.parallelLanes ?? (machine.totalBytes >= 16*1024*1024*1024 ? 4 : machine.totalBytes >= 7*1024*1024*1024 ? 2 : 1), "parallel-lanes"),
+    resume: result.resume, englishOnly: result.englishOnly === true || profileDefaults?.englishOnly === true,
     existingFreshConfig: usesExistingFreshConfig, rootPath: path.resolve(cwd)
   };
 }
+
 
 export function mayStartBudgetedBatch(currentBytes, budgetBytes, guardBytes, observedGrowth = 0) {
   const dynamicGuard = Math.max(guardBytes, Math.ceil(Math.max(0, observedGrowth) * 1.5));
@@ -179,6 +220,7 @@ export async function buildFiveGbMulticorpusBrain(options) {
   }
   assertResumeCorpusScope(state, options);
   state.selection = { ...state.selection, englishOnly: options.englishOnly === true };
+  state.profile = options.profile ?? "standard";
   if (state.targetBytes !== undefined && state.targetBytes !== null && state.targetBytes !== options.targetBytes) {
     throw new Error("Resume target-bytes differs from the original initialization target");
   }
@@ -190,8 +232,8 @@ export async function buildFiveGbMulticorpusBrain(options) {
   const wikipedia = config.runtime.corpora?.wikipedia;
   const dumpPath = path.resolve(options.wikipediaDump ?? wikipedia?.dumpPath ?? "");
   const indexPath = options.wikipediaIndex ?? wikipedia?.indexPath;
-  if (!dumpPath || dumpPath === options.rootPath || !wikipedia?.enabled) throw new Error("An enabled configured Wikipedia corpus and local dump are required");
-  await assertRegularFile(dumpPath, "Wikipedia dump");
+  if (!dumpPath || dumpPath === options.rootPath || !wikipedia?.enabled) throw new Error("An enabled configured Wikipedia corpus and a dump (local .bz2 or .remote.json descriptor) are required");
+  await assertRegularFile(dumpPath, dumpPath.endsWith(".remote.json") ? "Wikipedia remote descriptor" : "Wikipedia dump");
   if (indexPath) await assertRegularFile(indexPath, "Wikipedia multistream index");
 
   const sourceInductionExecution = options.sourceInductionExecution ?? config.runtime.sourceInductionExecution;
@@ -248,27 +290,51 @@ export async function buildFiveGbMulticorpusBrain(options) {
       ["dolly", () => trainDialogueBatch("dolly", options.dollyRoot, options, state, api, 8)],
       ["code", () => trainCodeBatch(options, state, api, 50)],
       ...(options.englishOnly ? [] : [["oasst", () => trainDialogueBatch("oasst", options.oasstRoot, options, state, api, 8)]]),
-      ["wikipedia", () => trainWikipediaBatch(options, state, api, 20)]
+      ["wikipedia", () => trainWikipediaBatch(options, state, api, options.wikipediaBatchPages ?? 20)]
     ], state.batches);
+    // Byte/value scheduling (item 14): re-order optional lanes each round by
+    // trained reports per database byte grown, after the resume rotation.
+    // --parallel-lanes N (item 10, DEFAULT machine-adaptive 2-4; --parallel-lanes 1 opts out) runs lane operations concurrently
+    // while checkpoint/state commits stay single-writer through a queue;
+    // the budget guard charges N lanes of worst-case growth up front.
+    const commitQueue = createCommitQueue();
+    const parallelLanes = Math.max(1, options.parallelLanes ?? 1);
+    const stalledLanes = new Set();
     let progressed = true;
     while (progressed) {
       progressed = false;
-      for (const [lane, operation] of schedule) {
-        if (state.lanes[lane].exhausted) continue;
+      const ordered = orderLanesByValue(schedule.map(([lane]) => lane), state.batches)
+        .map(lane => schedule.find(([name]) => name === lane));
+      const runnable = [];
+      for (const [lane, operation] of ordered) {
+        if (state.lanes[lane].exhausted || stalledLanes.has(lane)) continue;
         const current = await databaseMeasurement(storage);
         if (completionTargetReached(current.databaseBytes, state.targetBytes)) {
           state.stopReason = "completion_target_reached";
           break;
         }
-        const observed = maximumLaneGrowth(state, lane);
+        const observed = maximumLaneGrowth(state, lane) * parallelLanes;
         if (!mayStartBudgetedBatch(current.databaseBytes, options.budgetBytes, options.guardBytes, observed)) {
           state.stopReason = "database_budget_guard";
           break;
         }
-        const result = await committedBatch(lane, false, operation, options, state, storage);
-        progressed ||= result.progressed;
+        runnable.push([lane, operation]);
+        if (runnable.length >= parallelLanes) break;
       }
-      if (state.stopReason === "database_budget_guard") break;
+      if (runnable.length) {
+        const results = await Promise.all(runnable.map(([lane, operation]) =>
+          committedBatch(lane, false, operation, options, state, storage, commitQueue)));
+        results.forEach((result, index) => {
+          if (!result.progressed) stalledLanes.add(runnable[index][0]);
+        });
+        progressed = results.some(result => result.progressed);
+        if (progressed) stalledLanes.clear();
+      }
+      if (state.stopReason) break;
+    }
+    if (parallelLanes > 1) {
+      // Deterministic receipt identity regardless of lane completion order.
+      state.reports.sort((a, b) => String(a.sourceVersionId).localeCompare(String(b.sourceVersionId)));
     }
 
     if (!state.reports.length) throw new Error("No language-training reports were committed");
@@ -282,10 +348,10 @@ export async function buildFiveGbMulticorpusBrain(options) {
         informationAccess: config.security?.informationAccess
       }),
       ...RETAINED_QA_FINALIZATION_BOUNDS,
-      contextualQaExecution: RETAINED_QA_EXECUTION
+      contextualQaExecution: retainedQaExecution(options)
     });
     state.finalization = { ...state.finalization, contextualQa: retainedQa.result };
-    const finalizationMeasurement = await databaseMeasurement(storage);
+    const finalizationMeasurement = await databaseMeasurement(storage, { full: true });
     state.measurements.push({ stage: "retained_dialogue_qa_published", at: new Date().toISOString(), ...finalizationMeasurement });
     await checkpoint(options, state, finalizationMeasurement, selectedItems);
     assertStoredDialogueQaPublication(retainedQa.result);
@@ -325,7 +391,7 @@ export async function buildFiveGbMulticorpusBrain(options) {
       synchronize: async () => { await identityRuntime.ensure(); }, activeBrain: () => storage.brainImports.active()
     });
     if (!state.finalization.languageIdentities.ready) throw new Error("Completed brain lacks stable current language identity finalization");
-    const finalMeasurement = await databaseMeasurement(storage);
+    const finalMeasurement = await databaseMeasurement(storage, { full: true });
     if (finalMeasurement.databaseBytes > options.budgetBytes) throw new Error("Final database exceeded the hard physical budget");
     state.acceptanceCases = await acceptanceCases(state, options, storage);
     validateAcceptanceCases(state.acceptanceCases);
@@ -520,7 +586,9 @@ export async function publishPinnedLexicalResource(resource, options, state, api
   }
 }
 
-async function committedBatch(lane, required, operation, options, state, storage) {
+const stageProfiler = createStageProfiler();
+
+async function committedBatch(lane, required, operation, options, state, storage, commitQueue) {
   const before = await databaseMeasurement(storage);
   if (!required && !mayStartBudgetedBatch(before.databaseBytes, options.budgetBytes, options.guardBytes, maximumLaneGrowth(state, lane))) {
     return { progressed: false };
@@ -529,35 +597,47 @@ async function committedBatch(lane, required, operation, options, state, storage
   const cursorBefore = state.lanes[lane].cursor;
   let result;
   try {
-    result = await operation();
+    result = await stageProfiler.span(`lane:${lane}`, operation, { required });
   } catch (error) {
-    let after = before;
-    try { after = await databaseMeasurement(storage); } catch { /* retain the last trustworthy measurement */ }
-    state.lastFailure = {
-      lane,
-      at: new Date().toISOString(),
-      cursor: cursorBefore,
-      failureCode: typeof error?.code === "string" ? error.code : error?.name ?? "Error",
-      message: String(error?.message ?? error).slice(0, 500),
-      beforeBytes: before.databaseBytes,
-      afterBytes: after.databaseBytes
+    const recordFailure = async () => {
+      let after = before;
+      try { after = await databaseMeasurement(storage); } catch { /* retain the last trustworthy measurement */ }
+      state.lastFailure = {
+        lane,
+        at: new Date().toISOString(),
+        cursor: cursorBefore,
+        failureCode: typeof error?.code === "string" ? error.code : error?.name ?? "Error",
+        message: String(error?.message ?? error).slice(0, 500),
+        beforeBytes: before.databaseBytes,
+        afterBytes: after.databaseBytes
+      };
+      state.measurements.push({ stage: `${lane}_failed`, at: state.lastFailure.at, ...after });
+      await checkpoint(options, state, after);
     };
-    state.measurements.push({ stage: `${lane}_failed`, at: state.lastFailure.at, ...after });
-    await checkpoint(options, state, after);
+    if (commitQueue) await commitQueue.commit(recordFailure); else await recordFailure();
     throw error;
   }
-  const after = await databaseMeasurement(storage);
-  const growthBytes = Math.max(0, after.databaseBytes - before.databaseBytes);
-  delete state.lastFailure;
-  state.lanes[lane].batches++;
-  state.lanes[lane].trainedReports += state.reports.length - reportCount;
-  state.lanes[lane].included ||= result.included ?? state.reports.length > reportCount;
-  state.batches.push({ lane, required, at: new Date().toISOString(), beforeBytes: before.databaseBytes,
-    afterBytes: after.databaseBytes, growthBytes, trainedReports: state.reports.length - reportCount, details: result.details });
-  state.measurements.push({ stage: lane, at: new Date().toISOString(), ...after });
-  if (after.databaseBytes > options.budgetBytes) throw new Error(`Database exceeded its hard physical budget after the bounded ${lane} batch`);
-  await checkpoint(options, state, after);
-  return { progressed: result.progressed || state.reports.length > reportCount };
+  // Single-writer commit (item 10): with parallel lanes the operations run
+  // concurrently, but state mutation + checkpoint publication serialize here.
+  const commit = async () => {
+    const after = await databaseMeasurement(storage);
+    const growthBytes = Math.max(0, after.databaseBytes - before.databaseBytes);
+    // Attribute reports by the ids this lane's operation produced, not by a
+    // shared-array delta that parallel lanes would corrupt.
+    const trainedReports = result.trainedReportIds?.length ?? Math.max(0, state.reports.length - reportCount);
+    delete state.lastFailure;
+    state.lanes[lane].batches++;
+    state.lanes[lane].trainedReports += trainedReports;
+    state.lanes[lane].included ||= result.included ?? trainedReports > 0;
+    state.batches.push({ lane, required, at: new Date().toISOString(), beforeBytes: before.databaseBytes,
+      afterBytes: after.databaseBytes, growthBytes, trainedReports, details: result.details });
+    state.measurements.push({ stage: lane, at: new Date().toISOString(), ...after });
+    if (stageProfiler.enabled) state.profileStages = stageProfiler.summary();
+    if (after.databaseBytes > options.budgetBytes) throw new Error(`Database exceeded its hard physical budget after the bounded ${lane} batch`);
+    await checkpoint(options, state, after);
+    return { progressed: result.progressed || trainedReports > 0 };
+  };
+  return commitQueue ? commitQueue.commit(commit) : commit();
 }
 
 export async function trainGutenbergBatch(options, state, api, maxFilesPerRun) {
@@ -570,7 +650,8 @@ export async function trainGutenbergBatch(options, state, api, maxFilesPerRun) {
   lane.cursor += advanced;
   lane.exhausted = advanced < maxFilesPerRun && !report.stoppedByHeapSafetyBound;
   if (report.stoppedByHeapSafetyBound && advanced === 0) throw new Error("Gutenberg heap checkpoint made no progress");
-  return { progressed: advanced > 0, details: { cursor: lane.cursor, filesTrained: report.filesTrained,
+  return { progressed: advanced > 0, trainedReportIds: report.reports.map(item => String(item.sourceVersionId)),
+    details: { cursor: lane.cursor, filesTrained: report.filesTrained,
     filesSkipped: report.filesSkipped, stoppedByHeapSafetyBound: report.stoppedByHeapSafetyBound } };
 }
 
@@ -590,7 +671,8 @@ export async function trainDialogueBatch(name, rootPath, options, state, api, ma
   lane.cursor += advanced;
   lane.exhausted = advanced < maxFilesPerRun && !report.stoppedByHeapSafetyBound;
   if (report.stoppedByHeapSafetyBound && advanced === 0) throw new Error(`${name} heap checkpoint made no progress`);
-  return { progressed: advanced > 0, details: { cursor: lane.cursor, filesTrained: report.filesTrained,
+  return { progressed: advanced > 0, trainedReportIds: report.reports.map(item => String(item.sourceVersionId)),
+    details: { cursor: lane.cursor, filesTrained: report.filesTrained,
     filesSkipped: report.filesSkipped, stoppedByHeapSafetyBound: report.stoppedByHeapSafetyBound } };
 }
 
@@ -639,7 +721,8 @@ export async function trainCodeBatch(options, state, api, maxFilesPerRun) {
   if (report.stoppedByHeapSafetyBound && advanced === 0 && !dependencyProgress && !report.reports.length) {
     throw new Error("Code heap checkpoint made no progress");
   }
-  return { progressed: advanced > 0 || dependencyProgress || closureProgress, included: report.reports.some(item => item.sourceSystem === "oss_code"), details: { cursor: lane.cursor,
+  return { progressed: advanced > 0 || dependencyProgress || closureProgress, included: report.reports.some(item => item.sourceSystem === "oss_code"),
+    trainedReportIds: report.reports.map(item => String(item.sourceVersionId)), details: { cursor: lane.cursor,
     ...codeTrainingReadiness(lane), codeTrained: report.codeTrained,
     docsTrained: report.docsTrained, filesSkipped: report.filesSkipped, stoppedByHeapSafetyBound: report.stoppedByHeapSafetyBound,
     contextAcquisition: report.contextAcquisition ?? null } };
@@ -653,8 +736,22 @@ function codeTrainingReadiness(lane) {
 async function trainWikipediaBatch(options, state, api, maxPages) {
   const lane = state.lanes.wikipedia;
   const ingestor = api.adapters.createWikipediaV3Ingestor({ storage: api.storage, config: api.config });
+  // Stratified selection (item 15): one stratum block per batch, spread over
+  // the whole dump, instead of dump-order first pages. With a remote
+  // descriptor each block is one HTTP Range fetch (item 16).
+  let selection;
+  if (api.indexPath) { // stratified selection is the only wiki path when an index exists
+    if (typeof api.adapters.listWikipediaBlockOffsets !== "function") {
+      throw new Error("built adapters lack listWikipediaBlockOffsets; rebuild packages");
+    }
+    api.stratifiedBlockOffsets ??= stratifiedBlockOffsets(
+      await api.adapters.listWikipediaBlockOffsets(api.indexPath, api.config.runtime.corpora.wikipedia.python ?? "python"),
+      options.wikiStratifiedBlocks ?? 64);
+    selection = { selectedBlockOffsets: api.stratifiedBlockOffsets, maxBlocks: 1, maxPages: 100_000 };
+  }
   const acquisition = await ingestor.ingest({ acquireOnly: true, dumpPath: api.dumpPath,
     ...(api.indexPath ? { indexPath: api.indexPath } : {}), maxPages, resume: true,
+    ...(selection ?? {}),
     memorySafetyBoundMb: api.config.runtime.corpora.wikipedia.memorySafetyBoundMb,
     heapCheckpointMb: options.heapCheckpointMb });
   lane.pages += acquisition.pages;
@@ -664,7 +761,7 @@ async function trainWikipediaBatch(options, state, api, maxPages) {
   const inventory = await api.storage.evidence.listEvidenceBackedSourceVersions({ sourceSystems,
     excludeTrainingDerived: true, orderBySourceVersionId: true, minByteLength: 0, maxByteLength: 2_000_000, limit: 100_000 });
   const trained = new Set(lane.trainedSourceVersionIds);
-  const pending = inventory.filter(item => !trained.has(String(item.sourceVersionId))).slice(0, Math.max(1, maxPages * 2));
+  const pending = inventory.filter(item => !trained.has(String(item.sourceVersionId))).slice(0, Math.max(1, (selection ? 512 : maxPages * 2)));
   let replay;
   if (pending.length) {
     replay = await api.adapters.trainStoredCorpusConstructions({ storage: api.storage,
@@ -682,7 +779,8 @@ async function trainWikipediaBatch(options, state, api, maxPages) {
   }
   lane.exhausted = acquisition.pages === 0 && pending.length === 0;
   if (acquisition.pages > 0 && (!replay || replay.reports.length === 0)) throw new Error("Wikipedia acquisition produced no trainable language report");
-  return { progressed: acquisition.pages > 0 || Boolean(replay?.reports.length), details: {
+  return { progressed: acquisition.pages > 0 || Boolean(replay?.reports.length),
+    trainedReportIds: (replay?.reports ?? []).map(item => String(item.sourceVersionId)), details: {
     pagesAcquired: acquisition.pages, sourcesAcquired: acquisition.sources, pagesTotal: lane.pages,
     reportsTrained: replay?.reports.length ?? 0, stoppedByHeapSafetyBound: acquisition.stoppedByHeapSafetyBound || replay?.stoppedByHeapSafetyBound === true
   } };
@@ -732,13 +830,30 @@ function assertWikipediaReplaySucceeded(report) {
   throw error;
 }
 
-async function databaseMeasurement(storage) {
+/**
+ * Cheaper DB size sampling (item 19): pg_database_size every batch (the
+ * budget guard needs it), but the per-table pg_total_relation_size scan --
+ * which stats every relation and toast table -- only every Nth measurement
+ * or when forced. largestTables is diagnostic; serving a cached copy with
+ * its sample age beats rescanning the catalog after every batch.
+ */
+const measurementCache = new WeakMap();
+export async function databaseMeasurement(storage, { full = false, fullEvery = 8 } = {}) {
   const [database] = await storage.query("SELECT pg_database_size(current_database())::text AS bytes");
+  const databaseBytes = Number(database.bytes);
+  const cached = measurementCache.get(storage);
+  const age = cached ? cached.age + 1 : Number.POSITIVE_INFINITY;
+  if (!full && cached && age < fullEvery) {
+    measurementCache.set(storage, { ...cached, age });
+    return { databaseBytes, largestTables: cached.largestTables, largestTablesSampleAge: age };
+  }
   const tables = await storage.query(
-    "SELECT c.relname AS name,pg_total_relation_size(c.oid)::text AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind IN ('r','m') ORDER BY pg_total_relation_size(c.oid) DESC,c.relname ASC",
+    "SELECT c.relname AS name,pg_total_relation_size(c.oid)::text AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind IN ('r','m') ORDER BY pg_total_relation_size(c.oid) DESC,c.relname ASC LIMIT 20",
     [storage.schema]
   );
-  return { databaseBytes: Number(database.bytes), largestTables: tables.slice(0, 20).map(row => ({ name: row.name, bytes: Number(row.bytes) })) };
+  const largestTables = tables.map(row => ({ name: row.name, bytes: Number(row.bytes) }));
+  measurementCache.set(storage, { largestTables, age: 0 });
+  return { databaseBytes, largestTables, largestTablesSampleAge: 0 };
 }
 
 async function verifyExistingFreshDatabase(configPath, adapters) {
@@ -898,7 +1013,27 @@ function corpusIdentity(options) {
     ...(options.lexicalManifest ? { lexicalManifest: options.lexicalManifest } : {}) };
 }
 
+/**
+ * Incremental state writes (item 18): the journal/state/receipt are rewritten
+ * per batch, so keep them bounded -- measurements are diagnostic history,
+ * not resume input, and skip lists are capped. Resume needs lanes, batches
+ * (growth), and reports, which stay exact.
+ */
+export function compactBuildState(state) {
+  if (Array.isArray(state.measurements) && state.measurements.length > 64) {
+    state.measurements = [state.measurements[0], ...state.measurements.slice(-63)];
+  }
+  for (const batch of state.batches ?? []) {
+    const skipped = batch.details?.filesSkipped;
+    if (Array.isArray(skipped) && skipped.length > 16) {
+      batch.details = { ...batch.details, filesSkipped: skipped.slice(0, 16), filesSkippedTruncated: skipped.length - 16 };
+    }
+  }
+  return state;
+}
+
 async function checkpoint(options, state, measurement, selectedItems = undefined) {
+  compactBuildState(state);
   await publishBrainBuildCheckpoint({
     statePath: options.statePath,
     receiptPath: options.receiptPath,
@@ -928,6 +1063,7 @@ function publicReceipt(state, measurement, selectedItems) {
     finalization: state.finalization ?? null,
     ...(state.lexicalResources ? { lexicalResources: state.lexicalResources } : {}),
     acceptanceCases: state.acceptanceCases ?? [], stopReason: state.stopReason ?? null,
+    profile: state.profile ?? null, profileStages: state.profileStages ?? null,
     lastFailure: state.lastFailure ?? null,
     checks: { freshPhysicalDatabase: true, everyRequiredCorpusIncluded: Object.values(state.lanes).every(lane => lane.included),
       withinPhysicalBudget: measurement ? measurement.databaseBytes <= state.budgetBytes : null,
@@ -1020,7 +1156,7 @@ function positiveInteger(value, name) {
 }
 
 function usage() {
-  return "Usage: node --max-old-space-size=7168 tools/build-5gb-multicorpus-brain.mjs (--fresh-config <existing-empty-brain.json> | --config <base-local-config.json> --output-config <new-ignored-config.json> [--database-name <new-name>]) --receipt <ignored-receipt.json> [--wikipedia-dump <dump>] [--wikipedia-index <index>] [--gutenberg <dir>] [--dolly <transcripts-dir>] [--oasst <train-dir>] [--code <repos-dir>] [--code-dependency-manifest <manifest.json> --code-dependency-manifest-hash <sha256_hex>] [--lexical-manifest <manifest.json> --lexical-manifest-hash <sha256_hex>] [--budget-bytes 5000000000] [--guard-bytes 200000000] [--target-bytes 2000000000] [--heap-checkpoint-mb 7168] [--source-workers N --source-worker-heap-mb N --max-node-rss-bytes N] [--english-only] [--resume]";
+  return "Usage: node --max-old-space-size=7168 tools/build-5gb-multicorpus-brain.mjs (--fresh-config <existing-empty-brain.json> | --config <base-local-config.json> --output-config <new-ignored-config.json> [--database-name <new-name>]) --receipt <ignored-receipt.json> [--wikipedia-dump <dump>] [--wikipedia-index <index>] [--gutenberg <dir>] [--dolly <transcripts-dir>] [--oasst <train-dir>] [--code <repos-dir>] [--code-dependency-manifest <manifest.json> --code-dependency-manifest-hash <sha256_hex>] [--lexical-manifest <manifest.json> --lexical-manifest-hash <sha256_hex>] [--budget-bytes 5000000000] [--guard-bytes 200000000] [--target-bytes 2000000000] [--heap-checkpoint-mb 7168] [--source-workers N --source-worker-heap-mb N --max-node-rss-bytes N] [--profile standard|simplewiki-test|8gb] [--qa-workers N --qa-worker-heap-mb N] [--wiki-stratified-blocks N] [--parallel-lanes N] [--english-only] [--resume]";
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === SCRIPT_PATH) {

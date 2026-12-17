@@ -24,6 +24,7 @@ import { featureSet, mean, sourceTextSurface, toJsonValue, weightedJaccard } fro
 import { graphEdgePriorClass, graphNodePriorClass, isLearnedPriorClass } from "./proof-boundary.js";
 import { graphTemporalScope } from "./typed-incidence-graph.js";
 import { calibrated } from "./calibrations/prod-calibrations.js";
+import { declineFloorScale, scaledDeclineFloor } from "./decline-thresholds.js";
 import {
   buildQuestionCognitiveFabric,
   normalizeRawGraphEdgeToCognitiveEdges,
@@ -175,6 +176,9 @@ import type {
   learnedGraphPriorCount: number;
   learnedLanguagePriorCount: number;
   relevanceScore: number;
+  /** Small-brain decline-floor scaling actually applied this turn (decline-thresholds.ts). */
+  declineFloorScale: number;
+  declineScaleReasonId: string;
   decision: RelevanceGateDecision;
   reasonIds: string[];
 }
@@ -1393,12 +1397,23 @@ function splitPriorSurfaceRunsForTopic(text: string): string[] {
   if (languageOnlySupportMass > 0) reasonIds.push("relevance.reason.language_only_support");
   if (unrelatedPriorPenalty > 0) reasonIds.push("relevance.reason.unrelated_prior_penalty");
   if (contradictionPressure > 0.1) reasonIds.push("relevance.reason.contradiction_pressure");
+  const brainEvidenceCount = kernelNumber(input.brainMarker.importedDirectEvidenceCount)
+    + kernelNumber(input.brainMarker.importedGraphPriorCount)
+    + kernelNumber(input.brainMarker.importedLearnedPriorCount);
+  const floorScale = declineFloorScale({
+    brainEvidenceCount,
+    directEvidenceCount,
+    maxSubjectAffinity,
+    maxQuestionOverlap
+  });
+  if (floorScale.relaxationApplies) reasonIds.push(floorScale.reasonId);
+  const floor = (key: Parameters<typeof calibrated>[0]) => scaledDeclineFloor(calibrated(key), floorScale);
   let decision: RelevanceGateDecision = QUESTION_EDGE_DECISION_IDS.insufficientSupport;
-  if (directEvidenceCount > 0 && relevanceScore >= calibrated("graph_prior.relevance_direct_evidence_floor")) decision = QUESTION_EDGE_DECISION_IDS.directEvidence;
+  if (directEvidenceCount > 0 && relevanceScore >= floor("graph_prior.relevance_direct_evidence_floor")) decision = QUESTION_EDGE_DECISION_IDS.directEvidence;
   else if (learnedGraphPriorCount <= 0 && learnedLanguagePriorCount > 0) decision = QUESTION_EDGE_DECISION_IDS.languageOnlyRejected;
   else if (!slotPlanAllowsAnswer && learnedGraphPriorCount > 0) decision = QUESTION_EDGE_DECISION_IDS.requestedSlotMissing;
-  else if (input.cognitiveFabric.decision === QUESTION_EDGE_DECISION_IDS.requestedSupport && slotPlanAllowsAnswer && relevanceScore >= calibrated("graph_prior.relevance_requested_support_floor") && requestedCognitiveSupportMass >= calibrated("graph_prior.requested_support_mass_floor")) decision = QUESTION_EDGE_DECISION_IDS.requestedSupport;
-  else if (input.cognitiveFabric.decision === QUESTION_EDGE_DECISION_IDS.partialSupport && slotPlanAllowsAnswer && relevanceScore >= calibrated("graph_prior.relevance_partial_support_floor") && requestedCognitiveSupportMass >= calibrated("graph_prior.partial_support_mass_floor")) decision = QUESTION_EDGE_DECISION_IDS.partialSupport;
+  else if (input.cognitiveFabric.decision === QUESTION_EDGE_DECISION_IDS.requestedSupport && slotPlanAllowsAnswer && relevanceScore >= floor("graph_prior.relevance_requested_support_floor") && requestedCognitiveSupportMass >= floor("graph_prior.requested_support_mass_floor")) decision = QUESTION_EDGE_DECISION_IDS.requestedSupport;
+  else if (input.cognitiveFabric.decision === QUESTION_EDGE_DECISION_IDS.partialSupport && slotPlanAllowsAnswer && relevanceScore >= floor("graph_prior.relevance_partial_support_floor") && requestedCognitiveSupportMass >= floor("graph_prior.partial_support_mass_floor")) decision = QUESTION_EDGE_DECISION_IDS.partialSupport;
   else if (input.cognitiveFabric.decision === QUESTION_EDGE_DECISION_IDS.requestedSlotMissing) decision = QUESTION_EDGE_DECISION_IDS.requestedSlotMissing;
   else if (input.cognitiveFabric.decision === QUESTION_EDGE_DECISION_IDS.ambiguousSense) decision = QUESTION_EDGE_DECISION_IDS.ambiguousSense;
   else if (learnedGraphPriorCount > 0 && weakGraphSupportMass > 0) decision = QUESTION_EDGE_DECISION_IDS.weakGraphOnly;
@@ -1433,6 +1448,8 @@ function splitPriorSurfaceRunsForTopic(text: string): string[] {
     learnedGraphPriorCount,
     learnedLanguagePriorCount,
     relevanceScore,
+    declineFloorScale: floorScale.scale,
+    declineScaleReasonId: floorScale.reasonId,
     decision,
     reasonIds: uniqueKernelStrings(reasonIds)
   };
