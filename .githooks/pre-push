@@ -1,0 +1,25 @@
+#!/bin/sh
+# SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
+# Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
+#
+# Local pre-push gate. There is no paid GitHub CI behind this repository,
+# so this hook IS the CI: it runs the cheap honesty checks on every push
+# and the full test gate unless SCCE_PREPUSH_FAST=1.
+#
+# Install:  pnpm hooks:install   (git config core.hooksPath .githooks)
+# Bypass:   git push --no-verify (say why in the PR; a bypassed gate is
+#           not a passed gate)
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+echo "[pre-push] repo facts (schema/count drift)"
+node tools/repo-facts.mjs --check
+echo "[pre-push] no-hidden-model gate"
+node tools/no-hidden-model-check.mjs
+echo "[pre-push] source-text scannable"
+node tools/source-text-scannable-check.mjs
+if [ "${SCCE_PREPUSH_FAST:-0}" = "1" ]; then
+  echo "[pre-push] SCCE_PREPUSH_FAST=1: skipping pnpm test (full gate NOT run)"
+  exit 0
+fi
+echo "[pre-push] pnpm test (full gate; SCCE_PREPUSH_FAST=1 skips, --no-verify bypasses)"
+pnpm test

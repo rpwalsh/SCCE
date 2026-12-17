@@ -1,5 +1,7 @@
 # SCCE Architecture Map
 
+> As of 2026-12-16, revision `5fb7b3e`. Where this document and the code disagree, the code at the named revision wins.
+
 Status: implemented, benchmarked, and operational local cognitive runtime.
 This document maps the current source tree and production runtime.
 
@@ -278,7 +280,7 @@ bounded hashes and checkpoints, distinguishes learned priors from direct evidenc
 and writes through the v3 storage contract. Learned priors can affect activation and
 language but cannot certify a factual answer.
 
-PostgreSQL schema version 35 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`).
+PostgreSQL schema version 42 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`). Do not hand-update this number: `node tools/repo-facts.mjs --write` regenerates [REPO_FACTS.md](REPO_FACTS.md) from the code and `pnpm facts:check` fails if this line drifts.
 Brain lifecycle states are `CREATED`,
 `IMPORTING`, `VALIDATING`, `READY`, `ACTIVE`, `STOPPED`, `FAILED`, `QUARANTINED`, and
 `INCOMPATIBLE`. Activation is transactional and READY-only. A partial unique index
