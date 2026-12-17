@@ -48,7 +48,7 @@ export function hostAllowed(hostHeader: string, context: HttpAuthContext): boole
   const { hostname, port } = parseHostHeader(hostHeader);
   if (!hostname) return false;
   if (isLoopbackHostname(hostname)) return true;
-  const configured = safeHostname(context.config.server?.url);
+  const configured = safeHostname(context.config?.server?.url);
   if (configured && hostname === configured) return true;
   const entries = [
     ...(context.allowedHosts ?? []),
@@ -92,8 +92,10 @@ export function isMutatingRequest(method: string, pathname: string, route: Route
 }
 
 
-export function bearerConfigured(config: LoadedConfig): boolean {
-  return Boolean(config.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN);
+export function bearerConfigured(config: LoadedConfig | undefined): boolean {
+  // Partial ApiContexts (embedders, tests) may carry no config at all; the
+  // env token still applies and auth must answer 401, never crash to 500.
+  return Boolean(config?.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN);
 }
 
 export function allowedPagesOrigin(req: http.IncomingMessage, context: HttpAuthContext): string | undefined {
@@ -165,12 +167,12 @@ export function isLocalRequest(req: http.IncomingMessage): boolean {
     || isLoopbackHostname(address);
 }
 
-export function bearerAuthorized(req: http.IncomingMessage, config: LoadedConfig): boolean {
-  const expectedRaw = config.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN || "";
+export function bearerAuthorized(req: http.IncomingMessage, config: LoadedConfig | undefined): boolean {
+  const expectedRaw = config?.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN || "";
   if (!expectedRaw) return false;
   const supplied = authorizationBearer(req.headers.authorization);
   if (!supplied) return false;
-  const expected = expectedRaw.startsWith("enc:v1:")
+  const expected = expectedRaw.startsWith("enc:v1:") && config
     ? resolveSecret(expectedRaw, config, "SCCE API bearer token")
     : expectedRaw;
   return timingSafeStringEqual(supplied, expected);

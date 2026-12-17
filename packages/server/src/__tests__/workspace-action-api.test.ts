@@ -114,7 +114,7 @@ it.each([
         const source = f.versions.find(version => String(version.contentHash) === `sha256_${createHasher().digestHex(corpus)}`)!;
         expect(source).toBeDefined();
         const patterns = compileCapabilityDemonstrations({
-            sourceText: corpus, owner: {
+            explicitRequest: true, sourceText: corpus, owner: {
                 sourceId: source.sourceId, sourceVersionId: source.sourceVersionId, contentHash: source.contentHash, profileId: "profile.workspace-capability-source"
             }, evidence: f.spans.filter(span => span.sourceVersionId === source.sourceVersionId), hasher: createHasher(), updatedAt: 1000
         });

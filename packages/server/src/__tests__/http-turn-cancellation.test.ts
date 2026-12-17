@@ -43,7 +43,9 @@ async function listen(context: ApiContext) {
   const server = createServer((req, res) => { writes.push(observeResponseWrites(res)); void handleRequest(req, res, context).finally(done.resolve); });
   servers.push(server); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address(); if (!address || typeof address === "string") throw Error("fixture address absent");
-  const send = (body: object) => { const client = request({ hostname: "127.0.0.1", port: address.port, path: "/api/turn", method: "POST", headers: { "content-type": "application/json" } });
+  // Raw http.request bypasses setup-auth's fetch wrapper; mutating routes
+  // require the bearer token even on loopback, so send it explicitly.
+  const send = (body: object) => { const client = request({ hostname: "127.0.0.1", port: address.port, path: "/api/turn", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${process.env.SCCE_API_BEARER_TOKEN}` } });
     client.on("error", () => {}); client.end(JSON.stringify(body)); return client; };
   return { done, writes, send };
 }

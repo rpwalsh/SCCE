@@ -71,7 +71,7 @@ describe("production owner program turn through the API", () => {
     const hasher = createHasher(), contentHash = `sha256_${hasher.digestHex(source)}` as EvidenceSpan["contentHash"];
     const evidence = [{ ...creativeLanguageSource(), id: "evidence.action.api", sourceId: "source.action.api", sourceVersionId: "version.action.api",
       text: source, textPreview: source, contentHash, byteEnd: Buffer.byteLength(source), charEnd: [...source].length }] as EvidenceSpan[];
-    const patterns = compileCapabilityDemonstrations({ sourceText: source,
+    const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText: source,
       owner: { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.action.api" },
       evidence, hasher, updatedAt: 1 });
     const storage = integrationStorage({ events: [], workspace: { id: "workspace.action.api" } as WorkspaceRecord, sources: [],
@@ -122,7 +122,7 @@ describe("production owner program turn through the API", () => {
     const hasher = createHasher(), contentHash = `sha256_${hasher.digestHex(source)}` as EvidenceSpan["contentHash"];
     const evidence = [{ ...creativeLanguageSource(), id: "evidence.plan.api", sourceId: "source.plan.api", sourceVersionId: "version.plan.api",
       text: source, textPreview: source, contentHash, byteEnd: Buffer.byteLength(source), charEnd: [...source].length }] as EvidenceSpan[];
-    const patterns = compileCapabilityDemonstrations({ sourceText: source,
+    const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText: source,
       owner: { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.plan.api" },
       evidence, hasher, updatedAt: 1 });
     expect(patterns).toHaveLength(1);

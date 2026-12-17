@@ -538,8 +538,16 @@ async function executeWorkspaceCodeEdit(context: ApiContext, value: Record<strin
   // writable paths (project mode). If the base moves, the approval no
   // longer matches and the operator is asked again -- an approval of
   // "edit this file" is not an approval of whatever it later contains.
+  // A not-yet-existing target binds as "absent": creating the file and
+  // overwriting an existing one are different approvals, and the approval
+  // request itself must not fail just because the file does not exist yet.
   const baseContentHash = targetPath
-    ? `sha256:${createHash("sha256").update(await readFile(path.resolve(workspaceRoot, targetPath))).digest("hex")}`
+    ? await readFile(path.resolve(workspaceRoot, targetPath))
+      .then(content => `sha256:${createHash("sha256").update(content).digest("hex")}`)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "absent";
+        throw error;
+      })
     : undefined;
   const approvalInput = { ...(targetPath ? { path: targetPath, baseContentHash } : { workspaceScope: prepared.scope }), request,
     ...(validationPolicy ? { validationPolicyId, validationBinding: workspacePatchValidationApprovalBinding(validationPolicy, validationProvider) } : {}) };
