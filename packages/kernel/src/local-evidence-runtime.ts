@@ -574,8 +574,14 @@ function sourceOwnedSubjectUnitSet(
   evidence: readonly EvidenceSpan[],
   functionSymbols?: ReadonlySet<string>
 ): Set<string> {
+  // Title only, not the identity bag: the identity is the document's leading
+  // content words, so on the Zorblax sample document it contains "founded"
+  // itself, which made the founder question read as definitional and emptied
+  // the relation ranking -- the director sentence then won on score (live
+  // 2026-12-17). A subject is what the source calls itself, not every word
+  // its opening happens to contain.
   const sourceIdentityUnits = uniqueKernelStrings(evidence.flatMap(span =>
-    requestUnitsFromText(`${evidenceTitle(span)} ${evidenceIdentity(span)}`)));
+    requestUnitsFromText(evidenceTitle(span))));
   return new Set(namedSubjectAnchors(requestText)
     .flatMap(anchor => splitPriorUnits(normalizePriorKey(anchor)).filter(Boolean))
     .filter(unit => sourceIdentityUnits.some(sourceUnit => requestUnitMatchesSurface(unit, sourceUnit, functionSymbols))));
@@ -1254,7 +1260,23 @@ export function answerCoversRequest(
   const subtractedRelationUnits = answerContentUnits.filter(unit => !subjectUnits.some(subjectUnit => requestUnitSharesStem(unit, subjectUnit))
     && !options.languageClosedClassWords?.has(unit));
   const sourceIdentityUnits = answerhoodComparisonUnits(`${evidenceIdentity(span)} ${evidenceTitle(span)}`).map(stripOuterPriorSeparators).filter(Boolean);
-  const sourceSubjectUnits = answerContentUnits.filter(unit => sourceIdentityUnits.some(identityUnit => requestUnitSharesStem(unit, identityUnit)));
+  // The identity is an ordered bag of the document's leading content words,
+  // not a subject name: the Zorblax identity contains "founded" itself, and
+  // counting every identity word as subject erased the relation obligation,
+  // so the director sentence covered the founder question (live 2026-12-17).
+  // The subject is the identity's leading run that the request names (plus
+  // the title, which is a name by construction); identity words past that
+  // run are document content, and a request unit matching one of them is
+  // relation material the answer must carry.
+  const titleIdentityUnits = answerhoodComparisonUnits(evidenceTitle(span)).map(stripOuterPriorSeparators).filter(Boolean);
+  const leadingIdentityUnits: string[] = [];
+  for (const identityUnit of answerhoodComparisonUnits(evidenceIdentity(span)).map(stripOuterPriorSeparators).filter(Boolean)) {
+    if (options.languageClosedClassWords?.has(identityUnit) && !leadingIdentityUnits.length) continue;
+    if (!answerContentUnits.some(unit => requestUnitSharesStem(unit, identityUnit))) break;
+    leadingIdentityUnits.push(identityUnit);
+  }
+  const sourceSubjectIdentityUnits = [...leadingIdentityUnits, ...titleIdentityUnits];
+  const sourceSubjectUnits = answerContentUnits.filter(unit => sourceSubjectIdentityUnits.some(identityUnit => requestUnitSharesStem(unit, identityUnit)));
   const scaffolding = learnedRequestScaffoldingUnits(requestText, options.languageClosedClassWords);
   // An obligation names what the ANSWER must carry, so the request's own opening scaffolding and the language's
   // closed class come off it here too: "When did the American Revolutionary War end?" reached the gate as
@@ -1262,13 +1284,22 @@ export function answerCoversRequest(
   const beyondSourceSubject = answerContentUnits.filter(unit => !sourceSubjectUnits.includes(unit)
     && !scaffolding.has(unit)
     && !options.languageClosedClassWords?.has(unit));
+  // The identity bag can swallow the relation itself: it is the document's
+  // leading content words, so "founded" sits inside the Zorblax identity and
+  // beyondSourceSubject came back empty, letting every sentence in the span
+  // cover the founder question (live 2026-12-17, director sentence won).
+  // When the source-identity subtraction empties the obligation but the
+  // request still says something past its named subject, that remainder is
+  // the relation. A definitional request has no such remainder.
   const relationUnits = !sourceSubjectUnits.length && subtractedRelationUnits.length
     ? subtractedRelationUnits
     : beyondSourceSubject.length
       ? beyondSourceSubject
-      : options.languageClosedClassWords?.size
-        ? requestRelationBeyondSourceIdentity(requestText, span, options.languageClosedClassWords)
-        : [];
+      : subtractedRelationUnits.length
+        ? subtractedRelationUnits
+        : options.languageClosedClassWords?.size
+          ? requestRelationBeyondSourceIdentity(requestText, span, options.languageClosedClassWords)
+          : [];
   const answeringText = sentences.join(" ");
   const sentenceUnits = answerhoodComparisonUnits(answeringText).map(stripOuterPriorSeparators);
   const relationSentenceUnits = answerhoodRelationComparisonUnits(answeringText);

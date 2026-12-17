@@ -18,12 +18,13 @@ SCCE_SERVER_URL=http://127.0.0.1:3874 SCCE_API_BEARER_TOKEN=$(cat .scce/docker/a
 ```
 
 Expected: the smoke checks pass and the seed reports three sources
-ingested. The Moon question declines instead of inventing an answer.
-Known limit, measured 2026-12-17: on a fresh sample-only brain the
-lighthouse question also declines (`runtime.declined.no_admissible_surface`)
-— three tiny sources do not yet license an answer surface. That is the
-honest current state, not a setup error; a larger trained brain is what
-turns declines into cited answers. The workbench is at
+ingested. The lighthouse question answers from the seeded source, cited;
+the Moon question declines instead of inventing an answer. Measured
+2026-12-17 on a brain trained on the three sample documents plus the
+Zorblax first-brain document: lighthouse, Bramley-apple and Zorblax-founder
+questions answered with evidence in about 7 seconds each; the Moon-capital
+and Einstein-shoe-size questions declined. Small-brain answers are exact
+source sentences, heading included, not fluent synthesis. The workbench is at
 `http://127.0.0.1:3874/workbench/`. `pnpm scce demo` prints this same
 checklist. On Windows PowerShell, set the two environment variables with
 `$env:SCCE_API_BEARER_TOKEN = Get-Content .scce/docker/api-token` (and
@@ -116,12 +117,12 @@ pnpm scce --config scce.first-brain.local.json corpus train oss corpus/first-bra
 
 This compiles document evidence, cognitive structures and language memory into PostgreSQL. Inspect the returned report for completed files, skipped files and resource stops before adding material. One source can contribute its own observations; a source-count minimum does not decide whether its exact facts are usable. The `pnpm scce` and `pnpm run server` scripts size the Node old-space heap ceiling to this machine (`tools/run-with-machine-heap.mjs`; `SCCE_HEAP_MB` overrides, and `pnpm scce doctor` prints the sized values); that is a ceiling, not an allocation, and a small first collection uses far less. Container profiles deliberately use smaller ceilings (1536 MiB serving, 3072 MiB heavy jobs — see [containers](docs/CONTAINERS.md#memory-ceilings)); whole-machine memory also includes PostgreSQL, the browser and the operating system. The whole-machine 8 GB qualification remains open.
 
-Honest limit, measured 2026-12-17 on the native path: a one-document brain
-retrieves and cites, but most questions decline with
-`runtime.declined.no_admissible_surface` until the brain has enough language
-material to license an answer surface. Declines are the designed failure
+Honest limit, measured 2026-12-17 on the native path: a small brain
+answers concrete questions its documents settle, with exact cited source
+sentences, and declines the rest with
+`runtime.declined.no_admissible_surface`. Declines are the designed failure
 mode — the engine would rather say nothing than invent — but do not expect
-fluent Q&A from the first document alone.
+fluent Q&A or synthesis from the first documents alone.
 
 Starter corpora have per-OS scripts with identical lists:
 `tools/download-gutenberg-starter.ps1` / `.sh` and
