@@ -11,6 +11,7 @@ import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
 import { resolveWikipediaCorpusTarget, streamWikipediaMultistream } from "../wikipedia.js";
 import * as corpusTrainer from "../language-corpus-trainer.js";
 import * as codeIdentity from "../ingestion-code-identity.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 
 const blocks = [
   "QlpoOTFBWSZTWZzIxvAAACMfgEAB4AUBAAQAP+ffQDAA+AKAAaAAAoABoAAAqpo1JibSnpMam1PKIPZqfDYbHBJBY8l6UvrTWqKr/taUyzXmLd0oTh2pHJy+iTgg4LGgzLFSCTwPBjCLi5YqYGaVTI3Ugbknl7dGBiYnJienzk7GTI7LELnSno0Nz2KkDbaqnR0eCcMzQzJnuZ0NUNTWpJ3/lTLKRWuDE3LjEf4u5IpwoSE5kY3g",
@@ -41,7 +42,7 @@ async function sameBlockFixture(repeats = 8, leadingBlock = false) {
   const indexPath = path.join(root, "index.txt");
   const page = (id: number, title: string) => `<page><title>${title}</title><ns>0</ns><id>${id}</id><revision><id>${id}9</id><text xml:space="preserve">${"This is source evidence for same-block cursor recovery. ".repeat(repeats)}</text></revision></page>`;
   const xml = Buffer.from(`<mediawiki>${page(1, "First")}\n${page(2, "Second")}</mediawiki>`);
-  const compressed = execFileSync("python", ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true });
+  const compressed = execFileSync(pythonCommand(), ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true });
   const offset = leadingBlock ? blocks[0]!.length : 0;
   await writeFile(dumpPath, leadingBlock ? Buffer.concat([blocks[0]!, compressed]) : compressed);
   await writeFile(indexPath, `${leadingBlock ? "0:1:First\n" : ""}${offset}:1:First\n${offset}:2:Second\n`);

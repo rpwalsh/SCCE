@@ -15,6 +15,7 @@ import { createClock, createHasher, createIdFactory, createProgramPlanner, sourc
   createProgramGraphBuilder, replanOwnerBehaviorProgramIntent, validateProgramGraphHydration } from "@scce/kernel";
 import { NodeBuildTestAdapter } from "../process.js";
 import { findCodeVerifierCapability } from "../code-verifier-discovery.js";
+import { requireNativeToolchain } from "./fixtures/native-toolchain.js";
 import type { ScceRuntimeConfig } from "../config.js";
 
 const hash = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
@@ -92,7 +93,8 @@ describe("native Go and Rust stateful ProgramGraph emission", () => {
     expect(emitted.program?.files.some(file => /\.(?:mjs|js|ts)$/u.test(file.path))).toBe(false);
   });
 
-  it.each([scalarSourceContractFixtures[1], statefulSourceContractFixtures[1]])("executes Go owned ABI through real native failure, retry, public types and private values", async item => {
+  it.for([scalarSourceContractFixtures[1], statefulSourceContractFixtures[1]])("executes Go owned ABI through real native failure, retry, public types and private values", async (item, context) => {
+    await requireNativeToolchain(context, "go");
     const source = await acquired(item), root = await mkdtemp(path.join(tmpdir(), "scce-private-native-go-"));
     try {
       const builder = createProgramGraphBuilder({ idFactory: source.ids, hasher: source.hasher });
@@ -128,7 +130,8 @@ func TestPrivateScalar(t *testing.T) { if f0(17)!=18||f0(-7)!=-6 {t.Fatal("unsee
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it.each([{item:scalarSourceContractFixtures[1],target:"lib/opaque.go"},{item:statefulSourceContractFixtures[2],target:"lib/opaque.rs"}])("executes native output at the requested $target with the same verifier and retry",async({item,target})=>{
+  it.for([{item:scalarSourceContractFixtures[1],target:"lib/opaque.go"},{item:statefulSourceContractFixtures[2],target:"lib/opaque.rs"}])("executes native output at the requested $target with the same verifier and retry",async({item,target},context)=>{
+    await requireNativeToolchain(context,item.languageId);
     const source=await acquired(item,target),root=await mkdtemp(path.join(tmpdir(),"scce-native-requested-path-"));
     try{
       expect(source.programIntent.entrypointPath).toBe(target);
@@ -169,7 +172,8 @@ func TestPrivateScalar(t *testing.T) { if f0(17)!=18||f0(-7)!=-6 {t.Fatal("unsee
     expect(emitted.program!.files.find(file=>file.role==="test")!.content).toContain("let value: f64 = -0.0;");
   });
 
-  it.each(nullableFixtures)("preserves $languageId missing, present null, overwrite and deletion through acquired native traces", async item => {
+  it.for(nullableFixtures)("preserves $languageId missing, present null, overwrite and deletion through acquired native traces", async (item, context) => {
+    await requireNativeToolchain(context, item.languageId);
     const source=await acquired(item), root=await mkdtemp(path.join(tmpdir(),"scce-private-native-nullable-"));
     try {
       expect(source.cases).toHaveLength(6);
@@ -210,7 +214,8 @@ func TestSealedNullable(t *testing.T){ p,q:=CreateStatefulProgram(),CreateStatef
     } finally {await rm(root,{recursive:true,force:true});}
   });
 
-  it("executes Rust state through real native failure and retry while retaining its public typed ABI", async () => {
+  it("executes Rust state through real native failure and retry while retaining its public typed ABI", async context => {
+    await requireNativeToolchain(context, "rust");
     const source = await acquired(statefulSourceContractFixtures[2]), root = await mkdtemp(path.join(tmpdir(), "scce-private-native-rust-state-"));
     try {
       const builder = createProgramGraphBuilder({ idFactory: source.ids, hasher: source.hasher });

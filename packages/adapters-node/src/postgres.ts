@@ -1,6 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { Pool, type PoolClient } from "pg";
+import { copyBatchEnabled, copyJsonValue, copyRowsToTempTable, type CopyColumn } from "./postgres-copy.js";
 import { assertSchemaMigrationAllowed, schemaCompatError } from "./schema-compat.js";
 import { CORPUS_ARCHIVE_KEY_PREFIX, corpusArchiveIdentity, createCanonicalBlobReader, readCanonicalBlob, type CanonicalBlobHost } from "./canonical-evidence-text.js";
 import { encodeCanonicalEvidenceSpanText, hydrateCanonicalEvidenceSpanTextBatch, type CanonicalEvidenceSpanSource, type CanonicalEvidenceSpanTextRecord } from "./canonical-evidence-span-text.js";
@@ -776,6 +777,12 @@ export class PostgresStorageAdapter implements ScceStorage {
 
   requireActiveTransaction(operation: string): void {
     if (!this.transactionContext.getStore()) throw new Error(`${operation} requires an active transaction`);
+  }
+
+  /** The client owning the active transaction; COPY staging must run on it. */
+  activeTransactionClient(): PoolClient {
+    this.requireActiveTransaction("COPY batch staging");
+    return this.transactionContext.getStore()!;
   }
 
   activeLanguagePatternWrites(): ExactTransactionWriteCache<LanguagePatternRecord> {
@@ -2545,12 +2552,26 @@ async function putEvidenceSpansBatch(storage: PostgresStorageAdapter, spans: rea
       information_label: labels.get(span.id)!
     }));
     const tightenedLabels = new Map<string, InformationLabel>();
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_evidence_spans",
+      columns: [
+        { name: "id", type: "text" }, { name: "source_id", type: "text" }, { name: "source_version_id", type: "text" },
+        { name: "chunk_id", type: "text" }, { name: "content_hash", type: "text" }, { name: "media_type", type: "text" },
+        { name: "byte_start", type: "bigint" }, { name: "byte_end", type: "bigint" },
+        { name: "char_start", type: "bigint" }, { name: "char_end", type: "bigint" },
+        { name: "text_preview", type: "text" }, { name: "language_hints", type: "jsonb" },
+        { name: "script_hints", type: "jsonb" }, { name: "trust_vector", type: "jsonb" },
+        { name: "provenance_json", type: "jsonb" }, { name: "features_json", type: "jsonb" },
+        { name: "status", type: "text" }, { name: "alpha", type: "double precision" },
+        { name: "observed_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, ids, params }) => {
       const changes = await storage.query<{ id: string; information_label: InformationLabel; label_changed: boolean }>(
         `WITH prior AS MATERIALIZED (
        SELECT id,status,alpha,trust_vector,provenance_json,information_label,features
        FROM ${storage.table("evidence_spans")}
-       WHERE id IN (SELECT value->>'id' FROM jsonb_array_elements($1::jsonb) AS input(value))
+       WHERE id IN (${ids})
      ), upserted AS (
        INSERT INTO ${storage.table("evidence_spans")} AS ev(id, source_id, source_version_id, chunk_id, content_hash, media_type, byte_start, byte_end, char_start, char_end, text_preview, language_hints, script_hints, trust_vector, provenance_json, features, status, alpha, observed_at, information_label)
      SELECT
@@ -2574,28 +2595,7 @@ async function putEvidenceSpansBatch(storage: PostgresStorageAdapter, spans: rea
        r.alpha,
        TO_TIMESTAMP(r.observed_at_ms/1000.0),
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       source_id text,
-       source_version_id text,
-       chunk_id text,
-       content_hash text,
-       media_type text,
-       byte_start bigint,
-       byte_end bigint,
-       char_start bigint,
-       char_end bigint,
-       text_preview text,
-       language_hints jsonb,
-       script_hints jsonb,
-       trust_vector jsonb,
-       provenance_json jsonb,
-       features_json jsonb,
-       status text,
-       alpha double precision,
-       observed_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET
        -- Re-observing the same bytes is not a reason to unlearn them: a span the owner promoted stays
        -- promoted, so asking again after confirming a source cannot silently re-quarantine it.
@@ -2611,13 +2611,13 @@ async function putEvidenceSpansBatch(storage: PostgresStorageAdapter, spans: rea
         FROM upserted LEFT JOIN prior USING(id)
        WHERE prior.id IS NULL OR (upserted.status,upserted.alpha,upserted.trust_vector,upserted.provenance_json,upserted.information_label,upserted.features)
          IS DISTINCT FROM (prior.status,prior.alpha,prior.trust_vector,prior.provenance_json,prior.information_label,prior.features)`,
-        [payloadChunk]
+        params
       );
       if (changes.length) storage.markLanguageMemoryChanged();
       for (const row of changes) {
         if (row.label_changed) tightenedLabels.set(row.id, normalizeInformationLabel(row.information_label));
       }
-    }
+    });
     if (tightenedLabels.size) {
       await tightenGraphLabelsForDependencies(storage, { evidenceLabels: tightenedLabels });
     }
@@ -3051,17 +3051,20 @@ async function upsertGraphEvidenceAssociations(
   storage: PostgresStorageAdapter,
   ownerKind: GraphEvidenceOwnerKind,
   parentTable: "graph_nodes" | "graph_edges" | "graph_hyperedges",
-  payloadChunk: string
+  staged: BatchMergeSource
 ): Promise<void> {
+  const requestedSource = staged.tempTable
+    ? `pg_temp.${staged.tempTable} AS r`
+    : `ROWS FROM (
+         jsonb_to_recordset($1::jsonb) AS (
+           id text,evidence_ids_json jsonb,updated_at_ms double precision
+         )
+       ) WITH ORDINALITY AS r(id,evidence_ids_json,updated_at_ms,payload_ordinality)`;
   await storage.query(
     `WITH requested AS MATERIALIZED (
        SELECT r.id,r.updated_at_ms,evidence.value AS evidence_id,
               r.payload_ordinality,evidence.evidence_ordinality
-       FROM ROWS FROM (
-         jsonb_to_recordset($1::jsonb) AS (
-           id text,evidence_ids_json jsonb,updated_at_ms double precision
-         )
-       ) WITH ORDINALITY AS r(id,evidence_ids_json,updated_at_ms,payload_ordinality)
+       FROM ${requestedSource}
        CROSS JOIN LATERAL jsonb_array_elements_text(r.evidence_ids_json)
          WITH ORDINALITY evidence(value,evidence_ordinality)
      ), inserted AS (
@@ -3082,7 +3085,7 @@ async function upsertGraphEvidenceAssociations(
      FROM timestamps
      WHERE parent.id=timestamps.id
        AND parent.updated_at IS DISTINCT FROM TO_TIMESTAMP(timestamps.updated_at_ms/1000.0)`,
-    [payloadChunk]
+    staged.params
   );
 }
 
@@ -3255,7 +3258,8 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
       "graph_nodes",
       evidenceJoinedLabels
     );
-    const payload = nodes.map(node => ({
+    const payload = nodes.map((node, index) => ({
+      payload_ordinality: index + 1,
       id: node.id,
       type_id: node.typeId,
       representation_json: node.representation,
@@ -3267,7 +3271,15 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
       metadata_json: node.metadata,
       information_label: labels.get(node.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_graph_nodes",
+      columns: [{ name: "payload_ordinality", type: "bigint" }, { name: "id", type: "text" }, { name: "type_id", type: "text" },
+        { name: "representation_json", type: "jsonb" }, { name: "alpha", type: "double precision" },
+        { name: "evidence_ids_json", type: "jsonb" }, { name: "features_json", type: "jsonb" },
+        { name: "created_at_ms", type: "double precision" }, { name: "updated_at_ms", type: "double precision" },
+        { name: "metadata_json", type: "jsonb" }, { name: "information_label", type: "jsonb" }],
+      payload
+    }, async staged => {
       await storage.query(
         `INSERT INTO ${storage.table("graph_nodes")} AS n(id,type_id,representation_json,alpha,evidence_ids,features,created_at,updated_at,metadata_json,information_label)
      SELECT
@@ -3281,18 +3293,7 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.metadata_json,
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       type_id text,
-       representation_json jsonb,
-       alpha double precision,
-       evidence_ids_json jsonb,
-       features_json jsonb,
-       created_at_ms double precision,
-       updated_at_ms double precision,
-       metadata_json jsonb,
-       information_label jsonb
-     )
+     FROM ${staged.source}
      ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(n.alpha,EXCLUDED.alpha), features=(SELECT ARRAY(SELECT DISTINCT unnest(n.features || EXCLUDED.features))), updated_at=EXCLUDED.updated_at, metadata_json=n.metadata_json || EXCLUDED.metadata_json, information_label=EXCLUDED.information_label
      -- Evidence membership is published separately in the same transaction. The parent row changes only
      -- when its compact intrinsic fields change; association insertion updates updated_at only for a genuinely
@@ -3301,10 +3302,10 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
         OR NOT (EXCLUDED.features <@ n.features)
         OR n.metadata_json <> (n.metadata_json || EXCLUDED.metadata_json)
         OR n.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        staged.params
       );
-      await upsertGraphEvidenceAssociations(storage, "node", "graph_nodes", payloadChunk);
-    }
+      await upsertGraphEvidenceAssociations(storage, "node", "graph_nodes", staged);
+    });
   });
 }
 
@@ -3317,7 +3318,8 @@ async function upsertGraphEdgesBatch(storage: PostgresStorageAdapter, edges: rea
       "graph_edges",
       evidenceJoinedLabels
     );
-    const payload = edges.map(edge => ({
+    const payload = edges.map((edge, index) => ({
+      payload_ordinality: index + 1,
       id: edge.id,
       source_node_id: edge.source,
       target_node_id: edge.target,
@@ -3331,7 +3333,17 @@ async function upsertGraphEdgesBatch(storage: PostgresStorageAdapter, edges: rea
       metadata_json: edge.metadata,
       information_label: labels.get(edge.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_graph_edges",
+      columns: [{ name: "payload_ordinality", type: "bigint" }, { name: "id", type: "text" },
+        { name: "source_node_id", type: "text" }, { name: "target_node_id", type: "text" },
+        { name: "relation_id", type: "text" }, { name: "alpha", type: "double precision" },
+        { name: "weight", type: "double precision" }, { name: "temporal_scope", type: "jsonb" },
+        { name: "evidence_ids_json", type: "jsonb" }, { name: "created_at_ms", type: "double precision" },
+        { name: "updated_at_ms", type: "double precision" }, { name: "metadata_json", type: "jsonb" },
+        { name: "information_label", type: "jsonb" }],
+      payload
+    }, async staged => {
       await storage.query(
         `INSERT INTO ${storage.table("graph_edges")} AS e(id,source_node_id,target_node_id,relation_id,alpha,weight,temporal_scope,evidence_ids,created_at,updated_at,metadata_json,information_label)
      SELECT
@@ -3347,28 +3359,15 @@ async function upsertGraphEdgesBatch(storage: PostgresStorageAdapter, edges: rea
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.metadata_json,
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       source_node_id text,
-       target_node_id text,
-       relation_id text,
-       alpha double precision,
-       weight double precision,
-       temporal_scope jsonb,
-       evidence_ids_json jsonb,
-       created_at_ms double precision,
-       updated_at_ms double precision,
-       metadata_json jsonb,
-       information_label jsonb
-     )
+     FROM ${staged.source}
      ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(e.alpha,EXCLUDED.alpha), weight=GREATEST(e.weight,EXCLUDED.weight), updated_at=EXCLUDED.updated_at, metadata_json=e.metadata_json || EXCLUDED.metadata_json, information_label=EXCLUDED.information_label
      WHERE EXCLUDED.alpha > e.alpha OR EXCLUDED.weight > e.weight
        OR e.metadata_json <> (e.metadata_json || EXCLUDED.metadata_json)
        OR e.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        staged.params
       );
-      await upsertGraphEvidenceAssociations(storage, "edge", "graph_edges", payloadChunk);
-    }
+      await upsertGraphEvidenceAssociations(storage, "edge", "graph_edges", staged);
+    });
   });
 }
 
@@ -3382,7 +3381,8 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
       "graph_hyperedges",
       evidenceJoinedLabels
     );
-    const payload = edges.map(edge => ({
+    const payload = edges.map((edge, index) => ({
+      payload_ordinality: index + 1,
       id: edge.id,
       schema_id: edge.schema,
       relation_id: edge.relationId,
@@ -3398,7 +3398,17 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
       updated_at_ms: edge.updatedAt,
       information_label: labels.get(edge.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_graph_hyperedges",
+      columns: [{ name: "payload_ordinality", type: "bigint" }, { name: "id", type: "text" }, { name: "schema_id", type: "text" },
+        { name: "relation_id", type: "text" }, { name: "participant_ports_json", type: "jsonb" },
+        { name: "member_node_ids_json", type: "jsonb" }, { name: "qualifiers_json", type: "jsonb" },
+        { name: "modality_json", type: "jsonb" }, { name: "evidence_ids_json", type: "jsonb" },
+        { name: "weight_vector", type: "jsonb" }, { name: "temporal_scope", type: "jsonb" },
+        { name: "provenance_refs_json", type: "jsonb" }, { name: "created_at_ms", type: "double precision" },
+        { name: "updated_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }],
+      payload
+    }, async staged => {
       await storage.query(
         `INSERT INTO ${storage.table("graph_hyperedges")} AS h(id,schema_id,relation_id,participant_ports,member_node_ids,qualifiers_json,modality_json,evidence_ids,weight_vector,temporal_scope,provenance_refs,created_at,updated_at,information_label)
      SELECT
@@ -3416,22 +3426,7 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
        TO_TIMESTAMP(r.created_at_ms/1000.0),
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       schema_id text,
-       relation_id text,
-       participant_ports_json jsonb,
-       member_node_ids_json jsonb,
-       qualifiers_json jsonb,
-       modality_json jsonb,
-       evidence_ids_json jsonb,
-       weight_vector jsonb,
-       temporal_scope jsonb,
-       provenance_refs_json jsonb,
-       created_at_ms double precision,
-       updated_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${staged.source}
      ON CONFLICT(id) DO UPDATE SET schema_id=EXCLUDED.schema_id, participant_ports=EXCLUDED.participant_ports, member_node_ids=EXCLUDED.member_node_ids, qualifiers_json=EXCLUDED.qualifiers_json, modality_json=EXCLUDED.modality_json, weight_vector=EXCLUDED.weight_vector, temporal_scope=EXCLUDED.temporal_scope, provenance_refs=(SELECT ARRAY(SELECT DISTINCT unnest(h.provenance_refs || EXCLUDED.provenance_refs))), updated_at=EXCLUDED.updated_at, information_label=EXCLUDED.information_label
      WHERE h.schema_id IS DISTINCT FROM EXCLUDED.schema_id
         OR h.participant_ports IS DISTINCT FROM EXCLUDED.participant_ports
@@ -3442,10 +3437,10 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
         OR h.temporal_scope IS DISTINCT FROM EXCLUDED.temporal_scope
         OR NOT (EXCLUDED.provenance_refs <@ h.provenance_refs)
         OR h.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        staged.params
       );
-      await upsertGraphEvidenceAssociations(storage, "hyperedge", "graph_hyperedges", payloadChunk);
-    }
+      await upsertGraphEvidenceAssociations(storage, "hyperedge", "graph_hyperedges", staged);
+    });
   });
 }
 
@@ -5292,6 +5287,56 @@ function* serializedJsonRowBatches<T>(rows: readonly T[], rowLabel: (row: T) => 
 
 function batchRowId(row: unknown): string {
   return String((row as { id?: unknown })?.id ?? "(no id)");
+}
+
+interface BatchMergeSource {
+  /** Relation expression aliased as r: temp table (COPY) or jsonb_to_recordset. */
+  source: string;
+  /** Subquery yielding the batch's ids, for prior-row CTEs. */
+  ids: string;
+  params: unknown[];
+  /** Set on the COPY path; undefined on the jsonb path. */
+  tempTable?: string;
+  /** Set on the jsonb path; undefined on the COPY path. */
+  payloadChunk?: string;
+}
+
+/**
+ * Run a batch merge once per staged source (item 11): at/above the COPY
+ * threshold the payload is COPYed into a transaction-local temp table and
+ * merged once; below it, the existing serialized-jsonb chunks merge as
+ * before. Merge SQL is identical except for the source relation.
+ */
+async function forEachBatchMergeSource(
+  storage: PostgresStorageAdapter,
+  spec: { tempTable: string; columns: readonly CopyColumn[]; payload: readonly Record<string, unknown>[] },
+  run: (source: BatchMergeSource) => Promise<void>
+): Promise<void> {
+  if (copyBatchEnabled(spec.payload.length)) {
+    await copyRowsToTempTable(storage.activeTransactionClient(), {
+      tempTable: spec.tempTable,
+      columns: spec.columns,
+      rows: spec.payload.map(row => spec.columns.map(column =>
+        column.type === "jsonb" ? copyJsonValue(row[column.name])
+          : row[column.name] as string | number | boolean | null | undefined))
+    });
+    await run({
+      source: `pg_temp.${spec.tempTable} AS r`,
+      ids: `SELECT id FROM pg_temp.${spec.tempTable}`,
+      params: [],
+      tempTable: spec.tempTable
+    });
+    return;
+  }
+  const definitions = spec.columns.map(column => `${column.name} ${column.type}`).join(", ");
+  for (const payloadChunk of serializedJsonRowBatches(spec.payload, batchRowId)) {
+    await run({
+      source: `jsonb_to_recordset($1::jsonb) AS r(${definitions})`,
+      ids: `SELECT value->>'id' FROM jsonb_array_elements($1::jsonb) AS input(value)`,
+      params: [payloadChunk],
+      payloadChunk
+    });
+  }
 }
 
 function* serializedNgramObservationBatches(observations: readonly NgramObservation[]): Generator<string> {
@@ -7180,26 +7225,26 @@ async function putNgramModelsBatch(storage: PostgresStorageAdapter, models: read
       updated_at_ms: model.updatedAt,
       information_label: labels.get(model.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_ngram_models",
+      columns: [
+        { name: "id", type: "text" }, { name: "stream_id", type: "text" }, { name: "language_hint", type: "text" },
+        { name: "max_order", type: "integer" }, { name: "discount", type: "double precision" },
+        { name: "model_json", type: "jsonb" }, { name: "updated_at_ms", type: "double precision" },
+        { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table("ngram_models")} AS n(id,stream_id,language_hint,max_order,discount,model_json,updated_at,information_label)
      SELECT r.id, r.stream_id, r.language_hint, r.max_order, r.discount, r.model_json, TO_TIMESTAMP(r.updated_at_ms/1000.0), r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       stream_id text,
-       language_hint text,
-       max_order integer,
-       discount double precision,
-       model_json jsonb,
-       updated_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET discount=EXCLUDED.discount, model_json=EXCLUDED.model_json, updated_at=EXCLUDED.updated_at, information_label=EXCLUDED.information_label
      WHERE n.discount IS DISTINCT FROM EXCLUDED.discount OR n.model_json IS DISTINCT FROM EXCLUDED.model_json
        OR n.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
     const projectionPayload = models.map((model, index) => ({
       model_id: model.id,
       profile_id: String(objectRecord(model.modelJson)?.profileId ?? ""),
@@ -7208,20 +7253,28 @@ async function putNgramModelsBatch(storage: PostgresStorageAdapter, models: read
       information_label: labels.get(model.id)!
     }));
     if (projectionPayload.some(row => !row.profile_id)) throw new Error("ngram continuation projection requires an owned profile");
-    for (const payloadChunk of serializedJsonRowBatches(projectionPayload, row => row.model_id)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_ngram_continuations",
+      columns: [
+        { name: "model_id", type: "text" }, { name: "profile_id", type: "text" },
+        { name: "continuation_counts", type: "jsonb" }, { name: "updated_at_ms", type: "double precision" },
+        { name: "information_label", type: "jsonb" }
+      ],
+      payload: projectionPayload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table(NGRAM_MODEL_CONTINUATION_RELATION)} AS projection(model_id,profile_id,continuation_counts,model_updated_at,information_label)
-         SELECT row.model_id,row.profile_id,row.continuation_counts,TO_TIMESTAMP(row.updated_at_ms/1000.0),row.information_label
-         FROM jsonb_to_recordset($1::jsonb) AS row(model_id text,profile_id text,continuation_counts jsonb,updated_at_ms double precision,information_label jsonb)
+         SELECT r.model_id,r.profile_id,r.continuation_counts,TO_TIMESTAMP(r.updated_at_ms/1000.0),r.information_label
+         FROM ${source}
          ON CONFLICT(model_id) DO UPDATE SET profile_id=EXCLUDED.profile_id,continuation_counts=EXCLUDED.continuation_counts,
            model_updated_at=EXCLUDED.model_updated_at,information_label=EXCLUDED.information_label
          WHERE projection.profile_id IS DISTINCT FROM EXCLUDED.profile_id
            OR projection.continuation_counts IS DISTINCT FROM EXCLUDED.continuation_counts
            OR projection.model_updated_at IS DISTINCT FROM EXCLUDED.model_updated_at
            OR projection.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
   });
 }
 
@@ -7245,7 +7298,17 @@ async function putLanguageUnitsBatch(storage: PostgresStorageAdapter, units: rea
       metadata_json: encoded[index],
       information_label: labels.get(unit.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_language_units",
+      columns: [
+        { name: "id", type: "text" }, { name: "profile_id", type: "text" }, { name: "source_version_id", type: "text" },
+        { name: "script", type: "text" }, { name: "unit_kind", type: "text" }, { name: "unit_text", type: "text" },
+        { name: "features_json", type: "jsonb" }, { name: "competence_vector_json", type: "jsonb" },
+        { name: "alpha", type: "double precision" }, { name: "evidence_ids_json", type: "jsonb" },
+        { name: "metadata_json", type: "jsonb" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `WITH input AS MATERIALIZED (
        SELECT r.id,r.profile_id,r.source_version_id,r.script,r.unit_kind,r.unit_text,
@@ -7254,11 +7317,7 @@ async function putLanguageUnitsBatch(storage: PostgresStorageAdapter, units: rea
          r.alpha,
          (SELECT COALESCE(array_agg(v.value ORDER BY v.ordinality),ARRAY[]::text[]) FROM jsonb_array_elements_text(r.evidence_ids_json) WITH ORDINALITY AS v(value,ordinality)) AS incoming_evidence_ids,
          r.metadata_json,r.information_label
-       FROM jsonb_to_recordset($1::jsonb) AS r(
-         id text,profile_id text,source_version_id text,script text,unit_kind text,unit_text text,
-         features_json jsonb,competence_vector_json jsonb,alpha double precision,evidence_ids_json jsonb,
-         metadata_json jsonb,information_label jsonb
-       )
+       FROM ${source}
      ), resolved AS MATERIALIZED (
        SELECT input.*,
          CASE WHEN unit.id IS NULL THEN input.incoming_evidence_ids
@@ -7309,9 +7368,9 @@ async function putLanguageUnitsBatch(storage: PostgresStorageAdapter, units: rea
        OR unit.evidence_set_id IS DISTINCT FROM EXCLUDED.evidence_set_id
        OR unit.metadata_json IS DISTINCT FROM EXCLUDED.metadata_json
        OR unit.information_label_id IS DISTINCT FROM EXCLUDED.information_label_id`,
-        [payloadChunk]
+        params
       );
-    }
+    });
   });
 }
 
@@ -7360,7 +7419,16 @@ async function putLanguagePatternsBatch(
       updated_at_ms: pattern.updatedAt,
       information_label: labels.get(pattern.id)!
     });
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_language_patterns",
+      columns: [
+        { name: "id", type: "text" }, { name: "profile_id", type: "text" }, { name: "pattern_kind", type: "text" },
+        { name: "support", type: "double precision" }, { name: "entropy", type: "double precision" },
+        { name: "pattern_json", type: "jsonb" }, { name: "evidence_ids_json", type: "jsonb" },
+        { name: "updated_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table("language_patterns")} AS lp(id,profile_id,pattern_kind,support,entropy,pattern_json,evidence_ids,updated_at,information_label)
      SELECT
@@ -7373,24 +7441,14 @@ async function putLanguagePatternsBatch(
        (SELECT COALESCE(array_agg(v.value), ARRAY[]::text[]) FROM jsonb_array_elements_text(r.evidence_ids_json) AS v(value)),
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       profile_id text,
-       pattern_kind text,
-       support double precision,
-       entropy double precision,
-       pattern_json jsonb,
-       evidence_ids_json jsonb,
-       updated_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET support=GREATEST(lp.support,EXCLUDED.support), entropy=EXCLUDED.entropy, pattern_json=jsonb_strip_nulls(jsonb_build_object('sourceCompilationId',lp.pattern_json->'sourceCompilationId')) || EXCLUDED.pattern_json, evidence_ids=(SELECT ARRAY(SELECT DISTINCT unnest(lp.evidence_ids || EXCLUDED.evidence_ids))), updated_at=EXCLUDED.updated_at, information_label=EXCLUDED.information_label
      WHERE lp.support IS DISTINCT FROM GREATEST(lp.support,EXCLUDED.support) OR lp.entropy IS DISTINCT FROM EXCLUDED.entropy
        OR lp.pattern_json IS DISTINCT FROM (jsonb_strip_nulls(jsonb_build_object('sourceCompilationId',lp.pattern_json->'sourceCompilationId')) || EXCLUDED.pattern_json)
        OR NOT (lp.evidence_ids @> EXCLUDED.evidence_ids) OR lp.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
     // Mark only after every codec and SQL batch completed. An exception leaves
     // the rows pending, while an outer rollback discards this client-scoped cache.
     writes?.commit(pending);
@@ -7409,7 +7467,16 @@ async function putSemanticFramesBatch(storage: PostgresStorageAdapter, frames: r
         embedding: vectorLiteral(frame.embedding, 64), evidence_ids_json: frame.evidenceIds, alpha: frame.alpha,
         created_at_ms: frame.createdAt, information_label: labels.get(frame.id)! };
     });
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_semantic_frames",
+      columns: [
+        { name: "id", type: "text" }, { name: "frame_json", type: "jsonb" },
+        { name: "normalized_surface_hash", type: "text" }, { name: "embedding", type: "text" },
+        { name: "evidence_ids_json", type: "jsonb" }, { name: "alpha", type: "double precision" },
+        { name: "created_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table("semantic_frames")} AS sf(id,frame_json,normalized_surface_hash,embedding,evidence_ids,alpha,created_at,information_label)
      SELECT
@@ -7421,23 +7488,14 @@ async function putSemanticFramesBatch(storage: PostgresStorageAdapter, frames: r
        r.alpha,
        TO_TIMESTAMP(r.created_at_ms/1000.0),
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       frame_json jsonb,
-       normalized_surface_hash text,
-       embedding text,
-       evidence_ids_json jsonb,
-       alpha double precision,
-       created_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(sf.alpha,EXCLUDED.alpha), frame_json=EXCLUDED.frame_json, normalized_surface_hash=EXCLUDED.normalized_surface_hash, evidence_ids=(SELECT ARRAY(SELECT DISTINCT unnest(sf.evidence_ids || EXCLUDED.evidence_ids))), information_label=EXCLUDED.information_label
      WHERE sf.alpha IS DISTINCT FROM GREATEST(sf.alpha,EXCLUDED.alpha) OR sf.frame_json IS DISTINCT FROM EXCLUDED.frame_json
        OR sf.normalized_surface_hash IS DISTINCT FROM EXCLUDED.normalized_surface_hash
        OR NOT (sf.evidence_ids @> EXCLUDED.evidence_ids) OR sf.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
   });
 }
 

@@ -12,7 +12,7 @@ import { createCapabilityTestKernel as createScceKernel } from "../../../kernel/
 import { validateOwnerProgramLocalValidation } from "../../../kernel/src/program-local-validation.js";
 import { programResponseReadiness } from "../program-response-readiness.js";
 import { createApprovalSession } from "../../../adapters-node/src/approval-session.js";
-import { findCodeVerifierCapability } from "../../../adapters-node/src/code-verifier-discovery.js";
+import { requireNativeToolchain } from "../../../adapters-node/src/__tests__/fixtures/native-toolchain.js";
 import { NodeBuildTestAdapter } from "../../../adapters-node/src/process.js";
 import { runProcess } from "../../../adapters-node/src/document.js";
 import type { ScceRuntimeConfig } from "../../../adapters-node/src/config.js";
@@ -23,10 +23,8 @@ afterEach(async () => {
 });
 
 describe("cold ordinary owner program execution", () => {
-  it("compiles and executes a Rust f64 owner program with an independent held-out call", async () => {
-    const rust = await findCodeVerifierCapability("rust");
-    expect(rust.status, rust.status === "unavailable" ? rust.reason : "").toBe("available");
-    if (rust.status !== "available") throw new Error(rust.reason);
+  it("compiles and executes a Rust f64 owner program with an independent held-out call", async context => {
+    const rust = await requireNativeToolchain(context, "rust");
     const executionRoot = await mkdtemp(path.join(tmpdir(), "scce-cold-rust-turn-"));
     roots.push(executionRoot);
     const fixture = storageFixtureForEvaluation({ evidence: [], clockNow: Date.now });

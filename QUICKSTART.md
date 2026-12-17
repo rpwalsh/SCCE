@@ -2,6 +2,37 @@
 
 Build a local brain from a small collection you choose, then use the same runtime to inspect it and ask questions. PostgreSQL holds durable state; ingestion, reasoning and language realization run on your CPU.
 
+## Fastest proof (Docker, sample brain)
+
+With Docker available, this is the shortest path from clone to a grounded
+answer and an honest decline. It seeds three tiny original sources through
+the real ingest API; nothing is downloaded and no corpus training runs.
+
+```sh
+node tools/init.mjs
+docker compose up --build
+node tools/docker-smoke.mjs --url http://127.0.0.1:3874
+SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/seed-sample-brain.mjs --apply
+SCCE_SERVER_URL=http://127.0.0.1:3874 SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) \
+  node tools/live-probe.mjs "What does the lighthouse keeper do at dawn?" "What is the capital of the Moon?"
+```
+
+Expected: the smoke checks pass and the seed reports three sources
+ingested. The Moon question declines instead of inventing an answer.
+Known limit, measured 2026-12-17: on a fresh sample-only brain the
+lighthouse question also declines (`runtime.declined.no_admissible_surface`)
+— three tiny sources do not yet license an answer surface. That is the
+honest current state, not a setup error; a larger trained brain is what
+turns declines into cited answers. The workbench is at
+`http://127.0.0.1:3874/workbench/`. `pnpm scce demo` prints this same
+checklist. On Windows PowerShell, set the two environment variables with
+`$env:SCCE_API_BEARER_TOKEN = Get-Content .scce/docker/api-token` (and
+`$env:SCCE_SERVER_URL = "http://127.0.0.1:3874"`) instead of the inline
+`VAR=value` prefix.
+
+The rest of this quickstart is the native path: your own PostgreSQL, your
+own first collection, server on `http://127.0.0.1:3873/`.
+
 ## Install and build
 
 Use Node.js `>=24.18.0 <25` (the `engines` range in `package.json`; `.nvmrc`
@@ -83,7 +114,14 @@ Put a short README or Markdown document you own in `corpus/first-brain/`, then r
 pnpm scce --config scce.first-brain.local.json corpus train oss corpus/first-brain --docs-only --max-files=1 --max-file-bytes=65536
 ```
 
-This compiles document evidence, cognitive structures and language memory into PostgreSQL. Inspect the returned report for completed files, skipped files and resource stops before adding material. One source can contribute its own observations; a source-count minimum does not decide whether its exact facts are usable. The `pnpm scce` and `pnpm server` scripts set a Node old-space heap ceiling of 7168 MiB (7 GiB); that is a ceiling, not an allocation, and a small first collection uses far less. Container profiles deliberately use smaller ceilings (1536 MiB serving, 3072 MiB heavy jobs — see [containers](docs/CONTAINERS.md#memory-ceilings)); whole-machine memory also includes PostgreSQL, the browser and the operating system. The whole-machine 8 GB qualification remains open.
+This compiles document evidence, cognitive structures and language memory into PostgreSQL. Inspect the returned report for completed files, skipped files and resource stops before adding material. One source can contribute its own observations; a source-count minimum does not decide whether its exact facts are usable. The `pnpm scce` and `pnpm run server` scripts size the Node old-space heap ceiling to this machine (`tools/run-with-machine-heap.mjs`; `SCCE_HEAP_MB` overrides, and `pnpm scce doctor` prints the sized values); that is a ceiling, not an allocation, and a small first collection uses far less. Container profiles deliberately use smaller ceilings (1536 MiB serving, 3072 MiB heavy jobs — see [containers](docs/CONTAINERS.md#memory-ceilings)); whole-machine memory also includes PostgreSQL, the browser and the operating system. The whole-machine 8 GB qualification remains open.
+
+Honest limit, measured 2026-12-17 on the native path: a one-document brain
+retrieves and cites, but most questions decline with
+`runtime.declined.no_admissible_surface` until the brain has enough language
+material to license an answer surface. Declines are the designed failure
+mode — the engine would rather say nothing than invent — but do not expect
+fluent Q&A from the first document alone.
 
 Starter corpora have per-OS scripts with identical lists:
 `tools/download-gutenberg-starter.ps1` / `.sh` and
@@ -98,16 +136,17 @@ See [corpus training](docs/CORPUS_TRAINING.md) for larger bounded collections, r
 ## Start and use the brain
 
 ```sh
-pnpm server --config scce.first-brain.local.json
+# `pnpm server` is a pnpm builtin; the script needs `run` and `--`:
+SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) pnpm run server -- --config scce.first-brain.local.json
 ```
 
 Open `http://127.0.0.1:3873/`. `/api/ready` reports startup readiness. Ask about a concrete fact in your document, inspect its supporting evidence, then ask about something the document does not establish. The runtime records decisions and outcomes in the same durable store. Restarting the server reopens that state.
 
 The gear opens evidence, approvals, settings and trace inspection. [Workspace runtime](docs/WORKSPACE_RUNTIME.md) covers governed local actions; [the user guide](docs/USER_GUIDE.md) covers learning and operation.
 
-## Use the Pages interface
+## Use the workbench
 
-[Static Pages workbench](packages/ui/STATIC_PAGES.md) explains the static export and authenticated browser connection to your local server. The operator's device runs the brain. Cloudflare Pages serves the interface assets.
+The browser workbench is `packages/workbench`, served by the local server at `/workbench/` (`/` redirects there). The operator's device runs the brain; there is no hosted interface.
 
 ## Verify a change
 

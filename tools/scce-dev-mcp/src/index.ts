@@ -129,7 +129,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'repo_routes',
-      description: "Discover API routes. Prefers this repo's declarative `export const ROUTES` table in packages/server/src/routes.ts; also returns a bounded text scan for other dispatch styles.",
+      description: "Discover API routes. Prefers this repo's declarative `export const ROUTES` table in packages/server/src/route-manifest.ts; also returns a bounded text scan for other dispatch styles.",
       inputSchema: { type: 'object', properties: {} },
     },
     {

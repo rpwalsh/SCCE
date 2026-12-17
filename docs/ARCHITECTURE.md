@@ -449,7 +449,7 @@ Calibration, measured outcomes, and stated boundaries are in
 
 - `packages/cli`: local CLI.
 - `packages/server`: HTTP API and workbench server.
-- `packages/ui`: workbench model and surface code.
+- `packages/workbench`: browser workbench (served at `/workbench/`).
 - `packages/vscode`: local-loopback VS Code extension for readiness, ingest, questions,
   project/status workflows, reviewed patch application, and receipt verification.
 - `tools/scce-dev-mcp`: bounded local repository and trace inspection tools.

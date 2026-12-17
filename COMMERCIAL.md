@@ -23,9 +23,8 @@ A self-contained cognitive runtime that:
   cryptographic custody chain, and a no-hidden-model gate that fails the
   build on any model endpoint or generation call in the scanned source
   and package files. Counts are generated, not hand-written — as of
-  2026-12-16 at revision `5fb7b3e` (working tree with uncommitted
-  hardening changes): 3,523 static `it(`/`test(` call sites in the kernel
-  (5,356 across the workspace, in 931 test files) and 2,098 scanned
+  2026-12-17 at revision `ac2e5ea`: 3,569 static `it(`/`test(` call sites in the kernel
+  (5,423 across the workspace, in 937 test files) and 2,108 scanned
   source/package files. Call sites are not executed tests; the executed
   count comes only from a test run at a named revision. Regenerate with
   `node tools/repo-facts.mjs --write`; see

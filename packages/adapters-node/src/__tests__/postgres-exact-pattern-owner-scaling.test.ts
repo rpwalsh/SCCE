@@ -15,8 +15,9 @@ function sourceOwner(profileId: string, sourceSystem: string, modelCount = 1) {
     contentHash: `sha256_${hasher.digestHex(profileId + sourceSystem)}` as ContentHash };
   const streamId = sourceLanguageTrainingStreamId({ ...owner, sourceSystem, hasher });
   const chunks = Array.from({ length: modelCount }, (_, index) => `chunk${index}`);
-  const models = chunks.map((text, index) => ({ id: `model.${profileId}.${sourceSystem}.${index}`, streamId, languageHint: "und", maxOrder: 2,
-    discount: 0.75, updatedAt: 1, modelJson: { profileId, sourceSystem, sourceVersionId: owner.sourceVersionId, model: { totalUnigramCount: text.length } } }));
+  // Single KN: many artifact chunks, exactly one model per population.
+  const models = [{ id: `model.${profileId}.${sourceSystem}.0`, streamId, languageHint: "und", maxOrder: 2,
+    discount: 0.75, updatedAt: 1, modelJson: { profileId, sourceSystem, sourceVersionId: owner.sourceVersionId, model: { totalUnigramCount: chunks.join("").length } } }];
   const compiled = stampSourceLanguageCompilation({ owner, profileId, sourceSystem, streamId, text: chunks.join(""), chunks, hasher, models,
     options: { maxOrder: 2, maxCountersPerOrder: 64, vocabularyLimit: 64, languageOnly: false, retainNgramObservations: false },
     artifacts: { units: [], patterns: [], semanticFrames: [] } });
@@ -125,7 +126,7 @@ describe("exact pattern reads scale with their actual requested owners", () => {
     const query = { patternIds: [entry.pattern.id], limit: 1 };
     expect((await f.adapter.languageMemory.listLanguagePatterns(query)).map(row => row.id)).toEqual([entry.pattern.id]);
     const original = structuredClone(entry.headers);
-    entry.headers.splice(1, 1);
+    entry.headers.splice(0, 1); // the single KN model header is missing
     expect(await f.adapter.languageMemory.listLanguagePatterns(query)).toEqual([]);
     entry.headers.splice(0, entry.headers.length, ...original, original[0]!);
     expect(await f.adapter.languageMemory.listLanguagePatterns(query)).toEqual([]);

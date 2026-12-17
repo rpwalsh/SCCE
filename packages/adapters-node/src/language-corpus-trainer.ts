@@ -351,8 +351,8 @@ const CORPUS_CHECKPOINT_SCHEMA = "scce.corpusTrainingCheckpoint.v1";
 // source-owned construction context.  That changes learned output, so it must
 // get a new top-level recipe/checkpoint identity instead of colliding with a
 // completed v4 replay and being mistaken for the old isolated-source build.
-export const LANGUAGE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v5" as const;
-export const LANGUAGE_CODE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v6" as const;
+export const LANGUAGE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v6" as const;
+export const LANGUAGE_CODE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v7" as const;
 const LANGUAGE_CORPUS_SOURCE_EVIDENCE_RECIPE_ID = "scce.language_corpus_source_evidence.v1" as const;
 export function languageCorpusTrainingRecipeId(sourceSystem: string): string {
   return canonicalCorpusSourceSystemId(sourceSystem) === CORPUS_SOURCE_SYSTEM_IDS.ossCode
@@ -1298,8 +1298,9 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
   if (canonicalSource && (models.length || input.skipNgramPersistence && !constructionOnly)) {
     const artifactsOnly = models.length === 0;
     const receipts = (artifactsOnly ? compiledBatch.models : models).map(model => jsonRecord(jsonRecord(model.modelJson).sourceCompilation));
-    const chunks = artifactsOnly ? [] : receipts.map(receipt => jsonRecord(receipt.chunk)).sort((left, right) => Number(left.index) - Number(right.index))
-      .map(chunk => text.slice(Number(chunk.start), Number(chunk.end)));
+    const chunkInventory = artifactsOnly ? [] : (Array.isArray(receipts[0]?.chunks) ? receipts[0]!.chunks : []).map(jsonRecord)
+      .sort((left, right) => Number(left.index) - Number(right.index));
+    const chunks = chunkInventory.map(chunk => text.slice(Number(chunk.start), Number(chunk.end)));
     const stamped = stampSourceLanguageCompilation({ owner: { sourceId: canonicalSource.sourceId, sourceVersionId, contentHash: canonicalSource.contentHash },
       profileId: profile.id, sourceSystem, streamId: sourceLanguageTrainingStreamId({ sourceId: canonicalSource.sourceId, sourceVersionId, sourceSystem, hasher }),
       text, chunks, models, updatedAt: createdAt, inheritedMetadata: rowMetadata,

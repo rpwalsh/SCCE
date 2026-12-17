@@ -7,13 +7,16 @@ import {tmpdir} from "node:os";
 import {pathToFileURL} from "node:url";
 import {ordinaryWorkspaceProgramFixture} from "../../../adapters-node/src/__tests__/fixtures/ordinary-workspace-program.js";
 import {findCodeVerifierCapability} from "../../../adapters-node/src/index.js";
+import {requireNativeToolchain} from "../../../adapters-node/src/__tests__/fixtures/native-toolchain.js";
 import {pendingProgramValidationApproval} from "../program-validation-approval.js";
 import {readWorkspaceOwnedProgramContracts} from "@scce/kernel";
 
-it.each(["go","rust"])("executes the exact default public %s stateful generation packet through ordinary workspace ownership",async language=>{
+it.for(["go","rust"])("executes the exact default public %s stateful generation packet through ordinary workspace ownership",async (language,context)=>{
+ await requireNativeToolchain(context,language);
  const capabilities=await Promise.all([findCodeVerifierCapability("go"),findCodeVerifierCapability("rust")]);
- if(capabilities.some(row=>row.status!=="available"))throw Error("Default native comparison requires the declared Go and Rust compilers");
- const nativeTool=(index:number)=>{const row=capabilities[index]!;if(row.status!=="available")throw Error("Native compiler unavailable");return{available:true,path:row.verifier.command,version:row.verifier.version,budget:{timeMs:120000,outputBytes:2000000}};};
+ const nativeTool=(index:number)=>{const row=capabilities[index]!;return row.status==="available"
+  ?{available:true,path:row.verifier.command,version:row.verifier.version,budget:{timeMs:120000,outputBytes:2000000}}
+  :{available:false,path:"",version:"",budget:{timeMs:120000,outputBytes:2000000}};};
  const base=await mkdtemp(path.join(tmpdir(),"scce-default-public-native-")),root=path.join(base,"public"),privateRoot=path.join(base,"not-ingested-empty-validator");
  await mkdir(root);await mkdir(privateRoot);
  try{

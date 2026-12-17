@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { seekWikipediaIndexByteOffset, streamWikiBlocks } from "../wikipedia.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 
 vi.mock("node:fs", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -41,7 +42,7 @@ async function fixture(blocks: number, pagesPerBlock = 3) {
   } };
 }
 
-const corpus = { python: "python" };
+const corpus = { python: pythonCommand() };
 describe("Wikipedia sorted text index resume seeking", () => {
   it("starts sequential reads at the cursor's first page and yields exactly the full-scan blocks with absolute ordinals", async () => {
     const f = await fixture(4096);
@@ -76,7 +77,7 @@ describe("Wikipedia sorted text index resume seeking", () => {
     const f = await fixture(17);
     try {
       const compressedPath = `${f.indexPath}.bz2`;
-      const compressed = execFileSync("python", ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: f.text, windowsHide: true });
+      const compressed = execFileSync(pythonCommand(), ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: f.text, windowsHide: true });
       await writeFile(compressedPath, compressed);
       const full = await collect(streamWikiBlocks(f.indexPath, f.dumpSize, corpus, 0));
       vi.mocked(createReadStream).mockClear();

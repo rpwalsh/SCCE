@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { codeRequestSignal, createHasher, realizeSourceCodeFunctions, toJsonValue, type NgramModelRecord } from "@scce/kernel";
 import { compileSourceCodeFunctionsAsync } from "../source-code-function-learning.js";
+import { requireNativeToolchain } from "./fixtures/native-toolchain.js";
 
 const cases = [
   { languageId: "go", text: "package sample\nfunc sum(left, right float64) float64 { return left + right }" },
@@ -48,7 +49,8 @@ const goSource = join(goRoot, "src/cmd/compile/internal/ssa/testdata/fma.go");
 const javaSourceZip = join(jdkRoot, "lib/src.zip");
 
 describe("installed human source integration probes", () => {
-  it.skipIf(!existsSync(goSource))("learns the Go Authors' actual identity source and runs held-out renamed source with Go", async () => {
+  it.skipIf(!existsSync(goSource))("learns the Go Authors' actual identity source and runs held-out renamed source with Go", async context => {
+    await requireNativeToolchain(context, "go");
     const source = await readFile(goSource, "utf8");
     expect(source).toContain("Copyright 2022 The Go Authors");
     expect(await readFile(join(goRoot, "LICENSE"), "utf8")).toContain("Redistribution and use");
@@ -67,7 +69,8 @@ describe("installed human source integration probes", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  it.skipIf(!existsSync(javaSourceZip))("learns installed JDK Double.sum from its real class and executes held-out source in a Java harness", async () => {
+  it.skipIf(!existsSync(javaSourceZip))("learns installed JDK Double.sum from its real class and executes held-out source in a Java harness", async context => {
+    await requireNativeToolchain(context, "java");
     const directory = await mkdtemp(join(tmpdir(), "scce-human-java-"));
     try {
       const extracted = spawnSync(join(jdkRoot, "bin/jar.exe"), ["xf", javaSourceZip, "java.base/java/lang/Double.java"], { cwd: directory, encoding: "utf8", timeout: 30000 });

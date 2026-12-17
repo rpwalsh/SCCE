@@ -22,8 +22,8 @@ image. The database image is pinned by digest: PostgreSQL **16.14**, pgvector
 not a claim of parity with the host's PostgreSQL 16.11 / Windows collation.
 New container databases use UTF-8 and `C.UTF-8`; processes use UTC.
 
-The frontend is already served by the API server (`packages/ui` is included in
-the application image). Frontend, server/API and backend therefore all run in
+The frontend is already served by the API server (`packages/workbench` dist is
+included in the application image). Frontend, server/API and backend therefore all run in
 Docker, in two resident containers. A separate frontend service would duplicate
 the existing serving path without reducing memory use.
 

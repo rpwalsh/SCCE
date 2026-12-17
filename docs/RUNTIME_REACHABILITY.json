@@ -1,19 +1,19 @@
 {
- "generatedAt": "2026-11-11T07:46:41.043Z",
+ "generatedAt": "2026-12-17T07:24:45.984Z",
  "method": "word-match over source reachable from the real entry points; a name shared with a method or local elsewhere reads as reached, so the orphan count is a lower bound",
  "totals": {
-  "exports": 3010,
-  "reached": 2204,
-  "internalHelpersOnly": 693,
-  "orphans": 113,
-  "declaredConstants": 5,
-  "compatibilityAliases": 18,
+  "exports": 3359,
+  "reached": 2454,
+  "internalHelpersOnly": 761,
+  "orphans": 144,
+  "declaredConstants": 6,
+  "compatibilityAliases": 21,
   "legacyMigration": 0,
-  "hostContracts": 1,
-  "testOnlyHelpers": 59,
-  "implementedButUncalled": 89,
-  "ofWhichCoveredByTestsOnly": 59,
-  "ofWhichNoCallerAnywhere": 23,
+  "hostContracts": 0,
+  "testOnlyHelpers": 84,
+  "implementedButUncalled": 117,
+  "ofWhichCoveredByTestsOnly": 84,
+  "ofWhichNoCallerAnywhere": 26,
   "ofWhichDeliberatelyUnwired": 13,
   "retiredLanguageJoinProductionReferences": 0
  },
@@ -22,6 +22,24 @@
   "forbiddenReferences": []
  },
  "orphans": [
+  {
+   "name": "CANONICAL_EVIDENCE_SPAN_TEXT_SCHEMA",
+   "file": "packages/adapters-node/src/canonical-evidence-span-text.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "createCanonicalEvidenceSpanTextHydrator",
+   "file": "packages/adapters-node/src/canonical-evidence-span-text.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
   {
    "name": "createSnippetVerifier",
    "file": "packages/adapters-node/src/code-verification.ts",
@@ -34,6 +52,15 @@
   {
    "name": "findCodeVerifierForPath",
    "file": "packages/adapters-node/src/code-verifier-discovery.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "readConlluDocuments",
+   "file": "packages/adapters-node/src/conllu-source-reader.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -66,6 +93,42 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "qualifyRetainedLedgerPositions",
+   "file": "packages/adapters-node/src/event-ledger-position.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "verifyPostgresEventLedgerRows",
+   "file": "packages/adapters-node/src/governance-probe.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "persistLexicalCorpus",
+   "file": "packages/adapters-node/src/lexical-corpus-store.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "memoizeByIdentity",
+   "file": "packages/adapters-node/src/memory-admission.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "clearSourceTitleCache",
@@ -140,6 +203,15 @@
    "testOnly": false
   },
   {
+   "name": "sourceTextReplayBindingSetPayloadJson",
+   "file": "packages/adapters-node/src/source-text-replay-binding-set-store.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
    "name": "verifiedResumeOffset",
    "file": "packages/adapters-node/src/wikipedia-v3-ingestor.ts",
    "caller": "",
@@ -195,6 +267,15 @@
    "testOnly": false
   },
   {
+   "name": "approvalAuditRecord",
+   "file": "packages/kernel/src/approval-loopback.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
    "name": "boundaryEstimatorNumericalFitCount",
    "file": "packages/kernel/src/boundary-estimator.ts",
    "caller": "",
@@ -220,6 +301,15 @@
    "alias": false,
    "hostContract": false,
    "testOnly": true
+  },
+  {
+   "name": "createBuildTestCapabilityExecutor",
+   "file": "packages/kernel/src/build-test-capability.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
   },
   {
    "name": "structuredSurface",
@@ -284,6 +374,15 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "defaultConnectorConfigs",
+   "file": "packages/kernel/src/connector-governance.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "realizeLearnedSurfaceFromMemory",
@@ -385,33 +484,6 @@
    "testOnly": false
   },
   {
-   "name": "createJsonlEvalProvider",
-   "file": "packages/kernel/src/eval/blind-eval.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": true
-  },
-  {
-   "name": "runBlindPairwiseEval",
-   "file": "packages/kernel/src/eval/blind-eval.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": true
-  },
-  {
-   "name": "blindEvalReportMarkdown",
-   "file": "packages/kernel/src/eval/blind-eval.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": false
-  },
-  {
    "name": "createCorpusObjectManifest",
    "file": "packages/kernel/src/evidence-ref.ts",
    "caller": "",
@@ -475,6 +547,33 @@
    "testOnly": false
   },
   {
+   "name": "localizationLanguages",
+   "file": "packages/kernel/src/issue-symbol-localization.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "extractTypeScriptSymbols",
+   "file": "packages/kernel/src/issue-symbol-localization.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "measureLocalization",
+   "file": "packages/kernel/src/issue-symbol-localization.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "kneserNeyMaterializationCounts",
    "file": "packages/kernel/src/kneser-ney.ts",
    "caller": "",
@@ -509,6 +608,24 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "lexicalMembershipWitnesses",
+   "file": "packages/kernel/src/lexical-semantic-memory.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "clearLexicalSemanticMemory",
+   "file": "packages/kernel/src/lexical-semantic-memory.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "requestLeadingScaffoldingUnit",
@@ -589,6 +706,15 @@
   {
    "name": "activateCognitiveOperatorsWithOutcomeSupport",
    "file": "packages/kernel/src/operator-outcome-loop.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "patchPathTrustTier",
+   "file": "packages/kernel/src/patch-transaction.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -717,6 +843,24 @@
    "testOnly": true
   },
   {
+   "name": "reduceSemanticRelationReplayV2",
+   "file": "packages/kernel/src/semantic-relation-replay-v2.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "evaluateSemanticRelationReplayV2",
+   "file": "packages/kernel/src/semantic-relation-replay-v2.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "evidenceSourceDeclaredLicense",
    "file": "packages/kernel/src/source-declared-license.ts",
    "caller": "",
@@ -798,6 +942,42 @@
    "testOnly": true
   },
   {
+   "name": "sourceTextReplayOwnerIds",
+   "file": "packages/kernel/src/source-text-replay.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "sourceInductionBatchJobDigest",
+   "file": "packages/kernel/src/source-window-induction.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "dedupeAggregatePatterns",
+   "file": "packages/kernel/src/source-window-induction.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "sampleWitnesses",
+   "file": "packages/kernel/src/source-window-induction.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "sparseAlignmentCandidatesForUnit",
    "file": "packages/kernel/src/sparse-alignment-candidates.ts",
    "caller": "",
@@ -833,6 +1013,15 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "structuredSourceRequestValueResolver",
+   "file": "packages/kernel/src/structured-source-request-binding.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "translationCorrectionPriorToJson",
@@ -999,13 +1188,40 @@
    "testOnly": true
   },
   {
-   "name": "deactivate",
-   "file": "packages/vscode/src/extension.ts",
+   "name": "dispatchOutlookDraftCreateThroughExecutive",
+   "file": "packages/server/src/routes.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
-   "hostContract": true,
-   "testOnly": false
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "dispatchOutlookCalendarEventCreateThroughExecutive",
+   "file": "packages/server/src/routes.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "dispatchOutlookCalendarEventRollback",
+   "file": "packages/server/src/routes.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "dispatchTelephoneCallThroughExecutive",
+   "file": "packages/server/src/routes.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "BrowserGraphqlApplication",
@@ -1046,6 +1262,69 @@
   {
    "name": "createBrowserEnvironment",
    "file": "packages/workbench/src/network.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "createRelayTurnController",
+   "file": "packages/workbench/src/relay-turn-controller.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "summarizePhases",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "filterFrames",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "filterEvidence",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "provenanceLines",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "pendingCapabilityApproval",
+   "file": "packages/workbench/src/turn-controller.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "WorkbenchTurnController",
+   "file": "packages/workbench/src/turn-controller.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,

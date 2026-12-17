@@ -27,8 +27,16 @@ numbers are intentionally absent until a real battery run records them
 - `--profile simplewiki-test` — bounded SimpleWiki (~392 MB dump) test profile.
 - Stage profiling always on — per-lane timings in build state/receipt.
 - New ingestion paths are the only paths: fit-once induction, parallel lanes
-  (machine-adaptive), 10% witness sampling, single KN model, n-gram
-  observation rows skipped, stratified wiki selection. No opt-out flags.
+  (machine-adaptive), 10% witness sampling, n-gram observation rows skipped,
+  stratified wiki selection. No opt-out flags.
+- Single KN (item 5, recipe `kernel.language_training_batch.v9`): chunk
+  compiles defer the Kneser-Ney fit and contribute symbols/artifacts only;
+  exactly one model is fit per population (profileId, sourceSystem,
+  languageHint, maxOrder) over the full training-call symbol sequence, and
+  the source-compilation receipt inventories that one model plus the
+  artifact-chunk ranges it covers. (Previously each ≤150k chunk fit and
+  persisted its own model; a post-hoc selection guard existed but was never
+  wired into compilation.)
 - Memory admission uses MemAvailable/cgroup headroom; QA finalization workers
   adapt to the machine; supervisor retries environmental failures.
 

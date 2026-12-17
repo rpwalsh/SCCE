@@ -10,6 +10,7 @@ import { createClock, createEvidenceExtractor, createHasher, createIdFactory, cr
 import { normalizeWikiText, streamWikipediaMultistream, wikipediaLanguageSurface, wikiPageStructure, type ResolvedWikipediaCorpus } from "../wikipedia.js";
 import { decodeWikiEntities, type WikiNormalizationDiagnostics } from "../wikipedia-markup.js";
 import { wikipediaSourceVersionIdentities } from "../wikipedia-v3-ingestor.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 
 const captured: Array<{ title: string; revision: string; raw: string }> = JSON.parse(readFileSync(
   new URL("./fixtures/wikipedia-parser-regressions.json", import.meta.url), "utf8"
@@ -27,10 +28,10 @@ async function dumpFixture(xml: Uint8Array, maxArticleChars = 160000) {
   const root = await mkdtemp(path.join(tmpdir(), "scce-wiki-parser-"));
   const dumpPath = path.join(root, "enwiki-fixture.xml.bz2");
   const indexPath = path.join(root, "index.txt");
-  const compressed = execFileSync("python", ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true });
+  const compressed = execFileSync(pythonCommand(), ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true });
   await writeFile(dumpPath, compressed);
   await writeFile(indexPath, "0:42:Parser fixture\n");
-  const corpus: ResolvedWikipediaCorpus = { dumpPath, indexPath, namespace: "fixture", wikiCode: "enwiki", python: "python",
+  const corpus: ResolvedWikipediaCorpus = { dumpPath, indexPath, namespace: "fixture", wikiCode: "enwiki", python: pythonCommand(),
     maxPagesPerRun: 100, maxBlocksPerRun: 0, maxArticleChars, maxBlockBytes: 8_000_000,
     memorySafetyBoundMb: 100000, checkpointEveryPages: 100, skipRedirects: true, allowedNamespaces: [0] };
   return { root, corpus, compressed, close: () => rm(root, { recursive: true, force: true }) };

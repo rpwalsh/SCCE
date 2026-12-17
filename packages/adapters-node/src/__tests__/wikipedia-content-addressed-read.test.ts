@@ -11,6 +11,7 @@ import { createWikipediaInputManifest } from "../wikipedia-input-manifest.js";
 import { normalizeWikiText, readContentAddressedWikipediaArchiveBlob, readWikipediaArchiveBlob,
   type WikipediaArchiveDescriptor, type WikipediaArchiveReference } from "../wikipedia.js";
 import { WIKIPEDIA_SURFACE_TRANSFORM } from "../wikipedia-markup.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 
 const meter = vi.hoisted(() => ({ file: "" }));
 vi.mock("node:fs", async importOriginal => {
@@ -30,7 +31,7 @@ vi.mock("node:child_process", async importOriginal => {
   } };
 });
 const hash = (bytes: Uint8Array) => `sha256_${createHash("sha256").update(bytes).digest("hex")}`;
-const compress = (text: string) => execFileSync("python", ["-c",
+const compress = (text: string) => execFileSync(pythonCommand(), ["-c",
   "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: text, windowsHide: true });
 
 async function fixture() {
@@ -43,7 +44,7 @@ async function fixture() {
   await writeFile(indexPath, "0:7:Opaque\n");
   const manifest = await createWikipediaInputManifest({ dumpPath, indexPath, cacheDir: path.join(root, "hashes"),
     normalizationIdentity: WIKIPEDIA_SURFACE_TRANSFORM, compilerIdentity: "fixture", semanticConfig: { maxArticleChars: 4096 } });
-  const archive: WikipediaArchiveDescriptor = { schema: "scce.wikipedia_archive.v1", manifest, python: "python",
+  const archive: WikipediaArchiveDescriptor = { schema: "scce.wikipedia_archive.v1", manifest, python: pythonCommand(),
     maxBlockBytes: 1024 * 1024, maxArticleChars: 4096 };
   const reference: WikipediaArchiveReference = { schema: "scce.wikipedia_archive_page.v1", blockOffset: 0,
     blockEnd: selected.length, pageId: "7", revisionId: "13", representation: "original",

@@ -24,7 +24,7 @@ const version = manifest.version ?? "0.0.0";
 const outDir = path.join(root, "artifacts", `scce-${version}`);
 const tarball = path.join(root, "artifacts", `scce-${version}.tar.gz`);
 
-const PACKAGES = ["kernel", "adapters-node", "ui", "server", "cli", "workbench", "vscode"];
+const PACKAGES = ["kernel", "adapters-node", "server", "cli", "workbench", "vscode"];
 const ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "Dockerfile", "compose.yaml", "LICENSE", "NOTICE", "README.md", "QUICKSTART.md"];
 const EXTRA = [
   ["packages/server/schema.graphql", "packages/server/schema.graphql"],

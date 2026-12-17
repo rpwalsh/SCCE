@@ -16,7 +16,8 @@ import { compileCreativeSourceCorrespondences } from "../creative-source-corresp
 import { segmentUnicodeSurfaceV2 } from "../unicode-segmentation-v2.js";
 import type { EvidenceSpan, JsonValue } from "../types.js";
 import type { TranscriptTurn } from "../dialogue-communicative-act-learning.js";
-import type { CreativeEventCompatibilityModel } from "../creative-event-compatibility.js";
+import type { CreativeEventCompatibilityModel, CreativeRequestFrame } from "../creative-event-compatibility.js";
+import type { DurableCreativeEventConstruction } from "../language-construction-memory.js";
 import { createMouth } from "../mouth.js";
 import { createCorrectionMemory } from "../correction-memory.js";
 import { createSemanticEntailmentEngine } from "../entailment.js";
@@ -411,5 +412,41 @@ describe("declared human creative source correspondence", () => {
       const state = restart(premises);
       expect(state.creativeEventCompatibilityModels.filter(model => model.reliability === "source_observed")).toEqual([]);
     }
+  });
+});
+
+describe("calibrated creative source-argument retention", () => {
+  const frame = { schema: "scce.creative_request_frame.v1", id: "request.frame.fixture", compilerId: "compiler.request.fixture",
+    focus: { id: "focus", roleId: "scce.request.role.focus", span: { text: "invent", charStart: 0, charEnd: 6, byteStart: 0, byteEnd: 6 } },
+    arguments: [{ id: "argument", roleId: "scce.request.role.argument",
+      span: { text: "graph", charStart: 7, charEnd: 12, byteStart: 7, byteEnd: 12 } }],
+    sourceActivationIds: ["request.frame.activated"] } as CreativeRequestFrame;
+  const event = { id: "event.fixture", compilerId: "compiler.event.fixture" } as DurableCreativeEventConstruction;
+  const calibrated: CreativeEventCompatibilityModel = {
+    schema: "scce.creative_event_compatibility_model.v1", id: "model.fixture", version: "compatibility.1",
+    requestCompilerId: "compiler.request.fixture", eventCompilerId: "compiler.event.fixture",
+    reliability: "calibrated", calibrationId: "calibration.fixture",
+    minimumAdmissiblePosterior: 0.72, minimumRolePosterior: 0.72, eventCompatibilities: [],
+    roleCompatibilities: [
+      { requestFrameId: "request.frame.fixture", requestRoleId: "scce.request.role.argument",
+        eventRoleId: "scce.role.patient", posterior: 0.9, support: 3, sourceActivationIds: [] },
+      { requestFrameId: "request.frame.activated", requestRoleId: "scce.request.role.argument",
+        eventRoleId: "scce.role.complement", posterior: 0.9, support: 3, sourceActivationIds: [] },
+      { requestFrameId: "request.frame.foreign", requestRoleId: "scce.request.role.argument",
+        eventRoleId: "scce.role.agent", posterior: 0.9, support: 3, sourceActivationIds: [] }
+    ]
+  };
+
+  it("retains only event roles with no applicable role-compatibility row", () => {
+    // Adjudicated roles (direct frame row, or via a source activation) must match.
+    expect(creativeEventRetainsSourceArguments([calibrated], frame, event, "scce.role.patient")).toBe(false);
+    expect(creativeEventRetainsSourceArguments([calibrated], frame, event, "scce.role.complement")).toBe(false);
+    // Agent has a row only for a foreign frame: unadjudicated here, so retained.
+    expect(creativeEventRetainsSourceArguments([calibrated], frame, event, "scce.role.agent")).toBe(true);
+    // No blanket retention under a calibrated model.
+    expect(creativeEventRetainsSourceArguments([calibrated], frame, event)).toBe(false);
+    // A calibrated model for another request compiler does not adjudicate this frame.
+    expect(creativeEventRetainsSourceArguments([{ ...calibrated, requestCompilerId: "compiler.request.other" }],
+      frame, event, "scce.role.patient")).toBe(false);
   });
 });

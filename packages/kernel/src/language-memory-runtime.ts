@@ -7,7 +7,7 @@ import { deriveClosedClassWords } from "./closed-class-words.js";
 import { calibrated } from "./calibrations/prod-calibrations.js";
 import type { BeamSentenceContinuation, KneserNeyModel } from "./kneser-ney.js";
 import { KNESER_NEY_SCHEMA, beamContinueSentence, compileKneserNeyRuntimeIndexes, continueBoundedProse, materializeKneserNey, kneserNeyProbability, predictKneserNey } from "./kneser-ney.js";
-import { createNgramMemoryCompiler, type NgramMemoryCompilation } from "./ngram-memory.js";
+import { createNgramMemoryCompiler, fitSingleKneserNeyModelRecord, type NgramMemoryCompilation } from "./ngram-memory.js";
 import { buildLanguageProfileClusters, type LanguageProfileCluster } from "./language.js";
 import { clamp01, featureSet, mean, symbolizeData, toJsonValue, weightedJaccard } from "./primitives.js";
 import type { EvidenceSpan, Hasher, JsonValue, LanguageCompetenceVector, LanguageProfile, SourceVersionId } from "./types.js";
@@ -549,7 +549,21 @@ export interface LanguageMemoryRuntime {
     vocabularyLimit?: number;
     retainObservations?: boolean;
     retainSemanticFrames?: boolean;
+    /** Chunk compile only: no KN fit; the caller fits one model per population over all chunk symbols. */
+    deferKneserNeyModel?: boolean;
   }): NgramMemoryCompilation;
+  /** The one KN fit for a population over a training call's full symbol sequence. */
+  fitKneserNeyModel(input: {
+    streamId: string;
+    sourceSystem?: string;
+    profile: LanguageProfile;
+    sourceVersionId: SourceVersionId;
+    symbols: readonly string[];
+    text: string;
+    createdAt: number;
+    maxOrder: number;
+    vocabularyLimit: number;
+  }): NgramModelRecord;
   score(input: { state: LanguageMemoryRuntimeState; text: string; contextText?: string }): LanguageMemoryScore;
   suggest(input: { state: LanguageMemoryRuntimeState; context: string | readonly string[]; limit?: number }): LanguageMemorySuggestion[];
   generate(input: LanguageGenerationInput): LanguageGenerationResult;
@@ -769,6 +783,11 @@ export function createLanguageMemoryRuntime(options: { idFactory?: IdFactory; ha
 
     train(input) {
       return trainWithOptions(input, options);
+    },
+
+    fitKneserNeyModel(input) {
+      if (!options.hasher) throw new Error("language memory training requires idFactory and hasher");
+      return fitSingleKneserNeyModelRecord({ ...input, hasher: options.hasher });
     },
 
     score(input) {
@@ -4590,7 +4609,8 @@ function trainWithOptions(input: Parameters<LanguageMemoryRuntime["train"]>[0], 
     maxCountersPerOrder: input.maxCountersPerOrder,
     vocabularyLimit: input.vocabularyLimit,
     retainObservations: input.retainObservations,
-    retainSemanticFrames: input.retainSemanticFrames
+    retainSemanticFrames: input.retainSemanticFrames,
+    deferKneserNeyModel: input.deferKneserNeyModel
   });
 }
 

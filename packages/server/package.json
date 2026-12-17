@@ -9,7 +9,6 @@
   "dependencies": {
     "@scce/adapters-node": "workspace:*",
     "@scce/kernel": "workspace:*",
-    "@scce/ui": "workspace:*",
     "graphql": "16.15.0"
   },
   "scripts": {

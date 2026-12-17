@@ -68,7 +68,7 @@ pnpm install
 pnpm build
 ```
 
-Follow the [quickstart](QUICKSTART.md) to configure your local database, teach the engine your first collection, and start the workbench at `http://127.0.0.1:3873/`.
+Fastest proof, with Docker: `node tools/init.mjs`, `docker compose up --build`, seed the sample brain, and ask it a question it can answer and one it must decline — the exact commands are in the [quickstart](QUICKSTART.md#fastest-proof-docker-sample-brain), and `pnpm scce demo` prints the same checklist. For the native path, follow the [quickstart](QUICKSTART.md) to configure your local database, teach the engine your first collection, and start the workbench at `http://127.0.0.1:3873/`.
 
 - [User guide](docs/USER_GUIDE.md) — work with the brain, inspect answers, and manage local operations.
 - [Corpus training](docs/CORPUS_TRAINING.md) — bring in documents, books, conversations, and code.
@@ -84,7 +84,7 @@ Follow the [quickstart](QUICKSTART.md) to configure your local database, teach t
 | `packages/kernel` | Reasoning, learning, planning, language, and cognitive contracts |
 | `packages/adapters-node` | PostgreSQL persistence, ingestion, and local runtime adapters |
 | `packages/server` | Local HTTP API and workbench server |
-| `packages/ui` | Browser workbench |
+| `packages/workbench` | Browser workbench |
 | `packages/cli` | Ingestion, training, inspection, and operations |
 | `packages/vscode` | Reviewed workspace integration |
 

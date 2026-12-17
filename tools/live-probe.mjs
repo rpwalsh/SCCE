@@ -3,6 +3,7 @@
 // Usage: node tools/live-probe.mjs "Who is Albert Einstein?" ["What did Ada Lovelace invent?" ...]
 //        node tools/live-probe.mjs --file questions.txt   (one question per line)
 //        SCCE_SERVER_URL overrides http://127.0.0.1:3873; --session keeps one conversation across questions.
+//        SCCE_API_BEARER_TOKEN, when set, is sent as the bearer token (mutating routes require it).
 import { readFileSync } from "node:fs";
 
 const serverUrl = process.env.SCCE_SERVER_URL ?? "http://127.0.0.1:3873";
@@ -24,7 +25,8 @@ for (const text of questions) {
   try {
     const response = await fetch(`${serverUrl}/api/turn`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json",
+        ...(process.env.SCCE_API_BEARER_TOKEN ? { authorization: `Bearer ${process.env.SCCE_API_BEARER_TOKEN}` } : {}) },
       body: JSON.stringify({ text, ...(sessionId ? { sessionId, conversationId: sessionId } : {}) })
     });
     payload = await response.json();

@@ -131,9 +131,11 @@ The built consumers use the following boundaries:
 
 Depends on kernel and Node adapters. It exposes runtime, corpus, workspace, project, report, inspection, and hygiene commands through `dist/index.js`.
 
-### `@scce/ui`
+### `@scce/workbench`
 
-Workbench rendering/model code used by the local server.
+Browser workbench served by the local server at `/workbench/`. The
+developer-surface projection behind `GET /api/turn/task/:id/surface` lives in
+`packages/server/src/developer-surface.ts`.
 
 ### SCCE for VS Code (`scce-vscode` package)
 

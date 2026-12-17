@@ -364,20 +364,9 @@ export function sampleWitnesses<T extends { id: string }>(witnesses: readonly T[
   });
 }
 
-/**
- * One KN model per population (item 5, opt-in selection): given candidate
- * models for one population, keep the single model with the most training
- * symbols instead of persisting every shard's near-duplicate. Callers gate
- * The only behavior.
- */
-export function knSingleModelEnabled(): boolean {
-  return true;
-}
-export function selectSingleKnModel<T extends { id: string; trainingSymbols?: number }>(models: readonly T[]): T[] {
-  if (!models.length) return [];
-  return [[...models].sort((a, b) => (b.trainingSymbols ?? 0) - (a.trainingSymbols ?? 0)
-    || a.id.localeCompare(b.id))[0]!];
-}
+// Item 5 (single KN) lives in language-training-batch/ngram-memory: chunk
+// compiles defer the fit and exactly one model is trained per population
+// over the full batch symbols. There is no post-hoc model selection guard.
 
 /**
  * N-gram duplication drop (item 6, opt-in): observations, model replay, and

@@ -2035,8 +2035,8 @@ function printDemo(): void {
     { step: "serve", command: "docker compose up --build", proves: "postgres + native server + workbench at http://127.0.0.1:3874/workbench/" },
     { step: "smoke", command: "node tools/docker-smoke.mjs --url http://127.0.0.1:3874", proves: "workbench served, OpenAPI present, mutating routes token-gated, foreign Host refused" },
     { step: "seed", command: "SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/seed-sample-brain.mjs --apply", proves: "three tiny sources learned through the real ingest API" },
-    { step: "ask", command: "scce turn \"What does the lighthouse keeper do at dawn?\"", proves: "grounded answer from admitted evidence, with trace" },
-    { step: "decline", command: "scce turn \"What is the capital of the Moon?\"", proves: "honest decline as an answer: human message plus typed reason withheld.no_admitted_evidence" },
+    { step: "ask", command: "SCCE_SERVER_URL=http://127.0.0.1:3874 SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/live-probe.mjs \"What does the lighthouse keeper do at dawn?\"", proves: "grounded answer from admitted evidence on a trained brain; on a fresh sample-only brain this currently declines (no admissible surface) — see QUICKSTART known limit" },
+    { step: "decline", command: "SCCE_SERVER_URL=http://127.0.0.1:3874 SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/live-probe.mjs \"What is the capital of the Moon?\"", proves: "honest decline as an answer: human message plus typed reason withheld.no_admitted_evidence" },
     { step: "inspect", command: "open the workbench task: Evidence explorer + Trace explorer", proves: "every claim and frame inspectable; nothing is a black box" }
   ];
   if (jsonOutput) { printJson({ ok: true, demo: steps }); return; }

@@ -6,6 +6,8 @@ import * as induction from "../language-induction.js";
 import { preparedLanguageInductionModel } from "../graph-surface-alignment.js";
 import { compileUniversalCreativeEventConstructionPattern, CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA } from "../language-construction-memory.js";
 import { scopeLanguageMemoryStateToLanguage } from "../language-memory-runtime.js";
+import { validateSourceCompilationReceipt, validateSourceLanguageCompilation } from "../source-language-compilation.js";
+import { sourceLanguageTrainingStreamId } from "../source-language-training-identity.js";
 import { primeLearnedAnswerUnitForms } from "../learned-answer-unit-forms.js";
 import { requestUnitMatchesSurface } from "../local-evidence-runtime.js";
 const humanCreativePair = JSON.parse(readFileSync(new URL("./fixtures/dolly-human-creative-pair.json", import.meta.url), "utf8")) as { text: string };
@@ -154,8 +156,10 @@ describe("shared language training batch", () => {
       train(input: { retainSemanticFrames?: boolean }) {
         const frames = input.retainSemanticFrames === false ? [] : [frame];
         emittedFrames += frames.length;
-        return { observations: [], models: [], units: [], patterns: [], semanticFrames: frames, audit: {} };
-      }
+        return { observations: [], models: [], trainingSymbols: [], knPopulation: { profileId: profile.id, sourceSystem: null, languageHint: "und", maxOrder: 6 },
+          units: [], patterns: [], semanticFrames: frames, audit: { trainingOptions: { maxOrder: 6, maxCountersPerOrder: 32, vocabularyLimit: 32 } } };
+      },
+      fitKneserNeyModel() { return { id: "model.single", streamId: "fixture://chunks", languageHint: "und", maxOrder: 6, discount: 0.75, modelJson: {}, updatedAt: 140_000 }; }
     } as unknown as typeof runtime;
     const compiled = compileLanguageTrainingBatch({ runtime: boundedRuntime, hasher, batch: { streamId: "fixture://chunks", profile, sourceVersionId, text, evidence: [], createdAt: 140_000, languageOnly: true } });
     expect(compiled.semanticFrames).toEqual([frame]);
@@ -303,6 +307,41 @@ describe("shared language training batch", () => {
       12
     );
     expect(JSON.stringify(compiled.audit)).toContain("\"denseMatrixMaterialized\":false");
+  });
+
+  it("fits exactly one KN model over the full batch for text over the 150k chunk limit, receipt validates", () => {
+    const sentence = "The harbor light guided every returning ship safely home through the winter dark. ";
+    const text = sentence.repeat(Math.ceil(320_000 / sentence.length));
+    expect(text.length).toBeGreaterThan(300_000);
+    const sourceVersionId = ids.sourceVersionId(text);
+    const sourceId = ids.sourceId("fixture", "fixture://single-kn");
+    const contentHash = ids.contentHash(text);
+    const profile = language.acquire({ sourceVersionId, text: sentence, createdAt: 140_000 });
+    const streamId = sourceLanguageTrainingStreamId({ sourceId, sourceVersionId, sourceSystem: "gutenberg", hasher });
+    const compiled = compileLanguageTrainingBatch({ runtime, hasher, batch: {
+      streamId, sourceSystem: "gutenberg", profile, sourceVersionId,
+      canonicalSource: { sourceId, contentHash },
+      text, evidence: [], createdAt: 140_000, languageOnly: true, retainNgramObservations: false } });
+    expect(compiled.models).toHaveLength(1);
+    const audit = compiled.audit as { chunks: number; kn: { fits: number; populations: Array<{ trainingSymbols: number }> } };
+    expect(audit.chunks).toBeGreaterThan(1);
+    expect(audit.kn.fits).toBe(1);
+    expect(audit.kn.populations).toHaveLength(1);
+    expect(audit.kn.populations[0]!.trainingSymbols).toBeGreaterThan(10_000);
+    const model = compiled.models[0]!;
+    expect(model.streamId).toBe(streamId);
+    const owner = { sourceId, sourceVersionId, contentHash };
+    const validated = validateSourceLanguageCompilation({ owner, profileId: profile.id, sourceSystem: "gutenberg", models: compiled.models, hasher });
+    expect(validated?.models).toBe(1);
+    const receipt = compiled.patterns.find(pattern => pattern.id === `source.language.compilation.${validated!.compilationId}`)!;
+    const compilation = (receipt.patternJson as { compilation: Record<string, unknown> }).compilation;
+    expect(compilation.modelCount).toBe(1);
+    expect(compilation.chunkCount).toBe(audit.chunks);
+    expect(compilation.modelInventory).toHaveLength(1);
+    expect(() => validateSourceCompilationReceipt(compilation as never, compiled.models, hasher)).not.toThrow();
+    // A second model for the same population is a stale inventory, never valid.
+    expect(() => validateSourceLanguageCompilation({ owner, profileId: profile.id, sourceSystem: "gutenberg",
+      models: [model, model], hasher })).toThrow("incomplete or changed");
   });
 
   function evidenceSpan(text: string, sourceVersionId: ReturnType<typeof ids.sourceVersionId>): EvidenceSpan {

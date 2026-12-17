@@ -18,8 +18,6 @@ export interface RouteManifestEntry {
 export const ROUTES: RouteManifestEntry[] = [
   { method: "POST", path: "/api/graphql", label: "local GraphQL application", mutates: true, requiresDb: true },
   { method: "GET", path: "/", label: "workbench", mutates: false, requiresDb: false },
-  { method: "GET", path: "/ui/workbench-model.js", label: "legacy workbench model module", mutates: false, requiresDb: false },
-  { method: "GET", path: "/ui/decline.js", label: "legacy decline rendering module", mutates: false, requiresDb: false },
   { method: "GET", path: "/health", label: "health", mutates: false, requiresDb: true },
   { method: "GET", path: "/api/manifest", label: "api manifest", mutates: false, requiresDb: false },
   { method: "GET", path: "/api/openapi.json", label: "OpenAPI document generated from the route manifest", mutates: false, requiresDb: false },

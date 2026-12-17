@@ -41,7 +41,7 @@ describe('handleRepoSearch', () => {
 });
 
 describe('handleRepoRoutes', () => {
-  it('parses the declarative ROUTES table from packages/server/src/routes.ts', async () => {
+  it('parses the declarative ROUTES table from packages/server/src/route-manifest.ts', async () => {
     const out = JSON.parse(await handleRepoRoutes());
     expect(Array.isArray(out.declarativeRoutes)).toBe(true);
     expect(out.declarativeRoutes.some((r: { method: string; path: string }) => r.method === 'GET' && r.path === '/api/ready')).toBe(true);

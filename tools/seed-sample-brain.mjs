@@ -66,7 +66,7 @@ for (const source of sources) {
         promotionAuthority: "owner"
       },
       sourceTrust: {
-        identity: 1, integrity: 1, parserReliability: 0.94, directness: 1, authority: 1,
+        identity: 1, integrity: 1, parserReliability: 0.94, directness: 1, authority: 1, freshness: 1,
         independenceGroup: "owner:sample-brain", accessScope: "owner_private",
         licenseStatus: "owner_authorized"
       }

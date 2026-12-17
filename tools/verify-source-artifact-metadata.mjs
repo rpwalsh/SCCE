@@ -179,8 +179,8 @@ export async function verifySourceArtifactMetadata(options) {
         const first = record(units[0].metadata), inherited = Object.fromEntries(Object.entries(first).filter(([key, value]) => key !== 'sourceCompilationId'
           && units.every(row => Object.hasOwn(record(row.metadata), key) && canonicalStringify(record(row.metadata)[key]) === canonicalStringify(value))));
         const receipt = record(record(models[0].modelJson).sourceCompilation), text = Buffer.from(await source.blobs.get(owner.contentHash)).toString('utf8');
-        const chunks = [...models].sort((a, b) => record(record(a.modelJson).sourceCompilation).chunk.index - record(record(b.modelJson).sourceCompilation).chunk.index)
-          .map(row => { const chunk = record(record(row.modelJson).sourceCompilation).chunk; return text.slice(chunk.start, chunk.end); });
+        assert.equal(models.length, 1, 'Single KN: exactly one model per population');
+        const chunks = [...receipt.chunks].sort((a, b) => a.index - b.index).map(chunk => text.slice(chunk.start, chunk.end));
         const stamped = stampSourceLanguageCompilation({ owner: { sourceId: owner.sourceId, sourceVersionId, contentHash: owner.contentHash }, profileId: profile.id,
           sourceSystem: options.sourceSystem, streamId: receipt.parentStreamId, text, chunks, models, options: receipt.options,
           artifacts: { units, patterns, semanticFrames: frames }, inheritedMetadata: inherited, hasher });

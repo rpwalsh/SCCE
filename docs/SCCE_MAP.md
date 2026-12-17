@@ -8,13 +8,13 @@ Scope: a maintained map of the current source tree. Package manifests, route man
 - `packages/kernel` (`@scce/kernel`): pure cognitive/runtime contracts.
 - `packages/adapters-node` (`@scce/adapters-node`): PostgreSQL, filesystem,
   ingestion, hydration, validation, and workspace adapters.
-- `packages/ui` (`@scce/ui`): workbench models and surfaces.
+- `packages/workbench` (`@scce/workbench`): browser workbench.
 - `packages/server` (`@scce/server`): local HTTP API and workbench server.
 - `packages/cli` (`@scce/cli`): local CLI.
 - `packages/vscode` (`scce-vscode` package): SCCE local-loopback VS
   Code extension.
 
-The root `build` script compiles all six packages. PostgreSQL's `pg` client and document
+The root `build` script compiles the TypeScript packages and builds the workbench. PostgreSQL's `pg` client and document
 parsers belong to the adapter package rather than the root. The adapter package resolves
 the vendored SheetJS CE 0.20.3 archive and runs `.xlsx`, `.xlsm`, and `.xls` extraction in
 the bounded spreadsheet child process; formulas are preserved but never evaluated.

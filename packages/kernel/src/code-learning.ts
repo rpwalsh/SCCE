@@ -868,7 +868,7 @@ function pathForIntent(intent: string, shape: CodeKnowledgeGraph["repositoryShap
   if (intent === CODE_INTENT.DATABASE) return "packages/adapters-node/src/postgres.ts";
   if (intent === CODE_INTENT.TOOL) return "packages/adapters-node/src/connectors.ts";
   if (intent === CODE_INTENT.INGESTION) return "packages/adapters-node/src/files.ts";
-  if (intent === CODE_INTENT.UI) return "packages/ui/src/App.tsx";
+  if (intent === CODE_INTENT.UI) return "packages/workbench/src/Workbench.tsx";
   if (intent === CODE_INTENT.REPAIR) return "packages/kernel/src/program-repair-kernel.ts";
   return `src/domain-${index + 1}.ts`;
 }

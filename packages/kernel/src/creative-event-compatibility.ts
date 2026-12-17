@@ -319,10 +319,25 @@ function observedFrameMatches(frame: CreativeRequestFrame, row: CreativeSourceCo
   return row.requestFrameId === frame.id || frame.sourceActivationIds.includes(row.requestFrameId);
 }
 
-/** Fiction may retain the observed scene's arguments that the new request leaves unspecified. */
+/**
+ * Fiction may retain the observed scene's arguments that the new request leaves unspecified.
+ * Under a calibrated model this is per event role: a role the model has no
+ * role-compatibility row for (for this request frame) was never adjudicated, so
+ * its source argument is retained; a role with rows must match a request
+ * argument at/above threshold and is never silently retained. Without an
+ * eventRoleId the calibrated answer stays false (no blanket retention).
+ */
 export function creativeEventRetainsSourceArguments(models: readonly CreativeEventCompatibilityModel[], frame: CreativeRequestFrame,
-  event: DurableCreativeEventConstruction): boolean {
-  if (models.some(model => model.reliability === "calibrated" && model.requestCompilerId === frame.compilerId)) return false;
+  event: DurableCreativeEventConstruction,
+  eventRoleId?: "scce.role.agent" | "scce.role.patient" | "scce.role.complement"): boolean {
+  const calibrated = models.find(model => model.reliability === "calibrated" && model.requestCompilerId === frame.compilerId);
+  if (calibrated) {
+    if (!eventRoleId) return false;
+    return !calibrated.roleCompatibilities.some(row => (
+      (row.requestFrameId === frame.id || frame.sourceActivationIds.includes(row.requestFrameId))
+      && row.eventRoleId === eventRoleId
+    ));
+  }
   return models.some(model => model.reliability === "source_observed" && verifiedObservedModels.has(model)
     && model.requestCompilerId === frame.compilerId && model.eventCompilerId === event.compilerId
     && model.sourceObservations.some(row => observedFrameMatches(frame, row) && row.eventId === event.id && row.request.sourceAuthority === "creative"));

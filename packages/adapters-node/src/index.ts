@@ -7,6 +7,7 @@ export * from "./brain-ops.js";
 export * from "./workspace-capability-operations.js";
 export * from "./workspace-code-command.js";
 export * from "./postgres.js";
+export * from "./postgres-copy.js";
 export * from "./files.js";
 export * from "./path-glob.js";
 export * from "./project-artifact-declarations.js";

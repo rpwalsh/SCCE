@@ -15,6 +15,7 @@ import { sourceOwnedTestContractProjections } from "../source-owned-test-contrac
 import { scalarSourceContractFixtures, statefulSourceContractFixtures } from "./fixtures/polyglot-source-contracts.js";
 import { NodeBuildTestAdapter } from "../process.js";
 import { findCodeVerifierCapability } from "../code-verifier-discovery.js";
+import { discoveredPythonCommand, requireNativeToolchain } from "./fixtures/native-toolchain.js";
 import type { ScceRuntimeConfig } from "../config.js";
 
 type Fixture = (typeof scalarSourceContractFixtures)[number] | (typeof statefulSourceContractFixtures)[number];
@@ -139,7 +140,8 @@ describe("polyglot source-owned assertion contracts", () => {
     }
   });
 
-  it.each([scalarSourceContractFixtures[0], scalarSourceContractFixtures[2], statefulSourceContractFixtures[0]])("executes $languageId acquired behavior through native failure, retry and unseen validation", async item => {
+  it.for([scalarSourceContractFixtures[0], scalarSourceContractFixtures[2], statefulSourceContractFixtures[0]])("executes $languageId acquired behavior through native failure, retry and unseen validation", async (item, context) => {
+    await requireNativeToolchain(context, item.languageId);
     const source = await acquired(item), root = await mkdtemp(path.join(tmpdir(), "scce-private-polyglot-"));
     try {
       const hasher = createHasher(), clock = createClock({ fixedTime: 93000, stepMs: 1 });
@@ -166,7 +168,7 @@ describe("polyglot source-owned assertion contracts", () => {
           ? "b=m.createStatefulProgram()\nb['f0']('sealed-key', 993)\nassert b['f1']('sealed-key') == 993\nb['f0']('sealed-key', 994)\nassert b['f1']('sealed-key') == 994\nb['f0']('sealed-other', 995)\nassert b['f1']('sealed-key') == 994\n"
           : "assert m.f0(17) == 18\nassert m.f0(-7) == -6\n");
         const validator = path.join(root, "private_validator.py"); await writeFile(validator, script);
-        await promisify(execFile)("python", [validator], { timeout: 30000 });
+        await promisify(execFile)(await discoveredPythonCommand(), [validator], { timeout: 30000 });
       } else {
         const capability = await findCodeVerifierCapability("rust");
         expect(capability.status).toBe("available"); if (capability.status !== "available") throw new Error(capability.reason);

@@ -1092,7 +1092,6 @@ function creativeRequestRoleBindings(
     } => binding.roleId === "scce.role.agent" || binding.roleId === "scce.role.patient" || binding.roleId === "scce.role.complement");
   if (bindings.length !== event.argumentFrame.bindings.length) return undefined;
   if (!bindings.length) return [];
-  const retainSourceArguments = creativeEventRetainsSourceArguments(models, frame, event);
   const orderedBindings = [...bindings].sort((left, right) => left.roleId.localeCompare(right.roleId));
   const matchFrom = (
     bindingIndex: number,
@@ -1119,7 +1118,8 @@ function creativeRequestRoleBindings(
         || left.argument.id.localeCompare(right.argument.id)
       ));
     const selected = candidates[0];
-    if (!selected) return retainSourceArguments ? matchFrom(bindingIndex + 1, usedArguments) : undefined;
+    if (!selected) return creativeEventRetainsSourceArguments(models, frame, event, binding.roleId)
+      ? matchFrom(bindingIndex + 1, usedArguments) : undefined;
     for (const candidate of candidates) {
       const nextUsed = new Set(usedArguments);
       nextUsed.add(candidate.argument.id);
@@ -1138,7 +1138,10 @@ function creativeRequestRoleBindings(
     }
     return undefined;
   };
-  return matchFrom(0, new Set());
+  const bound = matchFrom(0, new Set());
+  // Retention may fill unspecified roles, but an event grounded in zero
+  // request arguments is not an answer to this request.
+  return bound?.length ? bound : undefined;
 }
 
 function validCreativeRequestFrame(

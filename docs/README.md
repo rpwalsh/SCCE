@@ -23,8 +23,6 @@ are available to licensees and to evaluators under a signed agreement; see [COMM
   application.
 - [Spreadsheet ingestion](SPREADSHEET_INGESTION_CONTRACT.md) — supported workbook formats, limits, formula handling,
   provenance, and failure behavior.
-- [Static Pages workbench](../packages/ui/STATIC_PAGES.md) — static browser shell and the local loopback connection,
-  origin allowlist, bearer token, and pinned-source build workflow.
 
 ## Build a user-owned brain
 

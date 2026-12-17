@@ -61,8 +61,6 @@ COPY --from=build /app/packages/kernel/package.json ./packages/kernel/package.js
 COPY --from=build /app/packages/kernel/dist ./packages/kernel/dist
 COPY --from=build /app/packages/adapters-node/package.json ./packages/adapters-node/package.json
 COPY --from=build /app/packages/adapters-node/dist ./packages/adapters-node/dist
-COPY --from=build /app/packages/ui/package.json ./packages/ui/package.json
-COPY --from=build /app/packages/ui/dist ./packages/ui/dist
 COPY --from=build /app/packages/server/package.json ./packages/server/package.json
 COPY --from=build /app/packages/server/dist ./packages/server/dist
 # GraphQL transport reads these beside dist at runtime; without them /api/graphql cannot start.

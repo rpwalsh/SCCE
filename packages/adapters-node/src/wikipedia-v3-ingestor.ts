@@ -632,38 +632,54 @@ export class WikipediaV3Ingestor {
     // now accumulates across blocks until the budget is reached. Only overflow, a training limit, or actual
     // EOF or an explicit finish-pending request forces a partial batch. Ordinary bounded stops persist the buffer
     // and cursor without changing batch membership.
+    // Durable sub-shard commit (item 2): a flush trains ~240k-char sub-shards,
+    // each in its own transaction, shrinking the journal's pending samples in
+    // that same transaction. A kill therefore redoes at most one sub-shard,
+    // never the whole 1.2M-char shard, and committed sub-shards are never
+    // retrained. Block checkpoints advance only in the final sub-shard's
+    // transaction, when every sample is durable.
     const flushLanguageShard = async (shardUri: string, force = false): Promise<void> => {
       if (languageShardSamples.length && !force && languageShardChars < shardCharBudget) return;
       if (!languageShardSamples.length && !pendingBlockCheckpoints.length) return;
       const samples = languageShardSamples;
-      // Resume may advance only when the language artifacts for these blocks are durable.
-      // Keep the samples and checkpoints pending if compilation or any persistence write fails.
-      const commitProgress = async (trained?: WikipediaLanguageShardImport): Promise<void> => {
+      const commitProgress = async (trained: WikipediaLanguageShardImport | undefined,
+        remaining: readonly WikipediaLanguageShardSample[], isFinal: boolean): Promise<void> => {
         await assertInputUnchanged();
         if (trained) addWikipediaLanguageProgress(committedProgressCounts, trained);
-        for (const checkpoint of pendingBlockCheckpoints) {
-          checkpoint.metadata = toJsonValue({ ...objectOrEmpty(checkpoint.metadata), languageTrainingDocumentCount: languageTrainedDocuments });
-          await this.storage.ingestion.put(checkpoint);
-          committedProgressCounts.lastCheckpointOffset = Math.max(committedProgressCounts.lastCheckpointOffset, checkpoint.offsetBytes);
+        if (isFinal) {
+          for (const checkpoint of pendingBlockCheckpoints) {
+            checkpoint.metadata = toJsonValue({ ...objectOrEmpty(checkpoint.metadata), languageTrainingDocumentCount: languageTrainedDocuments });
+            await this.storage.ingestion.put(checkpoint);
+            committedProgressCounts.lastCheckpointOffset = Math.max(committedProgressCounts.lastCheckpointOffset, checkpoint.offsetBytes);
+          }
         }
-        await putLanguageBatchJournal("open", [], 0);
+        await putLanguageBatchJournal("open", [...remaining], languageShardCharsForSamples(remaining));
       };
-      // The shard owns one transaction around learned writes and progress. Its preparation happens before
-      // that transaction; an empty shard has only progress to commit.
       const imported = samples.length
-        ? await this.ingestLanguageShard(samples, shardUri, episodeId, inputManifest, commitProgress, {
-          ownerStopReason: () => { const decision = stopDecision(input, result); return decision?.kind === "owner" ? decision.reason : undefined; },
-          onPhase: async stage => { trainingStage = stage; await emitStatus("running"); },
-          segmentation: segmentationSelection
+        ? await commitWikipediaLanguageSubShards({
+          samples,
+          sampleChars: sample => (sample.title?.length ?? 0) + 1 + sample.text.length,
+          ingest: (subSamples, commit) => this.ingestLanguageShard(subSamples,
+            `${shardUri}#subshard-${this.hasher.digestHex(subSamples.map(sample => sample.uri).join("\u001f")).slice(0, 16)}`,
+            episodeId, inputManifest, commit, {
+              ownerStopReason: () => { const decision = stopDecision(input, result); return decision?.kind === "owner" ? decision.reason : undefined; },
+              onPhase: async stage => { trainingStage = stage; await emitStatus("running"); },
+              segmentation: segmentationSelection
+            }),
+          commitProgress,
+          onSubShardCommitted: remaining => {
+            languageShardSamples = [...remaining];
+            languageShardChars = languageShardCharsForSamples(remaining);
+          }
         })
-        : await this.storage.transaction(async () => { await commitProgress(); return undefined; });
+        : await this.storage.transaction(async () => { await commitProgress(undefined, [], true); return []; });
       for (const checkpoint of pendingBlockCheckpoints) {
         result.lastCheckpointOffset = Math.max(result.lastCheckpointOffset, checkpoint.offsetBytes);
       }
       languageShardSamples = [];
       languageShardChars = 0;
       pendingBlockCheckpoints.length = 0;
-      if (imported) applyLanguageShardImport(imported);
+      for (const shardImport of imported) applyLanguageShardImport(shardImport);
       trainingStage = "source";
     };
     const emitStatus = async (state: WikipediaV3IngestStatus["state"], finishedAt?: number): Promise<void> => {
@@ -2256,6 +2272,71 @@ function zeroLanguageShard(input: { warnings: string[] }): WikipediaLanguageShar
     graphHyperedges: 0,
     warnings: input.warnings
   };
+}
+
+/** Target characters per durable sub-shard commit (item 2): bounds redo after a kill to one sub-shard. */
+export const WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS = 240_000;
+
+/**
+ * Greedy whole-sample partition into ~target-char sub-shards. A sample larger
+ * than the target stays whole in its own sub-shard (samples are never split).
+ * Deterministic in sample order, so a resume that starts at a committed
+ * sub-shard boundary regroups the remainder identically.
+ */
+export function planWikipediaLanguageSubShards<TSample>(
+  samples: readonly TSample[],
+  sampleChars: (sample: TSample) => number,
+  targetChars: number = WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS
+): TSample[][] {
+  const target = Math.max(1, Math.floor(targetChars));
+  const subShards: TSample[][] = [];
+  let current: TSample[] = [];
+  let currentChars = 0;
+  for (const sample of samples) {
+    const chars = sampleChars(sample) + (current.length ? 2 : 0);
+    if (current.length && currentChars + chars > target) {
+      subShards.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(sample);
+    currentChars += sampleChars(sample) + (current.length > 1 ? 2 : 0);
+  }
+  if (current.length) subShards.push(current);
+  return subShards;
+}
+
+/**
+ * Commit a shard as sequential durable sub-shards. `ingest` trains one
+ * sub-shard and must invoke `commit` inside its own transaction; commit
+ * shrinks the journal pending set to `remaining` atomically with the trained
+ * artifacts, and only the final commit (isFinal) may advance block
+ * checkpoints. If ingest throws (kill/stop/failure), already-committed
+ * sub-shards stay committed and `onSubShardCommitted` has already shrunk the
+ * caller's in-memory pending set to match the journal, so resume retrains
+ * exactly the uncommitted remainder -- no double-training.
+ */
+export async function commitWikipediaLanguageSubShards<TSample, TImport>(input: {
+  samples: readonly TSample[];
+  sampleChars: (sample: TSample) => number;
+  targetChars?: number;
+  ingest: (samples: readonly TSample[], commit: (trained?: TImport) => Promise<void>) => Promise<TImport>;
+  commitProgress: (trained: TImport | undefined, remaining: readonly TSample[], isFinal: boolean) => Promise<void>;
+  onSubShardCommitted?: (remaining: readonly TSample[]) => void;
+}): Promise<TImport[]> {
+  const subShards = planWikipediaLanguageSubShards(input.samples, input.sampleChars, input.targetChars);
+  const imports: TImport[] = [];
+  let committed = 0;
+  for (const [index, subSamples] of subShards.entries()) {
+    const remaining = input.samples.slice(committed + subSamples.length);
+    const isFinal = index === subShards.length - 1;
+    const imported = await input.ingest(subSamples,
+      trained => input.commitProgress(trained, remaining, isFinal));
+    committed += subSamples.length;
+    imports.push(imported);
+    input.onSubShardCommitted?.(remaining);
+  }
+  return imports;
 }
 
 /**

@@ -8,11 +8,13 @@
 //   node tools/coverage.mjs [pattern...]   coverage for matching test files
 //   node tools/coverage.mjs --check        report whether the provider exists
 //
-// Requires @vitest/coverage-v8, which is NOT currently a devDependency.
-// This script detects that and says so instead of failing obscurely or
-// silently reporting nothing. Adding the dependency is an owner decision
-// (lockfile change); until then coverage is unmeasured, and docs must not
-// quote a coverage figure.
+// @vitest/coverage-v8 3.2.6 (matching vitest) is a root devDependency.
+// This script still detects a missing provider (fresh clone before
+// install) and says so instead of failing obscurely. Pattern-scoped
+// baseline recorded 2026-12-17 (item 98): the two surface test files
+// cover 66.44% of developer-surface.ts lines; the all-source total for
+// that scoped run was 4.74% lines, which measures the scope, not the
+// suite. No full-suite baseline exists yet; do not quote one.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -25,7 +27,7 @@ const config = path.join(ROOT, "tools/vitest.coverage.config.mjs");
 if (!existsSync(provider)) {
   process.stderr.write(
     "coverage provider @vitest/coverage-v8 is not installed; coverage is currently unmeasured.\n" +
-    "To enable (owner decision, lockfile change): pnpm add -D @vitest/coverage-v8\n" +
+    "Install dependencies first: pnpm install --frozen-lockfile\n" +
     "Config is ready at tools/vitest.coverage.config.mjs; no thresholds are set.\n"
   );
   process.exitCode = process.argv.includes("--check") ? 0 : 1;

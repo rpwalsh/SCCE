@@ -58,6 +58,7 @@ import { INDUCED_LANGUAGE_MEMORY_COMPONENT_RECIPE_ID, INDUCED_LANGUAGE_MEMORY_PA
   INDUCED_LANGUAGE_SYNTAX_MEMORY_PATTERN_SCHEMA } from "../../../kernel/src/language-induction-memory.js";
 import { INDUCED_LANGUAGE_MEMORY_PUBLICATION_RECIPE_ID } from "../../../kernel/src/language-pattern-publication.js";
 import { LANGUAGE_CONSTRUCTION_ACTIVE_PROJECTION_RECIPE_ID, LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA } from "../../../kernel/src/language-construction-memory.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 import { SOURCE_CONSTRUCTION_BINDINGS_COMPONENT_RECIPE_ID } from "../../../kernel/src/language-construction-memory.js";
 import { SOURCE_ENTITY_GRAPH_COMPONENT_RECIPE_ID } from "../corpus-source-graph-projection.js";
 import { scalarSourceContractFixtures, statefulSourceContractFixtures } from "./fixtures/polyglot-source-contracts.js";
@@ -210,7 +211,7 @@ describe("learned rows carry the shard's provenance once", () => {
     expect(compilation).toBeDefined();
     const receiptId = sourceLanguageCompilationReceiptId(compilation.compilationId);
     const canonicalReceipt = structuredClone(fixture.state.patterns.find(pattern => pattern.id === receiptId)!);
-    expect(recordOf(recordOf(canonicalReceipt.patternJson).compilation).compilerRecipe).toBe("kernel.language_training_batch.v8");
+    expect(recordOf(recordOf(canonicalReceipt.patternJson).compilation).compilerRecipe).toBe("kernel.language_training_batch.v9");
     const assertCurrentCompilation = async () => {
       const current = await fixture.storage.languageMemory.listNgramModels(modelQuery);
       expect(current.map(row => [row.id, hasher.digestHex(kernel.canonicalStringify(row.modelJson))])).toEqual(modelDigests);
@@ -2837,7 +2838,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const indexPath = path.join(root, "index.txt");
     const body = await readFile(new URL("../../../kernel/src/__tests__/fixtures/animalia-source.md", import.meta.url), "utf8");
     const xml = `<mediawiki><page><title>Animalia</title><ns>0</ns><id>1</id><revision><id>11</id><text xml:space="preserve">${body.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</text></revision></page></mediawiki>`;
-    await writeFile(dumpPath, execFileSync("python", ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
+    await writeFile(dumpPath, execFileSync(pythonCommand(), ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
     await writeFile(indexPath, "0:1:Animalia\n");
     const fixture = memoryStorage();
     const checkpoints = new Map<string, IngestionCheckpoint>();
@@ -2913,7 +2914,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const indexPath = path.join(root, "index.txt");
     const body = (await readFile(new URL("../../../kernel/src/__tests__/fixtures/animalia-source.md", import.meta.url), "utf8")).repeat(3);
     const xml = `<mediawiki><page><title>Animalia</title><ns>0</ns><id>1</id><revision><id>11</id><text xml:space="preserve">${body.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</text></revision></page></mediawiki>`;
-    await writeFile(dumpPath, execFileSync("python", ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
+    await writeFile(dumpPath, execFileSync(pythonCommand(), ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
     await writeFile(indexPath, "0:1:Animalia\n");
     const fixture = memoryStorage();
     const checkpoints = new Map<string, IngestionCheckpoint>();

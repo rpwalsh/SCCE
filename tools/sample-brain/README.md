@@ -11,5 +11,8 @@ SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) \
 ```
 
 Then ask, for example: "What does the lighthouse keeper do at dawn?" and
-"What is the capital of the Moon?" — the second should decline with a human
-message and the typed reason `withheld.no_admitted_evidence`.
+"What is the capital of the Moon?" — the second should decline instead of
+inventing an answer. Known limit, measured 2026-12-17: on a fresh
+sample-only brain the first question also declines
+(`runtime.declined.no_admissible_surface`); three tiny sources prove the
+ingest and decline paths, not yet cited answering.

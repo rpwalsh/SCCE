@@ -8,6 +8,7 @@ import {createRequire} from "node:module";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {NodeBuildTestAdapter} from "../process.js";
+import {pythonCommand} from "./fixtures/native-toolchain.js";
 import type {ScceRuntimeConfig} from "../config.js";
 import {pathToFileURL} from "node:url";
 import {codeRequestSignal,programIntentForTurn,createClock,createHasher,createIdFactory,createProgramPlanner,COGNITIVE_OPERATOR_IDS,createProgramGraphBuilder,replanOwnerBehaviorProgramIntent,type SemanticEntailmentResult} from "@scce/kernel";
@@ -20,7 +21,7 @@ beforeAll(async()=>{
   const moduleUrl=pathToFileURL(path.resolve("tools/blind-comparison/providers/default/cases.mjs")).href;
   const {createDefaultPool}=await import(moduleUrl);
   const capabilities={formalLanguages:[...languages],naturalLanguages:[]};
-  const tools=Object.fromEntries(["node",...languages].map(language=>[language,{available:true,path:language==="python"?"python":process.execPath,compilerPath:language==="typescript"?createRequire(import.meta.url).resolve("typescript/bin/tsc"):process.execPath,budget:{timeMs:10000,outputBytes:131072}}]));
+  const tools=Object.fromEntries(["node",...languages].map(language=>[language,{available:true,path:language==="python"?pythonCommand():process.execPath,compilerPath:language==="typescript"?createRequire(import.meta.url).resolve("typescript/bin/tsc"):process.execPath,budget:{timeMs:10000,outputBytes:131072}}]));
   const inventory={...capabilities,cells:languages.flatMap(language=>["code_generation_stateful","code_generation_numeric"].map(category=>({language,category,grading:"native"})))};
   const result=await createDefaultPool({seed:"test-authored public wiring regression",privateRoot:root,inventory,tools,count:2,attempts:2,hiddenVectors:2,
     budgets:{timeMs:10000,outputBytes:131072,artifactBytes:131072,caseBytes:262144,maxSteps:4}});
@@ -75,7 +76,7 @@ describe("default public native provider production handoff",()=>{
       const secret="sealed-\u03bb-\ud83e\udeb6",other="__proto__";
       if(language==="python"){
         const script=`import module\nnames=${JSON.stringify(names)}\nkey=${JSON.stringify(secret)}\nother=${JSON.stringify(other)}\nw,r,d=(getattr(module,names[role]) for role in ("write","read","remove"))\nassert r(key)=="~"\nw(key,"993");w(other,"994");w(key,"995")\nassert r(key)=="995" and r(other)=="994"\nd(key)\nassert r(key)=="~" and r(other)=="994"\np,q=module.createStatefulProgram(),module.createStatefulProgram()\np[names["write"]](key,"996")\nassert p[names["read"]](key)=="996" and q[names["read"]](key)=="~"\n`;
-        const validator=path.join(publicRoot,"sealed_check.py");await writeFile(validator,script);await promisify(execFile)("python",[validator],{cwd:publicRoot,timeout:30000});
+        const validator=path.join(publicRoot,"sealed_check.py");await writeFile(validator,script);await promisify(execFile)(pythonCommand(),[validator],{cwd:publicRoot,timeout:30000});
       }else{
         const target=language==="typescript"?"./.native-build/module.js":"./module.cjs";
         const script=`const assert=require('node:assert/strict'),m=require(${JSON.stringify(target)}),names=${JSON.stringify(names)},key=${JSON.stringify(secret)},other=${JSON.stringify(other)};const w=m[names.write],r=m[names.read],d=m[names.remove];assert.equal(r(key),'~');w(key,'993');w(other,'994');w(key,'995');assert.equal(r(key),'995');assert.equal(r(other),'994');d(key);assert.equal(r(key),'~');assert.equal(r(other),'994');const p=m.createStatefulProgram(),q=m.createStatefulProgram();p[names.write](key,'996');assert.equal(p[names.read](key),'996');assert.equal(q[names.read](key),'~');`;
