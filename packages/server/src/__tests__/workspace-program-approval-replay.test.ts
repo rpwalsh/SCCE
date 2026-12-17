@@ -29,7 +29,7 @@ it("retains exact native approval across cold and warm ordinary API requests wit
   fixture.storage.evidence.searchEvidence=async()=>[];
   const results:TurnResult[]=[],nativeTurn=fixture.kernel.turn.bind(fixture.kernel);
   fixture.kernel.turn=async input=>{const result=await nativeTurn(input);results.push(result);return result;};
-  const context={runtime:{kernel:fixture.kernel,storage:fixture.storage,approvals:fixture.approvals},
+  const context={runtime:{kernel:fixture.kernel,storage:fixture.storage,approvals:fixture.approvals,capabilities:fixture.capabilities,executive:fixture.executive},
    config:{server:{url:"http://127.0.0.1"},runtime:{workspaceRoot:base,allowedRoots:[root],tempRoot:root,tools:{}},policy:{allowMutation:false}},
    startupReadiness:{snapshot:()=>({phase:"running",ok:true,complete:true})}} as unknown as ApiContext;
   server=createServer((request,response)=>{void handleRequest(request,response,context);});

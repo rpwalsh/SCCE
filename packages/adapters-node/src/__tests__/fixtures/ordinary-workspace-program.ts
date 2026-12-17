@@ -2,8 +2,10 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 
 import {createHash} from "node:crypto";
-import {createScceKernel,createClock,createHasher,createIdFactory,createInMemoryDialogueMemoryStore,type EvidenceSpan,type SourceVersion,type WorkspaceRecord,type WorkspaceSourceFileRecord,type WorkspaceReportRecord,type ScceStorage,type InformationLabel,type GraphNode,type GraphEdge,type Hyperedge} from "@scce/kernel";
+import {createScceKernel,createClock,createHasher,createIdFactory,createInMemoryDialogueMemoryStore,createRuntimeCapabilities,createConnectorCapabilityOperations,createCapabilityRegistry,createProgramLocalValidationCapability,type EvidenceSpan,type SourceVersion,type WorkspaceRecord,type WorkspaceSourceFileRecord,type WorkspaceReportRecord,type ScceStorage,type InformationLabel,type GraphNode,type GraphEdge,type Hyperedge} from "@scce/kernel";
 import {storageFixtureForEvaluation} from "../../../../kernel/src/__tests__/evidence-promotion-evaluation-fixture.js";
+import {capabilityRuntimeFixture} from "../../../../kernel/src/__tests__/fixtures/capability-runtime.js";
+import {createWorkspaceCapabilityOperations} from "../../workspace-capability-operations.js";
 import {createWorkspaceRuntime} from "../../workspace-runtime.js";
 import {createApprovalSession} from "../../approval-session.js";
 import {NodeBuildTestAdapter} from "../../process.js";
@@ -42,10 +44,26 @@ export function ordinaryWorkspaceProgramFixture(root:string,options:{runtimeWork
   const label:InformationLabel={tenantId:"workspace-contract-test",principals:["owner"],compartments:[],exportClass:"confidential",mergePolicy:"same_owner"};
   const config={runtime:{workspaceRoot:options.runtimeWorkspaceRoot??root,tempRoot:root,maxFileBytes:1000000,maxChunkBytes:64000,allowedRoots:[root],excludedPaths:[],tools:{}},connectors:{},policy:{allowMutation:false,requireTwoPhaseCommit:true,dryRunByDefault:true,maxNetworkRequests:0,maxToolCalls:0,maxSpendCents:0,alphaRiskCeiling:0.5,encryptSecretsAtRest:true}} as unknown as ScceRuntimeConfig;
   const approvals=createApprovalSession(),ids=createIdFactory({clock,hasher,deterministicReplay:true});
-  const adapter=new NodeFileIngestAdapter(config),kernel=createScceKernel({storage,clock,idFactory:ids,deterministicReplay:true,policy:{allowMutation:true,dryRunByDefault:false,requireTwoPhaseCommit:false,maxToolCalls:20},
-   approvals,
+  const adapter=new NodeFileIngestAdapter(config),buildTest=new NodeBuildTestAdapter(config);
+  // Compose the kernel the way createNodeRuntime does: approved program
+  // validation dispatches through the runtime capability service (durable
+  // executive + connector/workspace operations), never straight to the
+  // build/test adapter. Omitting capabilities/executive here made every
+  // approved ordinary program turn fail with "runtime capability service
+  // is unavailable" (HTTP 500 through the API), which production never
+  // does because it always wires both. The executive journal is the
+  // in-memory one from the kernel capability fixture; storage.blobs and
+  // dialogue memory are this fixture's own.
+  const executive=capabilityRuntimeFixture().executive();
+  const capabilities=createRuntimeCapabilities({executive,blobs:storage.blobs,
+   operations:[...createConnectorCapabilityOperations({buildTest,blobs:storage.blobs,
+    capabilities:[...createCapabilityRegistry({process:true}).all(),createProgramLocalValidationCapability(true)]}),
+    ...createWorkspaceCapabilityOperations({storage,config})],
+   now:()=>clock.now(),dialogueMemory:storage.dialogueMemory});
+  const kernel=createScceKernel({storage,clock,idFactory:ids,deterministicReplay:true,policy:{allowMutation:true,dryRunByDefault:false,requireTwoPhaseCommit:false,maxToolCalls:20},
+   approvals,capabilities,executive,
    sourceInformationLabel:label,informationAccess:{tenantId:label.tenantId,principalId:"owner",compartments:[],maximumExportClass:"restricted"},files:{streamPath:async function*(name,options){for await(const item of adapter.streamPath(name,options))yield item.type==="file"?{...item,file:{...item.file,namespace:"custom-owner-code"}}:item;}},
-   buildTest:new NodeBuildTestAdapter(config)});
-  const runtime=createWorkspaceRuntime({runtime:{kernel,storage} as unknown as NodeScceRuntime,config});
-  return {kernel,storage,runtime,approvals,versions,spans};
+   buildTest});
+  const runtime=createWorkspaceRuntime({runtime:{kernel,storage,approvals,capabilities,executive} as unknown as NodeScceRuntime,config});
+  return {kernel,storage,runtime,approvals,capabilities,executive,versions,spans};
 }
