@@ -84,7 +84,7 @@ it("rejects unsupported schema versions before any DDL and authenticates the pro
   const row = { id: "one", hash: "event.one", ledger_hash: ledgerLink("", "event.one"), ledger_position: null };
   const head = { eventId: row.id, eventHash: row.hash, ledgerHash: row.ledger_hash };
   const proof = { schema: "scce.ledger_header_order_proof.v1", eventIds: [row.id], appendOrderProven: true, snapshotHead: head };
-  for (const version of [undefined, 40, 43, "41"]) {
+  for (const version of [undefined, 40, 44, "41"]) {
     const calls: string[] = [];
     const storage = { schema: "fixture", table: (name: string) => `"fixture"."${name}"`, tx: async (fn: (client: unknown) => Promise<unknown>) => fn({ query: async (sql: string) => {
       calls.push(sql);
@@ -95,7 +95,7 @@ it("rejects unsupported schema versions before any DDL and authenticates the pro
       if (sql.startsWith("SELECT pg_advisory") || sql.startsWith("LOCK TABLE")) return { rows: [] };
       throw Error(`unexpected query: ${sql}`);
     } }) } as unknown as PostgresStorageAdapter;
-    await expect(applyRetainedEventLedgerPositions(storage, proof)).rejects.toThrow(/schema version 41 or 42/u);
+    await expect(applyRetainedEventLedgerPositions(storage, proof)).rejects.toThrow(/schema version 41, 42, or the current schema version/u);
     expect(calls.some(sql => /^(?:ALTER|CREATE|UPDATE|INSERT|DELETE)/u.test(sql))).toBe(false);
     calls.length = 0;
     await expect(applyRetainedEventLedgerPositions(storage, { ...proof, eventIds: ["wrong"] })).rejects.toThrow();

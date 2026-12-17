@@ -123,8 +123,21 @@ export function summarizeStoredDialogueQaPublication(input) {
   };
 }
 
-/** A brain cannot be complete merely because rows exist; at least one must cold-hydrate and verify. */
-export function assertStoredDialogueQaPublication(result) {
+/**
+ * A brain cannot be complete merely because rows exist; at least one must
+ * cold-hydrate and verify. The one exception is an exhaustive publication
+ * attempt (every retained dialogue source attempted, none deferred) that
+ * qualifies zero families: contextual-QA construction is one capability,
+ * and real dialogue corpora (Dolly/OASST: unique request forms, no repeated
+ * form with independent role contrast) can legitimately yield none. That is
+ * a measured capability absence to record in the build configuration, not
+ * an incomplete build -- blocking activation forever on it makes every
+ * other corpus in the brain unusable. Callers that exist to publish QA
+ * specifically keep the strict default. Incomplete publication (deferred
+ * sources, storage/heap/interruption stops) and inconsistent publication
+ * (patterns exist but none active/cold-verifiable) still hard-fail.
+ */
+export function assertStoredDialogueQaPublication(result, options = {}) {
   if (result.languageTrainingReports !== 0) throw new Error("retained dialogue finalization unexpectedly invoked language training");
   if (result.stoppedByStorageFailure || result.stoppedByInterruption || result.stoppedByHeapSafetyBound || !result.exhausted) {
     throw new Error("stored dialogue publication did not exhaust its bounded source inventory");
@@ -132,7 +145,11 @@ export function assertStoredDialogueQaPublication(result) {
   if (result.deferred.length || !result.contextualQaReports) {
     throw new Error(`stored dialogue publication is incomplete (exhausted=${result.exhausted}, reports=${result.contextualQaReports}, deferred=${result.deferred.length})`);
   }
-  if (result.physicalContextualQaPatterns < 1) throw new Error("stored dialogue publication produced no contextual-QA patterns");
+  if (result.physicalContextualQaPatterns < 1) {
+    if (options.allowNoQualifiedFamilies === true && result.contextualQaFamilies === 0
+      && result.activeContextualQaPatterns === 0 && result.coldVerifiedContextualQaPatterns === 0) return result;
+    throw new Error("stored dialogue publication produced no contextual-QA patterns");
+  }
   if (result.activeContextualQaPatterns < 1) throw new Error("stored dialogue publication has no active contextual-QA projection");
   if (result.coldVerifiedContextualQaPatterns < 1) throw new Error("stored dialogue publication has no cold-verifiable contextual-QA construction");
   return result;

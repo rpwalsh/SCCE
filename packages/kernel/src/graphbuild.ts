@@ -58,7 +58,13 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
       const sectionNodes = new Map<string, GraphNode>();
       const symbolNodes = new Map<string, GraphNode>();
       for (const span of input.evidence) {
-        const evidenceNode = node(deps.idFactory, span.chunkId, "evidence-chunk", { chunkId: span.chunkId, preview: span.textPreview, byteStart: span.byteStart, byteEnd: span.byteEnd }, span.features.slice(0, 260), [span.id], span.alpha, t, { sourceVersionId: span.sourceVersionId });
+        // Chunk-node features are the graph-retrieval namespace only
+        // (sym/bi/tri). The span's anchor:* set is already the evidence
+        // GIN index; copying its prefix onto the chunk node duplicated
+        // ~103 features per span into graph_nodes heap + GIN and matched
+        // no graph query (isGraphRetrievalFeature accepts sym/bi/tri).
+        const chunkFeatures = span.features.filter(feature => feature.startsWith("sym:") || feature.startsWith("bi:") || feature.startsWith("tri:")).slice(0, 260);
+        const evidenceNode = node(deps.idFactory, span.chunkId, "evidence-chunk", { chunkId: span.chunkId, preview: span.textPreview, byteStart: span.byteStart, byteEnd: span.byteEnd }, chunkFeatures, [span.id], span.alpha, t, { sourceVersionId: span.sourceVersionId });
         nodes.set(evidenceNode.id, evidenceNode);
         edges.set(`${sourceNode.id}:${evidenceNode.id}:contains`, edge(deps.idFactory, sourceNode, evidenceNode, "contains", [span.id], 0.86, t, { byteRange: [span.byteStart, span.byteEnd] }));
 
@@ -74,12 +80,21 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
 
         const topSymbols = span.features.filter(feature => feature.startsWith("sym:") || feature.startsWith("bi:")).slice(0, 84);
         for (const feature of topSymbols) {
-          const symbolNode = symbolNodes.get(feature) ?? node(deps.idFactory, ["symbol", feature], "symbol", { feature }, [feature], [], span.alpha * 0.55, t, { feature });
+          const symbolNode = symbolNodes.get(feature) ?? node(deps.idFactory, ["symbol", feature], "symbol", { feature }, [feature], [], span.alpha * 0.55, t, {});
           symbolNode.evidenceIds = [...new Set([...symbolNode.evidenceIds, span.id])].slice(0, 512);
           symbolNode.alpha = Math.max(symbolNode.alpha, span.alpha * 0.62);
           symbolNodes.set(feature, symbolNode);
           nodes.set(symbolNode.id, symbolNode);
-          edges.set(`${evidenceNode.id}:${symbolNode.id}:mentions`, edge(deps.idFactory, evidenceNode, symbolNode, "mentions", [span.id], span.alpha * symbolWeight(feature), t, { feature }));
+          // No mentions edge: the symbol node's evidence association
+          // (symbolNode.evidenceIds, published to
+          // graph_evidence_associations) plus the chunk node's single
+          // association already encode exactly this adjacency. Storing
+          // it a third time as an edge row + edge association cost
+          // ~21MB per 166-article slice (12,077 edges duplicating
+          // 12,077 symbol associations) and no reader names the
+          // mentions relation; generic traversal reaches the span
+          // through the symbol node's evidenceIds and the hyperedge
+          // feature bag.
         }
 
         // The propositions this span states, written as propositions.
@@ -232,12 +247,6 @@ function sectionTitleFromSpan(span: EvidenceSpan): string | undefined {
   const hints = span.scriptHints as { section?: { title?: string } | null };
   const title = hints.section?.title?.trim();
   return title || undefined;
-}
-
-function symbolWeight(feature: string): number {
-  if (feature.startsWith("bi:")) return 0.55;
-  if (feature.startsWith("sym:")) return 0.72;
-  return 0.42;
 }
 
 function adjacentEvidence(evidence: EvidenceSpan[]): Array<{ left: EvidenceSpan; right: EvidenceSpan }> {

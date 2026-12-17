@@ -20,20 +20,30 @@ afterEach(async () => {
 });
 
 describe("Postgres graph evidence associations", () => {
-  it("publishes schema 37 with one reverse membership key and ordered owner index", () => {
-    expect(POSTGRES_SCHEMA_VERSION).toBe(37);
+  it("publishes schema 46 with interned surrogate association and edge keys", () => {
+    expect(POSTGRES_SCHEMA_VERSION).toBe(46);
     expect(POSTGRES_REQUIRED_TABLES).toContain("graph_evidence_associations");
+    expect(POSTGRES_REQUIRED_TABLES).toContain("graph_terms");
     expect(requiredHydrationColumns().graph_evidence_associations).toEqual([
-      "association_order", "entity_kind", "entity_id", "evidence_id"
+      "association_order", "entity_key", "evidence_key", "entity_kind"
     ]);
+    expect(requiredHydrationColumns().graph_nodes).toContain("type_key");
+    expect(requiredHydrationColumns().graph_nodes).not.toContain("type_id");
+    expect(requiredHydrationColumns().graph_edges).toEqual(expect.arrayContaining([
+      "source_key", "target_key", "relation_key"
+    ]));
+    expect(requiredHydrationColumns().graph_edges).not.toContain("source_node_id");
     const statements = schemaStatements("fixture");
     const table = statements.find(sql => sql.includes(".graph_evidence_associations (") && sql.startsWith("CREATE TABLE"));
-    const membershipMigration = statements.find(sql => sql.startsWith("DO $scce_graph_evidence_membership_index$"));
+    const membershipMigration = statements.find(sql => sql.startsWith("DO $scce_graph_evidence_intern$"));
+    const edgeMigration = statements.find(sql => sql.startsWith("DO $scce_graph_edge_intern$"));
     const ownerOrder = statements.find(sql => sql.includes("graph_evidence_owner_order"));
     expect(table).toContain("association_order BIGINT GENERATED ALWAYS AS IDENTITY");
-    expect(table).toContain("PRIMARY KEY(evidence_id,entity_kind,entity_id)");
-    expect(membershipMigration).toContain("Referenced graph evidence membership primary key; refusing index migration");
-    expect(ownerOrder).toContain("(entity_kind,entity_id,association_order,evidence_id)");
+    expect(table).toContain("PRIMARY KEY(evidence_key,entity_kind,entity_key)");
+    expect(table).not.toContain("entity_id");
+    expect(membershipMigration).toContain("unresolved associations; refusing to drop text ids");
+    expect(edgeMigration).toContain("unresolved endpoints/types/relations; refusing to drop text ids");
+    expect(ownerOrder).toContain("(entity_kind,entity_key,association_order)");
     expect(statements.some(sql => sql.startsWith("DO $scce_graph_evidence_associations$"))).toBe(false);
   });
 
@@ -49,7 +59,7 @@ describe("Postgres graph evidence associations", () => {
     expect(associations?.sql).toContain("WITH ORDINALITY");
     expect(associations?.sql).toContain("FROM ROWS FROM (");
     expect(associations?.sql).toContain("ORDER BY payload_ordinality,evidence_ordinality");
-    expect(associations?.sql).toContain("ON CONFLICT(entity_kind,entity_id,evidence_id) DO NOTHING");
+    expect(associations?.sql).toContain("ON CONFLICT(evidence_key,entity_kind,entity_key) DO NOTHING");
     expect(associations?.sql).toContain("UPDATE \"fixture\".\"graph_nodes\" parent");
     expect(depths.every(depth => depth === 1)).toBe(true);
   });
@@ -81,8 +91,8 @@ describe("Postgres graph evidence associations", () => {
     await adapter.graph.upsertEdge(graphEdge(["evidence:one"]));
     await adapter.graph.upsertHyperedge(hyperedge(["evidence:one"]));
 
-    const parentCalls = calls.filter(call => call.sql.startsWith("INSERT INTO")
-      && ["graph_nodes", "graph_edges", "graph_hyperedges"].some(table => call.sql.includes(table)));
+    const parentCalls = calls.filter(call => call.sql.includes("INSERT INTO")
+      && ["graph_nodes", "graph_edges", "graph_hyperedges"].some(table => call.sql.includes(`INSERT INTO "fixture"."${table}"`)));
     expect(parentCalls).toHaveLength(3);
     for (const call of parentCalls) {
       const payload = JSON.parse(String(call.params[0])) as Array<{ information_label: unknown }>;
@@ -109,7 +119,7 @@ describe("Postgres graph evidence associations", () => {
     };
 
     await expect(adapter.graph.upsertNode(node(["evidence:one"]))).rejects.toThrow("cross-tenant information merge denied");
-    expect(calls.some(call => call.sql.startsWith('INSERT INTO "fixture"."graph_nodes"'))).toBe(false);
+    expect(calls.some(call => call.sql.includes('INSERT INTO "fixture"."graph_nodes"'))).toBe(false);
     expect(calls.some(call => call.sql.includes("INSERT INTO") && call.sql.includes("graph_evidence_associations"))).toBe(false);
   });
 
@@ -126,7 +136,72 @@ describe("Postgres graph evidence associations", () => {
 
     await expect(adapter.graph.upsertNode(node(["evidence:missing"])))
       .rejects.toThrow("graph evidence association requires every evidence record to exist");
-    expect(calls.some(call => call.sql.startsWith('INSERT INTO "fixture"."graph_nodes"'))).toBe(false);
+    expect(calls.some(call => call.sql.includes('INSERT INTO "fixture"."graph_nodes"'))).toBe(false);
+  });
+
+  it("diets proposition metadata fields that are exactly derivable, keeps the rest", async () => {
+    const { adapter, calls } = fixture();
+    const baseQuery = adapter.query.bind(adapter);
+    adapter.query = async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
+      if (sql.includes('FROM "fixture"."evidence_spans"') && sql.includes("FOR SHARE")) {
+        await baseQuery(sql, params);
+        return [{
+          id: "evidence:one",
+          information_label: label,
+          source_information_label: label,
+          source_version_id: "source_version:one"
+        }] as T[];
+      }
+      return baseQuery<T>(sql, params);
+    };
+    const proposition = {
+      ...node(["evidence:one"]),
+      representation: {
+        schema: "scce.proposition_node.v1",
+        predicate: "april",
+        constraints: [{ id: "constraint:one" }, { id: "constraint:two" }]
+      },
+      metadata: {
+        sourceVersionId: "source_version:one",
+        predicate: "april",
+        constraints: 2,
+        sourceSystem: "wikipedia"
+      }
+    };
+    await adapter.graph.upsertNode(proposition as never);
+    const parent = calls.find(call => call.sql.includes('INSERT INTO "fixture"."graph_nodes" AS n'));
+    const payload = JSON.parse(String(parent?.params[0])) as Array<{ metadata_json: Record<string, unknown> }>;
+    expect(payload[0]?.metadata_json).toEqual({ sourceSystem: "wikipedia" });
+
+    // A predicate that disagrees with the representation is not derivable
+    // and must survive the diet untouched.
+    await adapter.graph.upsertNode({
+      ...proposition,
+      metadata: { ...proposition.metadata, predicate: "may", constraints: 7 }
+    } as never);
+    const parents = calls.filter(call => call.sql.includes('INSERT INTO "fixture"."graph_nodes" AS n'));
+    const second = JSON.parse(String(parents[1]?.params[0])) as Array<{ metadata_json: Record<string, unknown> }>;
+    expect(second[0]?.metadata_json).toEqual({
+      predicate: "may",
+      constraints: 7,
+      sourceSystem: "wikipedia"
+    });
+  });
+
+  it("rejects an edge whose endpoint node does not exist before publication", async () => {
+    const { adapter, calls } = fixture();
+    const baseQuery = adapter.query.bind(adapter);
+    adapter.query = async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
+      if (sql.includes("LEFT JOIN") && sql.includes("source_node")) {
+        await baseQuery(sql, params);
+        return [{ id: "edge:one", source_node_id: "node:one", target_node_id: "node:two" }] as T[];
+      }
+      return baseQuery<T>(sql, params);
+    };
+
+    await expect(adapter.graph.upsertEdge(graphEdge(["evidence:one"])))
+      .rejects.toThrow("graph edge endpoint requires every endpoint node to exist");
+    expect(calls.some(call => call.sql.includes('INSERT INTO "fixture"."graph_edges"'))).toBe(false);
   });
 
   it("keeps racing duplicates idempotent and increasing-contributor SQL delta-sized", async () => {
@@ -140,14 +215,14 @@ describe("Postgres graph evidence associations", () => {
     }
 
     const associationCalls = calls.filter(call => call.sql.includes("INSERT INTO") && call.sql.includes("graph_evidence_associations"));
-    const parentCalls = calls.filter(call => call.sql.startsWith('INSERT INTO "fixture"."graph_nodes" AS n'));
+    const parentCalls = calls.filter(call => call.sql.includes('INSERT INTO "fixture"."graph_nodes" AS n'));
     expect(associationCalls).toHaveLength(18);
     expect(parentCalls).toHaveLength(18);
     expect(new Set(associationCalls.map(call => call.sql)).size).toBe(1);
     expect(new Set(parentCalls.map(call => call.sql)).size).toBe(1);
-    expect(associationCalls.every(call => call.sql.includes("ON CONFLICT(entity_kind,entity_id,evidence_id) DO NOTHING"))).toBe(true);
+    expect(associationCalls.every(call => call.sql.includes("ON CONFLICT(evidence_key,entity_kind,entity_key) DO NOTHING"))).toBe(true);
     expect(schemaStatements("fixture").find(sql => sql.includes(".graph_evidence_associations (") && sql.startsWith("CREATE TABLE")))
-      .toContain("PRIMARY KEY(evidence_id,entity_kind,entity_id)");
+      .toContain("PRIMARY KEY(evidence_key,entity_kind,entity_key)");
     const contributorPayloads = parentCalls.slice(2).map(call => JSON.parse(String(call.params[0])) as Array<{ evidence_ids_json: string[] }>);
     expect(contributorPayloads.every(payload => payload.length === 1 && payload[0]!.evidence_ids_json.length === 1)).toBe(true);
     expect(parentCalls.every(call => !call.sql.includes("evidence_ids ||"))).toBe(true);
@@ -212,7 +287,7 @@ describe("Postgres graph evidence associations", () => {
     });
     expect(page.decodedBytes).toBeLessThanOrEqual(4096);
     expect(page.decodedBytes).toBe(Buffer.byteLength(canonicalStringify(page), "utf8"));
-    expect(calls[0]?.sql).toContain("owner_record.information_label");
+    expect(calls[0]?.sql).toContain("owner_record.information_label_id IN");
     expect(calls[0]?.sql).toContain("evidence.information_label");
     expect(calls[0]?.sql).toContain("version.information_label");
     expect(calls[0]?.sql).toContain("ORDER BY association.association_order");
@@ -254,12 +329,12 @@ describe("Postgres graph evidence associations", () => {
 
     const membership = calls.find(call => call.sql.includes("SELECT EXISTS("));
     const nodeSelector = calls.find(call => call.sql.includes("evidence_candidates"));
-    const edgeSelector = calls.find(call => call.sql.includes("graph_edges") && call.sql.includes("association.evidence_id=ANY"));
-    expect(membership?.sql).toContain("association.evidence_id=$3");
+    const edgeSelector = calls.find(call => call.sql.includes("graph_edges") && call.sql.includes("evidence.id=ANY"));
+    expect(membership?.sql).toContain("evidence.id=$3");
     expect(membership?.sql).toContain("version.information_label");
-    expect(nodeSelector?.sql).toContain("association.evidence_id=ANY($1::text[])");
+    expect(nodeSelector?.sql).toContain("evidence.id=ANY($1::text[])");
     expect(nodeSelector?.sql).not.toContain("node.evidence_ids &&");
-    expect(edgeSelector?.sql).toContain("association.entity_kind='edge'");
+    expect(edgeSelector?.sql).toContain("association.entity_kind=2");
   });
 
   it("reconstructs public evidence order as legacy ordinality followed by first-seen associations", async () => {
@@ -268,7 +343,7 @@ describe("Postgres graph evidence associations", () => {
     const query = calls.find(call => call.sql.includes("graph_nodes") && call.sql.includes("legacy.ordinality"));
     expect(query?.sql).toContain("0 AS lane,legacy.ordinality::bigint AS first_seen");
     expect(query?.sql).toContain("1 AS lane,association.association_order AS first_seen");
-    expect(query?.sql).toContain("NOT association.evidence_id=ANY(node.evidence_ids)");
+    expect(query?.sql).toContain("NOT evidence.id=ANY(node.evidence_ids)");
     expect(query?.sql).toContain("ORDER BY ordered.lane,ordered.first_seen");
   });
 });

@@ -140,6 +140,8 @@ import {
   assistantForceFromLocalEvidenceAudit,
   evidenceBatchFromSlice,
   bindSelectedEvidenceToEntailment,
+  compareEvidenceCoverageShape,
+  evidenceCoverageShape,
   evidenceForRequest,
   evidenceWithGraphPreviewWindows,
   graphFilteredToEvidence,
@@ -155,6 +157,7 @@ import {
   evidenceTitledForRequestSubject,
   isUnparsedMarkupText,
   learnedRequestScaffoldingUnits,
+  sourceBodyAnswersRequest,
   spanContainsRequestNearDuplicateSentence,
   temporalCounterexampleExpected,
   temporalConceptTitledEvidence
@@ -2287,7 +2290,14 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         admissibleEvidence = uniqueRecordsById([
           ...communityAdmitted,
           ...admissibleEvidence.filter(span => Number(span.charStart ?? -1) === 0
-            && (keptSources.has(String(span.sourceVersionId)) || (evidenceSpanProvenanceTitle(span) !== undefined && keptTitles.has(evidenceSpanProvenanceTitle(span)))))
+            && (keptSources.has(String(span.sourceVersionId)) || (evidenceSpanProvenanceTitle(span) !== undefined && keptTitles.has(evidenceSpanProvenanceTitle(span))))),
+          // The community walk is an aboutness prior, not an answerhood
+          // veto: it dropped the Gold article (whose lead states the
+          // chemical symbol) and kept the Symbol article for gold's symbol
+          // (measured live, 2026-12-17). A span whose own sentence answers
+          // stays, whatever community its nodes sit in.
+          ...admissibleEvidence.filter(span => requestClosedClassWords().size > 0
+            && sourceBodyAnswersRequest(span, input.text, requestClosedClassWords()))
         ], admissibleEvidence.length);
       }
       // A premise attributing a concept to a person needs the concept's own source beside the person's, and neither
@@ -2604,14 +2614,30 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const requestBoundValueEvidenceIds = new Set(requestValueBinding?.evidenceIds ?? []);
       const requestBoundEvidence = admissibleEvidence.filter(span => requestBoundValueEvidenceIds.has(String(span.id)))
         .slice(0, turnProofEvidenceLimit);
+      // The titled-opening pin guarantees inclusion, not primacy over a
+      // strictly better-shaped answering span: pinning Planet's lead ahead
+      // of the ranking displaced Jupiter's lead from the two-span proof
+      // window and answered "Saturn is the second largest planet" to the
+      // largest-planet question (live 2026-12-17). When a span inside the
+      // ranked window carries a better carriage shape than the pin and the
+      // pin is not already in the window, the ranking stands and the pin
+      // follows it.
+      const titledPinOrder = (pinned: EvidenceSpan | undefined, ranked: EvidenceSpan[]): EvidenceSpan[] => {
+        if (!pinned) return ranked;
+        const window = ranked.slice(0, turnProofEvidenceLimit);
+        const pinShape = evidenceCoverageShape(input.text, pinned, requestClosedClassWords());
+        const displacesBetterShape = !window.some(span => String(span.id) === String(pinned.id))
+          && window.some(span => compareEvidenceCoverageShape(
+            evidenceCoverageShape(input.text, span, requestClosedClassWords()), pinShape) > 0);
+        return displacesBetterShape
+          ? uniqueRecordsById([...ranked, pinned], Math.max(2, ranked.length + 1))
+          : uniqueRecordsById([pinned, ...ranked], Math.max(2, ranked.length));
+      };
       const supportEvidence = propositionEvidence.length
         ? uniqueRecordsById([...propositionEvidence, ...rankedSupportEvidence], propositionEvidence.length + rankedSupportEvidence.length)
         : requestBoundEvidence.length
-        ? uniqueRecordsById([...requestBoundEvidence, ...(admittedTitledOpeningSpan
-          ? [admittedTitledOpeningSpan, ...rankedSupportEvidence] : rankedSupportEvidence)], Math.max(2, rankedSupportEvidence.length))
-        : admittedTitledOpeningSpan
-        ? uniqueRecordsById([admittedTitledOpeningSpan, ...rankedSupportEvidence], Math.max(2, rankedSupportEvidence.length))
-        : rankedSupportEvidence;
+        ? uniqueRecordsById([...requestBoundEvidence, ...titledPinOrder(admittedTitledOpeningSpan, rankedSupportEvidence)], Math.max(2, rankedSupportEvidence.length))
+        : titledPinOrder(admittedTitledOpeningSpan, rankedSupportEvidence);
       const supportCandidates = runtimeEvidenceWindowsForRequest(input.text, supportEvidence.slice(0, turnProofEvidenceLimit));
       // Between admission and the proof: relevance ranking and windowing each return a list, and a turn that
       // admitted evidence and proved nothing gave no way to tell which of them emptied it.
@@ -3007,9 +3033,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const withRequestedValueOwners = (spans: EvidenceSpan[]) => mergeEvidenceSpans([
         ...requestBoundEvidence, ...spans
       ]);
-      let selectedEvidence = withRequestedValueOwners(runtimeEvidenceWindowsForRequest(input.text, titledOpeningSpan
-        ? uniqueRecordsById([titledOpeningSpan, ...rankedForRequest], Math.max(2, rankedForRequest.length))
-        : rankedForRequest));
+      let selectedEvidence = withRequestedValueOwners(runtimeEvidenceWindowsForRequest(input.text,
+        titledPinOrder(titledOpeningSpan, rankedForRequest)));
       kernelTrace({
         stage: "candidate.selected_evidence",
         label: "kernel.turn",

@@ -30,6 +30,10 @@ const MESSAGES: Record<string, { message: string; hint?: string }> = {
     message: "I found relevant evidence, but I couldn't build a supported answer from it.",
     hint: "Narrowing the question, or adding a source that states the answer directly, may let me answer."
   },
+  "withheld.program_candidate_unverified": {
+    message: "I built a candidate program, but it has no behavior contract to verify against, so I won't present it as ready.",
+    hint: "Give me example inputs with their expected outputs and I can verify the program against them."
+  },
   "program.readiness.unsupported_language": {
     message: "I can't produce a verified program in that language yet.",
     hint: "Ask for a language with a registered emission and validation lane, or drop the program requirement."

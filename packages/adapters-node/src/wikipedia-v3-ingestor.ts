@@ -2414,18 +2414,27 @@ export function stampEvidence(spans: EvidenceSpan[], metadata: JsonValue, inform
   const pageIdentity = spanProvenanceMetadata(metadata) as Record<string, JsonValue>;
   return spans.map(span => {
     const provenance = objectOrEmpty(span.provenance);
+    const stampedProvenance: Record<string, JsonValue> = {
+      ...provenance,
+      ...pageIdentity,
+      sourceSystem: "wikipedia",
+      forceClass: "direct_evidence" satisfies BrainShardProvenanceClass
+    };
+    // The metadata subobject used to repeat the page identity verbatim
+    // (~747B per span). Identity readers coalesce top-level first
+    // (resolveEvidenceSourceIdentity, source_title generated column), so
+    // keep only entries that differ from the top level.
+    const nested = spanProvenanceMetadata(provenance.metadata ?? metadata) as Record<string, JsonValue>;
+    const metadataDiff = Object.fromEntries(
+      Object.entries(nested).filter(([key, value]) => JSON.stringify(stampedProvenance[key]) !== JSON.stringify(value))
+    );
+    stampedProvenance.metadata = metadataDiff as JsonValue;
     return {
     ...span,
     informationLabel,
     features: [...new Set([...sourceFeatures, ...span.features])].slice(0, 720),
     status: "promoted",
-    provenance: {
-      ...provenance,
-      ...pageIdentity,
-      metadata: spanProvenanceMetadata(provenance.metadata ?? metadata) as JsonValue,
-      sourceSystem: "wikipedia",
-      forceClass: "direct_evidence" satisfies BrainShardProvenanceClass
-    },
+    provenance: stampedProvenance,
     trustVector: {
       ...objectOrEmpty(span.trustVector),
       sourceSystem: "wikipedia",
@@ -2491,7 +2500,10 @@ function stampGraphNodes(nodes: GraphNode[], informationLabel: InformationLabel)
   return nodes.map(node => ({
     ...node,
     informationLabel,
-    features: [...new Set(["wikipedia", "wiki-stream", ...node.features])],
+    // No constant "wikipedia"/"wiki-stream" features: they matched no
+    // graph query and cost two GIN postings on every node (35,770
+    // entries per 166-article slice). Source system lives in metadata.
+    features: node.features,
     metadata: { ...objectOrEmpty(node.metadata), sourceSystem: "wikipedia", forceClass: "learned_concept_prior" }
   }));
 }

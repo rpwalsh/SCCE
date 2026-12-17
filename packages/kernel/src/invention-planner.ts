@@ -169,6 +169,8 @@ export interface InventionPlanningDecision {
   status: "available" | "unavailable" | "bypassed_not_applicable";
   reasonId: "realization_content_available" | "no_realization_content" | "operator_inactive";
   constructIds: string[];
+  /** Why each learned-continuation seed was refused, when none survived. */
+  learnedProposalRejections?: string[];
 }
 
 export type InventionClaimBasis = {
@@ -225,6 +227,7 @@ interface ProposalRealizationTrace {
   path: "learned_continuation" | "learned_structural_composition" | "mouth_realization_deferred" | "mouth_non_event_realization_deferred";
   semanticPlanId?: string;
   contextSymbols: string[];
+  subjectTerms?: string[];
   requestFrameId?: string;
   requestRoleBindings?: ProposalRequestRoleBindingTrace[];
   generationTextHash?: string;
@@ -260,6 +263,7 @@ type LearnedProposal = {
 interface LearnedProposalReuse {
   attempted: boolean;
   proposal?: LearnedProposal;
+  rejections?: string[];
 }
 
 type StructuralCreativeDiscourseRelationId =
@@ -546,7 +550,9 @@ export function planInventions(input: PlanInventionsInput): InventionConstruct[]
   });
   const available = planned.filter(construct => Boolean(construct.proposalSurface));
   input.onDecision?.({ status: available.length ? "available" : "unavailable",
-    reasonId: available.length ? "realization_content_available" : "no_realization_content", constructIds: available.map(construct => construct.id) });
+    reasonId: available.length ? "realization_content_available" : "no_realization_content", constructIds: available.map(construct => construct.id),
+    ...(available.length || !learnedProposalReuse.rejections?.length
+      ? {} : { learnedProposalRejections: learnedProposalReuse.rejections }) });
   return planned;
 }
 
@@ -1438,12 +1444,17 @@ function reusedLearnedProposalFromMemory(
   reuse: LearnedProposalReuse
 ): LearnedProposal | undefined {
   if (reuse.attempted) return reuse.proposal;
-  reuse.proposal = learnedProposalFromMemory(input, requestTerms, variant);
+  reuse.proposal = learnedProposalFromMemory(input, requestTerms, variant, reuse);
   reuse.attempted = true;
   return reuse.proposal;
 }
 
-function learnedProposalFromMemory(input: PlanInventionsInput, requestTerms: readonly string[], variant: number): LearnedProposal | undefined {
+function learnedProposalFromMemory(
+  input: PlanInventionsInput,
+  requestTerms: readonly string[],
+  variant: number,
+  reuse?: LearnedProposalReuse
+): LearnedProposal | undefined {
   if (!requestTerms.length || !input.languageMemoryState.models.length) return undefined;
   const structural = learnedStructuralProposalFromMemory(input);
   if (structural) return structural;
@@ -1452,51 +1463,104 @@ function learnedProposalFromMemory(input: PlanInventionsInput, requestTerms: rea
   // to freeform n-gram continuation here mixes unrelated corpus fragments with
   // the request text (phrase salad) instead of yielding to that safer path.
   if (input.requestedAuthority === "creative" && input.creativeRequestFrame) return undefined;
-  const requestConstraints = requestOwnedCreativeConstraints(input);
+  // Subject content terms: the request remainder minus the learned closed
+  // class. Instruction-frame material ("Write a short story about") is not
+  // subject matter; seeding continuation from it produced surfaces like
+  // "Write, Describing his having been brought to the north tower." that
+  // the mouth's creative drift gate rightly rejected, leaving every
+  // creative request a decline. Constraints bind only when their surface
+  // overlaps the subject terms.
+  const closedClass = new Set((input.languageMemoryState.closedClass ?? []).map(term => normalizeSurface(term)));
+  const contentTerms = uniqueStrings(requestTerms.filter(term =>
+    [...term].length >= 3 && !closedClass.has(normalizeSurface(term))));
+  const subjectTerms = contentTerms.length ? contentTerms : [...requestTerms];
+  const subjectTermSet = new Set(subjectTerms.map(term => normalizeSurface(term)));
+  const requestConstraints = requestOwnedCreativeConstraints(input)
+    .filter(constraint => requestSurfaceUnits(constraint.surface)
+      .some(unit => subjectTermSet.has(normalizeSurface(unit))));
   const requestConstraint = requestConstraints.length ? requestConstraints[variant % requestConstraints.length] : undefined;
-  const contextSurface = requestConstraint?.surface ?? requestTerms[Math.max(0, requestTerms.length - 1 - (variant % requestTerms.length))];
-  if (!contextSurface) return undefined;
-  const contextSymbols = symbolizeData(contextSurface).filter(symbol => symbol.trim());
-  if (!contextSymbols.length) return undefined;
-  const generation = input.languageMemory.generate({
-    state: input.languageMemoryState,
-    contextSymbols,
-    requiredTerms: [],
-    frames: [],
-    generationExtent: 48
-  });
-  const learnedMove = generation.discourse.moves.find(move => move.role === "learned_continuation");
-  const continuation = splitEvidenceSentences(generation.text)[0] ?? "";
-  const continuationAlreadyCarriesConstraint = requestConstraint
-    ? normalizeSurface(continuation).startsWith(normalizeSurface(requestConstraint.surface))
-    : normalizeSurface(continuation).startsWith(normalizeSurface(contextSurface));
-  const surface = tidyProposal(continuationAlreadyCarriesConstraint ? continuation : [contextSurface, continuation].filter(Boolean).join(" "));
-  const continuationSymbols = symbolizeData(continuation).filter(symbol => /[\p{Letter}\p{Number}]/u.test(symbol));
-  if (!learnedMove || continuationSymbols.length < 3 || !surface || containsInternalSurfaceIdentifier(surface)) return undefined;
-  if (normalizeSurface(surface) === normalizeSurface(input.requestText)) return undefined;
-  if (generation.discourse.cohesion <= 0 || generation.discourse.fluency.ngramMeanActivation <= 0) return undefined;
-  if (generation.discourse.repetitionPenalty >= 0.5) return undefined;
-  if (copiesCompleteEvidenceSentence(surface, input.evidence)) return undefined;
-  if (copiesExactSourceOwnedSurface(surface, input)) return undefined;
-  const coveredRequestConstraints = requestConstraints.filter(constraint => normalizeSurface(surface).includes(normalizeSurface(constraint.surface)));
-  if (requestConstraint && !coveredRequestConstraints.some(constraint => constraint.id === requestConstraint.id)) return undefined;
-  return {
-    surface,
-    trace: {
-      path: "learned_continuation",
+  const seedSurfaces = uniqueStrings([
+    requestConstraint?.surface ?? "",
+    subjectTerms.join(" "),
+    subjectTerms[subjectTerms.length - 1] ?? "",
+    subjectTerms[0] ?? ""
+  ].filter(Boolean));
+  const orderedSeeds = rotate(seedSurfaces, variant);
+  const reject = (seed: string, reason: string) => {
+    if (reuse) reuse.rejections = [...(reuse.rejections ?? []), `${seed}: ${reason}`].slice(0, 12);
+  };
+  // Every seed is tried and the survivors ranked: first-passing won by
+  // seed order, not quality, and spoke a subject phrase glued to a
+  // chapter-heading fragment (live 2026-12-17).
+  const passing: Array<{ proposal: LearnedProposal; covered: number; discourseScore: number; cohesion: number }> = [];
+  for (const contextSurface of orderedSeeds) {
+   for (const steerSubject of [true, false]) {
+    const contextSymbols = symbolizeData(contextSurface).filter(symbol => symbol.trim());
+    if (!contextSymbols.length) continue;
+    const generation = input.languageMemory.generate({
+      state: input.languageMemoryState,
       contextSymbols,
-      generationTextHash: stableId("generation.surface", generation.text),
-      generationConfidence: generation.confidence,
+      requiredTerms: steerSubject
+        ? subjectTerms.map(term => ({ text: term, weight: 1, source: "request.subject" }))
+        : [],
+      frames: [],
+      generationExtent: 96
+    });
+    const learnedMove = generation.discourse.moves.find(move => move.role === "learned_continuation");
+    const continuation = splitEvidenceSentences(generation.text).slice(0, 3).join(" ");
+    const coveredSubjectTerms = subjectTerms.filter(term =>
+      normalizeSurface(continuation).includes(normalizeSurface(term)));
+    // The spoken surface must carry the subject: either the continuation
+    // itself covers at least half the subject terms, or the subject phrase
+    // seeds it as an opening collage. A continuation carrying none of the
+    // subject is drift, however fluent.
+    const surface = tidyProposal(coveredSubjectTerms.length * 2 >= subjectTerms.length
+      ? continuation
+      : [subjectTerms.join(" "), continuation].filter(Boolean).join(" "));
+    const continuationSymbols = symbolizeData(continuation).filter(symbol => /[\p{Letter}\p{Number}]/u.test(symbol));
+    const seedLabel = `${contextSurface}${steerSubject ? "+steer" : ""}`;
+    if (!learnedMove) { reject(seedLabel, "no_learned_move"); continue; }
+    if (continuationSymbols.length < 3 || !surface) { reject(seedLabel, `thin_continuation:${continuationSymbols.length}`); continue; }
+    if (containsInternalSurfaceIdentifier(surface)) { reject(seedLabel, "internal_identifier"); continue; }
+    const surfaceSubjectTerms = subjectTerms.filter(term =>
+      normalizeSurface(surface).includes(normalizeSurface(term)));
+    if (surfaceSubjectTerms.length < Math.min(2, subjectTerms.length)) { reject(seedLabel, "subject_uncovered"); continue; }
+    if (normalizeSurface(surface) === normalizeSurface(input.requestText)) { reject(seedLabel, "echoes_request"); continue; }
+    if (generation.discourse.cohesion <= 0 || generation.discourse.fluency.ngramMeanActivation <= 0) {
+      reject(seedLabel, `incoherent:${generation.discourse.cohesion.toFixed(3)}/${generation.discourse.fluency.ngramMeanActivation.toFixed(3)}`); continue;
+    }
+    if (generation.discourse.repetitionPenalty >= 0.5) { reject(seedLabel, `repetitive:${generation.discourse.repetitionPenalty.toFixed(3)}`); continue; }
+    if (copiesCompleteEvidenceSentence(surface, input.evidence)) { reject(seedLabel, "copies_evidence"); continue; }
+    if (copiesExactSourceOwnedSurface(surface, input)) { reject(seedLabel, "copies_source_surface"); continue; }
+    const coveredRequestConstraints = requestConstraints.filter(constraint => normalizeSurface(surface).includes(normalizeSurface(constraint.surface)));
+    if (requestConstraint && !coveredRequestConstraints.some(constraint => constraint.id === requestConstraint.id)) { reject(seedLabel, "constraint_uncovered"); continue; }
+    passing.push({
+      covered: coveredSubjectTerms.length,
       discourseScore: generation.discourse.discourseScore,
       cohesion: generation.discourse.cohesion,
-      repetitionPenalty: generation.discourse.repetitionPenalty,
-      sourcePieceIds: uniqueStrings(learnedMove.sourcePieceIds),
-      requestConstraintIds: coveredRequestConstraints.map(constraint => constraint.id),
-      requestConstraintSourceActivationIds: uniqueStrings(coveredRequestConstraints.map(constraint => constraint.sourceActivationId)),
-      requestConstraintCoverage: requestConstraints.length ? coveredRequestConstraints.length / requestConstraints.length : 0,
-      stoppedBy: generation.stoppedBy
-    }
-  };
+      proposal: {
+      surface,
+      trace: {
+        path: "learned_continuation",
+        contextSymbols,
+        subjectTerms,
+        generationTextHash: stableId("generation.surface", generation.text),
+        generationConfidence: generation.confidence,
+        discourseScore: generation.discourse.discourseScore,
+        cohesion: generation.discourse.cohesion,
+        repetitionPenalty: generation.discourse.repetitionPenalty,
+        sourcePieceIds: uniqueStrings(learnedMove.sourcePieceIds),
+        requestConstraintIds: coveredRequestConstraints.map(constraint => constraint.id),
+        requestConstraintSourceActivationIds: uniqueStrings(coveredRequestConstraints.map(constraint => constraint.sourceActivationId)),
+        requestConstraintCoverage: requestConstraints.length ? coveredRequestConstraints.length / requestConstraints.length : 0,
+        stoppedBy: generation.stoppedBy
+      }
+      }
+    });
+   }
+  }
+  passing.sort((a, b) => b.covered - a.covered || b.discourseScore - a.discourseScore || b.cohesion - a.cohesion);
+  return passing[0]?.proposal;
 }
 
 /**

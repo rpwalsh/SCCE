@@ -17,7 +17,7 @@ import { selectClarificationQuestion } from "./clarification-question.js";
 
 
 import { mostLikelyHypothesis, normalizeHypothesisSet } from "./correlated-uncertainty.js";
-import { localEvidenceAnswerClaimSurface, localEvidenceAnswerSurface, requestSentenceSequences, spanContainsRequestNearDuplicateSentence } from "./local-evidence-runtime.js";
+import { endsWithUnicodeQuestionMark, isLearnedPriorEvidence, localEvidenceAnswerClaimSurface, localEvidenceAnswerSurface, requestSentenceSequences, spanContainsRequestNearDuplicateSentence } from "./local-evidence-runtime.js";
 
 import { creativeRequestContentSurface, realizeCreativeSection, surfaceEchoesPrompt } from "./creative-section-realization.js";
 import { creativeEventCompatibilityDecision, creativeEventRoleDecision, type CreativeRequestFrame } from "./creative-event-compatibility.js";
@@ -1482,16 +1482,34 @@ export function gracefulDegradationCandidate(
     // still owner-bound; it exists for the small-brain case where the
     // request-window machinery (relation discrimination over a corpus)
     // has too little corpus to discriminate with.
+    //
+    // Coverage alone is not answerhood. Measured live on the activated
+    // SimpleWiki brain (2026-12-17): the proposer correctly proposed
+    // nothing for "Who wrote Pride and Prejudice?" (article absent from
+    // the ingested prefix), and this fallback then spoke a dialogue
+    // span's own question -- "Who wrote the TV show Fleabag?" -- because
+    // it carried two coverage units. The wine-cork question answered the
+    // hexagon question and running advice answered minutes-in-a-week the
+    // same way. A fallback sentence must pass the same answerhood gate
+    // the proposer applies (subject + relation carriage, one framing
+    // unit tolerated), and a question sentence is never a factual
+    // answer surface. Absent-topic factual requests decline.
     const units = mouthCoverageUnits(input);
+    const closedClass = mouthClosedClass(input);
     const boundIds = new Set(input.entailment.evidenceIds.map(String));
-    const spans = input.evidence.filter(span => span.status === "promoted" && (!boundIds.size || boundIds.has(String(span.id))));
+    const spans = input.evidence.filter(span => span.status === "promoted" && !isLearnedPriorEvidence(span)
+      && (!boundIds.size || boundIds.has(String(span.id))));
     let best: { sentence: string; coverage: number } | undefined;
     for (const span of spans) {
       for (const raw of splitUnicodeSurfaceSentences(String(span.text ?? span.textPreview ?? ""))) {
         const sentence = normalizeEvidenceSentence(raw);
-        if (!sentence || surfaceIsSourceApparatus(sentence)) continue;
+        if (!sentence || surfaceIsSourceApparatus(sentence) || endsWithUnicodeQuestionMark(sentence)) continue;
         const coverage = units.filter(unit => containsSurface(sentence, unit)).length;
-        if (coverage > 0 && (!best || coverage > best.coverage)) best = { sentence, coverage };
+        if (!coverage || (best && coverage <= best.coverage)) continue;
+        if (!answerCoversRequest([sentence], span, units, input.requestText ?? "", {
+          relationRequired: closedClass.size > 0, languageClosedClassWords: closedClass
+        })) continue;
+        best = { sentence, coverage };
       }
     }
     window = best?.sentence ?? "";

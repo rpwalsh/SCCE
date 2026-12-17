@@ -92,7 +92,7 @@ const pageHydrationColumns = {
   construction_source_decision_pages: ["id", "owner_key", "kind", "value_json", "information_label"]
 };
 const associationHydrationColumns = {
-  graph_evidence_associations: ["association_order", "entity_kind", "entity_id", "evidence_id"]
+  graph_evidence_associations: ["association_order", "entity_key", "evidence_key", "entity_kind"]
 };
 const replayHydrationColumns = {
   source_text_replay_binding_sets: ["id", "model_id", "profile_id", "manifest_pattern_id", "manifest_digest", "binding_json", "binding_digest", "information_label", "created_at"]
@@ -103,14 +103,13 @@ const continuationHydrationColumns = {
 function associationAdditions(statements: readonly string[], q: string): string[] {
   const found = statements.filter(sql =>
     sql.startsWith(`CREATE TABLE IF NOT EXISTS ${q}.graph_evidence_associations (`)
-    || sql.startsWith("DO $scce_graph_evidence_membership_index$")
-    || sql.startsWith(`CREATE INDEX IF NOT EXISTS idx_${q.replaceAll('"', '')}_graph_evidence_owner_order `)
+    || sql.startsWith("DO $scce_graph_evidence_intern$")
   );
-  expect(found).toHaveLength(3);
+  expect(found).toHaveLength(2);
   expect(found[0]).toContain("association_order BIGINT GENERATED ALWAYS AS IDENTITY");
-  expect(found[0]).toContain("PRIMARY KEY(evidence_id,entity_kind,entity_id)");
-  expect(found[1]).toContain("PRIMARY KEY (evidence_id,entity_kind,entity_id)");
-  expect(found[2]).toContain("(entity_kind,entity_id,association_order,evidence_id)");
+  expect(found[0]).toContain("PRIMARY KEY(evidence_key,entity_kind,entity_key)");
+  expect(found[1]).toContain("PRIMARY KEY(evidence_key,entity_kind,entity_key)");
+  expect(found[1]).toContain("(entity_kind,entity_key,association_order)");
   return found;
 }
 function sourceReferenceAdditions(statements: readonly string[], q: string): string[] {
@@ -208,13 +207,36 @@ describe("Postgres schema contract extraction", () => {
     expect(statements).not.toContain(anchorTable);
     expect(statements).not.toContain(anchorIndex);
     expect(statements).toHaveLength(fixture.statementCount + 8 + schema32.length + pages.length + associations.length + sourceReferences.length + sourceReplay.length + continuationProjection.length + unitNormalization.length - 2);
-    const prior = statements.filter(sql => sql !== editIndex && sql !== pooledParentIndex && sql !== requirementIndex && sql !== addedColumn && sql !== retiredIndex && sql !== historyIndex && sql !== computationIndex && sql !== contextualQaIndex && !headerStatements.includes(sql) && !schema32.includes(sql) && !pages.includes(sql) && !associations.includes(sql) && !sourceReferences.includes(sql) && !sourceReplay.includes(sql) && !continuationProjection.includes(sql) && !unitNormalization.includes(sql))
+    const prior = statements.filter(sql => !sql.startsWith(`DROP INDEX IF EXISTS ${fixture.q}.idx_${key}_evidence_source_version`) && !sql.startsWith(`DROP INDEX IF EXISTS ${fixture.q}.idx_${key}_evidence_status`) && !sql.startsWith(`DROP INDEX IF EXISTS ${fixture.q}.idx_${key}_nodes_evidence`) && !sql.startsWith(`DROP INDEX IF EXISTS ${fixture.q}.idx_${key}_edges_source`) && !sql.startsWith(`DROP INDEX IF EXISTS ${fixture.q}.idx_${key}_edges_target`) && !sql.startsWith(`DROP INDEX IF EXISTS ${fixture.q}.idx_${key}_edges_evidence`) && sql !== editIndex && sql !== pooledParentIndex && sql !== requirementIndex && sql !== addedColumn && sql !== retiredIndex && sql !== historyIndex && sql !== computationIndex && sql !== contextualQaIndex && !headerStatements.includes(sql) && !schema32.includes(sql) && !pages.includes(sql) && !associations.includes(sql) && !sourceReferences.includes(sql) && !sourceReplay.includes(sql) && !continuationProjection.includes(sql) && !unitNormalization.includes(sql))
       .map(sql => sql === hashIndex ? oldIndex : sql === retiredAnchorTable ? anchorTable : sql.includes(`${fixture.q}.evidence_spans (`)
         ? sql.replace("text_preview TEXT NOT NULL, language_hints", "text_preview TEXT NOT NULL, text_content TEXT NOT NULL, language_hints") : sql);
     for (const operation of ["ADD COLUMN IF NOT EXISTS information_label", "ALTER COLUMN information_label DROP DEFAULT"]) {
       const modelIndex = prior.findIndex(sql => sql.startsWith(`ALTER TABLE ${fixture.q}.ngram_models ${operation}`));
       expect(modelIndex).toBeGreaterThan(0);
       prior.splice(modelIndex + 1, 0, prior[modelIndex]!.replace(`${fixture.q}.ngram_models`, `${fixture.q}.language_units`));
+    }
+    // Schema 43 retired prefix-redundant/dead indexes: filter the DROP
+    // statements and restore the retired CREATEs at their prior positions.
+    const retired43: Array<[string, string]> = [
+      [`CREATE INDEX IF NOT EXISTS idx_${key}_evidence_source ON ${fixture.q}.evidence_spans(source_id)`,
+       `CREATE INDEX IF NOT EXISTS idx_${key}_evidence_source_version ON ${fixture.q}.evidence_spans(source_version_id)`],
+      [`CREATE INDEX IF NOT EXISTS idx_${key}_evidence_source_name_trgm ON ${fixture.q}.evidence_spans USING gin(source_name gin_trgm_ops)`,
+       `CREATE INDEX IF NOT EXISTS idx_${key}_evidence_status ON ${fixture.q}.evidence_spans(status)`],
+      [`CREATE INDEX IF NOT EXISTS idx_${key}_nodes_features ON ${fixture.q}.graph_nodes USING GIN(features)`,
+       `CREATE INDEX IF NOT EXISTS idx_${key}_nodes_evidence ON ${fixture.q}.graph_nodes USING GIN(evidence_ids)`],
+      [`CREATE INDEX IF NOT EXISTS idx_${key}_nodes_alpha_rank ON ${fixture.q}.graph_nodes(alpha DESC,updated_at DESC,id)`,
+       `CREATE INDEX IF NOT EXISTS idx_${key}_edges_source ON ${fixture.q}.graph_edges(source_node_id)`],
+      [`CREATE INDEX IF NOT EXISTS idx_${key}_edges_source ON ${fixture.q}.graph_edges(source_node_id)`,
+       `CREATE INDEX IF NOT EXISTS idx_${key}_edges_target ON ${fixture.q}.graph_edges(target_node_id)`],
+      [`CREATE INDEX IF NOT EXISTS idx_${key}_edges_target_rank ON ${fixture.q}.graph_edges(target_node_id, alpha DESC, updated_at DESC, id)`,
+       `CREATE INDEX IF NOT EXISTS idx_${key}_edges_evidence ON ${fixture.q}.graph_edges USING GIN(evidence_ids)`]
+    ];
+    for (const [after, retired] of retired43) {
+      expect(statements).toContain(`DROP INDEX IF EXISTS ${fixture.q}.${retired.match(/idx_\S+/)![0]}`);
+      expect(statements).not.toContain(retired);
+      const at = prior.indexOf(after);
+      expect(at).toBeGreaterThan(0);
+      prior.splice(at + 1, 0, retired);
     }
     const nodeFeatureIndex = prior.indexOf(`CREATE INDEX IF NOT EXISTS idx_${key}_nodes_features ON ${fixture.q}.graph_nodes USING GIN(features)`);
     expect(nodeFeatureIndex).toBeGreaterThan(0);

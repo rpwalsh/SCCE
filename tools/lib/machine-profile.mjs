@@ -128,7 +128,7 @@ export function adaptiveWorkerPlan({
 export function profile8Gb({ totalBytes = 8 * 1024 * MIB, availableBytes = 4 * 1024 * MIB, cpus = 4 } = {}) {
   const coordinatorHeapMb = machineHeapMb({ totalBytes, role: "build" });
   const source = adaptiveWorkerPlan({ requestedWorkers: 2, workerHeapMb: 384, cpus, availableBytes, coordinatorHeapMb });
-  const qa = adaptiveWorkerPlan({ requestedWorkers: 5, workerHeapMb: 576, cpus, availableBytes, coordinatorHeapMb: 512 });
+  const qa = adaptiveWorkerPlan({ requestedWorkers: 5, workerHeapMb: 576, cpus, availableBytes, coordinatorHeapMb });
   return {
     schema: "scce.machine_profile.8gb.v1",
     totalBytes, coordinatorHeapMb,
@@ -136,7 +136,7 @@ export function profile8Gb({ totalBytes = 8 * 1024 * MIB, availableBytes = 4 * 1
     serveHeapMb: machineHeapMb({ totalBytes, role: "serve" }),
     memorySafetyBoundMb: 4096,
     sourceInduction: { workers: source.workers, workerHeapMb: source.workerHeapMb, maxNodeRssBytes: source.maxNodeRssBytes },
-    retainedQa: { workers: qa.workers, workerHeapMb: qa.workerHeapMb, coordinatorHeapMb: 512, maxNodeRssBytes: qa.maxNodeRssBytes }
+    retainedQa: { workers: qa.workers, workerHeapMb: qa.workerHeapMb, coordinatorHeapMb, maxNodeRssBytes: qa.maxNodeRssBytes }
   };
 }
 
@@ -197,24 +197,36 @@ export function createStageProfiler({ enabled = true, sink, now = () => performa
 }
 
 /**
- * Byte/value lane scheduling (item 14): after every required lane has one
- * committed batch, optional rounds go to the lane producing the most
- * trained reports per database byte grown. Unexplored lanes keep declared
- * order first so value estimates exist for all of them.
+ * Byte/value lane scheduling (item 14) with a starvation bound: after every
+ * required lane has one committed batch, optional rounds prefer the lane
+ * producing the most trained reports per database byte grown -- but pure
+ * value ordering starves a lane whose value is lower and falling behind a
+ * lane whose value rises as it runs (observed live: at --parallel-lanes 1
+ * wikipedia never ran behind code). So any lane that has not run for
+ * `starvationBound` committed batches (default: one batch per lane, i.e.
+ * every lane runs at least once per `lanes.length` rounds of single-lane
+ * selection) outranks value, most-starved first. A starved lane can then
+ * only be passed by lanes at least as starved, so its gap is bounded by
+ * starvationBound + lanes.length - 1 batches no matter how the values move.
+ * Unexplored lanes are infinitely starved and keep declared order among
+ * themselves, so value estimates exist for all of them.
  */
-export function orderLanesByValue(lanes, batches) {
-  const stats = new Map(lanes.map(lane => [lane, { reports: 0, growth: 0, seen: false }]));
-  for (const batch of batches ?? []) {
+export function orderLanesByValue(lanes, batches, { starvationBound = lanes.length } = {}) {
+  const stats = new Map(lanes.map(lane => [lane, { reports: 0, growth: 0, seen: false, staleness: Infinity }]));
+  const history = batches ?? [];
+  history.forEach((batch, position) => {
     const row = stats.get(batch.lane);
-    if (!row) continue;
+    if (!row) return;
     row.seen = true;
     row.reports += batch.trainedReports ?? 0;
     row.growth += Math.max(0, batch.growthBytes ?? 0);
-  }
+    row.staleness = history.length - 1 - position;
+  });
   return lanes.map((lane, index) => ({ lane, index, ...stats.get(lane) }))
     .sort((a, b) => {
-      if (a.seen !== b.seen) return a.seen ? 1 : -1;
-      if (!a.seen) return a.index - b.index;
+      const starvedA = a.staleness >= starvationBound, starvedB = b.staleness >= starvationBound;
+      if (starvedA !== starvedB) return starvedA ? -1 : 1;
+      if (starvedA) return (b.staleness - a.staleness) || a.index - b.index;
       const valueA = (a.reports + 1) / (a.growth + MIB);
       const valueB = (b.reports + 1) / (b.growth + MIB);
       return valueB - valueA || a.index - b.index;

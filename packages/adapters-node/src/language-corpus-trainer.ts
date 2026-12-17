@@ -280,6 +280,22 @@ export interface LanguageCorpusTrainingReport {
   graphSnapshotDigest?: string;
   constructionAcquisition?: { sourceObserved: number; documentHeldOutQualified: number; rejectedQualification: number };
   constructionObservationReceipt: LanguageTrainingConstructionObservationReceipt;
+  /**
+   * Set when this per-article report shares one pooled sub-shard training with other articles:
+   * artifacts.languageProfileId/ngramModelIds are the sub-shard's, evidenceIds are this article's,
+   * and shard totals are allocated to memberIndex 0 so report sums stay exact.
+   */
+  pooledShard?: {
+    schema: "scce.pooledStoredCorpusShard.v1";
+    shardUri: string;
+    shardSourceVersionId: string;
+    memberCount: number;
+    memberIndex: number;
+    shardChars: number;
+    shardLanguageUnits: number;
+    shardLanguagePatterns: number;
+    shardSemanticFrames: number;
+  };
   graphSurfaceAlignments: number;
   rejectedLanguageConstructions: number;
   eventId: string;

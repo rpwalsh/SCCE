@@ -68,13 +68,14 @@ describe("live PostgreSQL graph evidence associations", () => {
           information_label: InformationLabel;
           association_count: string;
         }>(
-          `SELECT node.evidence_ids,node.information_label,
-                  COUNT(association.evidence_id)::text AS association_count
+          `SELECT node.evidence_ids,label.information_label,
+                  COUNT(association.evidence_key)::text AS association_count
            FROM ${writer.table("graph_nodes")} node
+           JOIN ${writer.table("graph_information_labels")} label ON label.id=node.information_label_id
            LEFT JOIN ${writer.table("graph_evidence_associations")} association
-             ON association.entity_kind='node' AND association.entity_id=node.id
+             ON association.entity_kind=1 AND association.entity_key=node.surrogate_key
            WHERE node.id=$1
-           GROUP BY node.id`,
+           GROUP BY node.id,label.information_label`,
           [legacyNode.id]
         );
         expect(legacyRows).toEqual([{
@@ -109,15 +110,17 @@ describe("live PostgreSQL graph evidence associations", () => {
         await writer.graph.upsertNode(sourceNode);
 
         const storedParents = await writer.query<{ evidence_ids: string[]; information_label: InformationLabel }>(
-          `SELECT evidence_ids,information_label FROM ${writer.table("graph_nodes")} WHERE id=$1`,
+          `SELECT node.evidence_ids,label.information_label FROM ${writer.table("graph_nodes")} node JOIN ${writer.table("graph_information_labels")} label ON label.id=node.information_label_id WHERE node.id=$1`,
           [node.id]
         );
         expect(storedParents).toEqual([{ evidence_ids: [], information_label: publicLabel }]);
         const storedAssociations = await writer.query<{ association_order: string; evidence_id: string }>(
-          `SELECT association_order::text AS association_order,evidence_id
-           FROM ${writer.table("graph_evidence_associations")}
-           WHERE entity_kind='node' AND entity_id=$1
-           ORDER BY association_order`,
+          `SELECT association.association_order::text AS association_order,evidence.id AS evidence_id
+           FROM ${writer.table("graph_evidence_associations")} association
+           JOIN ${writer.table("graph_nodes")} node ON node.surrogate_key=association.entity_key
+           JOIN ${writer.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+           WHERE association.entity_kind=1 AND node.id=$1
+           ORDER BY association.association_order`,
           [node.id]
         );
         expect(storedAssociations.map(row => row.evidence_id)).toEqual([
@@ -142,7 +145,7 @@ describe("live PostgreSQL graph evidence associations", () => {
           informationLabel: sealedLabel
         });
         const tightenedParents = await reader.query<{ id: string; information_label: InformationLabel }>(
-          `SELECT id,information_label FROM ${reader.table("graph_nodes")} WHERE id=ANY($1::text[]) ORDER BY id`,
+          `SELECT node.id,label.information_label FROM ${reader.table("graph_nodes")} node JOIN ${reader.table("graph_information_labels")} label ON label.id=node.information_label_id WHERE node.id=ANY($1::text[]) ORDER BY node.id`,
           [[node.id, sourceNode.id]]
         );
         expect(tightenedParents).toEqual([
@@ -367,13 +370,30 @@ function graphNode(
 
 async function insertLegacyNode(storage: PostgresStorageAdapter, node: GraphNode): Promise<void> {
   await storage.query(
-    `INSERT INTO ${storage.table("graph_nodes")}(
-       id,type_id,representation_json,alpha,evidence_ids,features,
-       created_at,updated_at,metadata_json,information_label
-     ) VALUES(
-       $1,$2,$3::jsonb,$4,$5::text[],$6::text[],
-       TO_TIMESTAMP($7/1000.0),TO_TIMESTAMP($8/1000.0),$9::jsonb,$10::jsonb
-     )`,
+    `WITH inserted_label AS (
+       INSERT INTO ${storage.table("graph_information_labels")}(information_label) VALUES($10::jsonb)
+       ON CONFLICT(information_label) DO NOTHING RETURNING id
+     ), label AS (
+       SELECT id FROM inserted_label
+       UNION ALL
+       SELECT id FROM ${storage.table("graph_information_labels")} WHERE information_label=$10::jsonb
+       LIMIT 1
+     ), inserted_term AS (
+       INSERT INTO ${storage.table("graph_terms")}(term) VALUES($2)
+       ON CONFLICT(term) DO NOTHING RETURNING id
+     ), term AS (
+       SELECT id FROM inserted_term
+       UNION ALL
+       SELECT id FROM ${storage.table("graph_terms")} WHERE term=$2
+       LIMIT 1
+     )
+     INSERT INTO ${storage.table("graph_nodes")}(
+       id,type_key,representation_json,alpha,evidence_ids,features,
+       created_at,updated_at,metadata_json,information_label_id
+     ) SELECT
+       $1,term.id,$3::jsonb,$4,$5::text[],$6::text[],
+       TO_TIMESTAMP($7/1000.0),TO_TIMESTAMP($8/1000.0),$9::jsonb,label.id
+     FROM label,term`,
     [
       node.id,
       node.typeId,

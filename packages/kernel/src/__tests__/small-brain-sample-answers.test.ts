@@ -10,8 +10,10 @@ import { proposeSourceExactEvidenceAnswer } from "../local-evidence-runtime.js";
 import type { EvidenceId, EvidenceSpan, SourceVersionId } from "../types.js";
 
 /**
- * The tonight-test brain: the three sample documents plus the Zorblax
- * first-brain document, nothing else. On this corpus the rank-limit closed
+ * The tonight-test brain: the four sample-brain documents (lighthouse,
+ * orchard, railway, Zorblax), nothing else. All fixtures live in
+ * tools/sample-brain/ so a fresh clone can run this test; the Zorblax
+ * document previously sat in gitignored corpus/first-brain/. On this corpus the rank-limit closed
  * class used to swallow most of the vocabulary (96 of ~158 word types), so
  * coverage required only "when" for the Bramley question and a lighthouse
  * sentence answered it, while the lighthouse question required the frame
@@ -25,7 +27,7 @@ const DOCUMENTS = [
   { id: "lighthouse", title: "lighthouse", path: join(repoRoot, "tools", "sample-brain", "lighthouse.md") },
   { id: "orchard", title: "orchard", path: join(repoRoot, "tools", "sample-brain", "orchard.md") },
   { id: "railway", title: "railway", path: join(repoRoot, "tools", "sample-brain", "railway.md") },
-  { id: "zorblax", title: "readme", path: join(repoRoot, "corpus", "first-brain", "README.md") }
+  { id: "zorblax", title: "readme", path: join(repoRoot, "tools", "sample-brain", "zorblax.md") }
 ].map(row => ({ ...row, text: readFileSync(row.path, "utf8") }));
 
 const model = trainKneserNey(DOCUMENTS.map(row => row.text).join("\n"), { order: 3 });
@@ -86,6 +88,10 @@ describe("small-brain sample composition", () => {
     expect(answer!.evidenceIds).toContain("lighthouse");
     expect(answer!.text.toLowerCase()).toMatch(/dawn/);
     expect(answer!.text.toLowerCase()).toMatch(/lamp wick|logbook|harbour cat|ninety-four steps/);
+    // The document's markdown heading is not part of the answer surface
+    // (live: "# The Lighthouse at Gull Rock Maren the lighthouse keeper...").
+    expect(answer!.text).not.toMatch(/^#/);
+    expect(answer!.text).not.toContain("Gull Rock Maren");
   });
 
   it("answers the Bramley question from the orchard document, not the lighthouse", () => {
@@ -101,6 +107,7 @@ describe("small-brain sample composition", () => {
     expect(answer!.evidenceIds).toContain("zorblax");
     expect(answer!.text).toMatch(/Mara Ellison/);
     expect(answer!.text).not.toMatch(/current director is Tomas Reyes/);
+    expect(answer!.text).not.toMatch(/^#/);
   });
 
   it("proposes nothing for the capital of the Moon", () => {

@@ -22,13 +22,13 @@ it("uses exact evidence membership while retaining access-before-limit and the p
   const query = calls.find(row => row.sql.includes("WITH requested_edges AS MATERIALIZED"));
   expect(query).toBeDefined();
   expect(query!.params).toEqual([["evidence.α", "evidence.β"], 32, "tenant.fixture", ["public", "internal"], "principal.fixture", '["owned"]']);
-  expect(query!.sql).toContain("SELECT DISTINCT association.entity_id");
-  expect(query!.sql).toContain("association.entity_kind='edge' AND association.evidence_id=ANY($1::text[])");
-  expect(query!.sql).toContain('SELECT * FROM "fixture"."graph_edges" WHERE id=requested.entity_id OFFSET 0');
-  const parent = query!.sql.indexOf(") AS edge_row"), access = query!.sql.indexOf("edge_row.information_label", parent), limit = query!.sql.indexOf("LIMIT $2");
+  expect(query!.sql).toContain("SELECT DISTINCT association.entity_key");
+  expect(query!.sql).toContain("association.entity_kind=2 AND evidence.id=ANY($1::text[])");
+  expect(query!.sql).toContain('SELECT * FROM "fixture"."graph_edges" WHERE surrogate_key=requested.entity_key OFFSET 0');
+  const parent = query!.sql.indexOf(") AS edge_row"), access = query!.sql.indexOf("edge_row.information_label_id IN", parent), limit = query!.sql.indexOf("LIMIT $2");
   expect(parent).toBeGreaterThan(0); expect(access).toBeGreaterThan(parent); expect(limit).toBeGreaterThan(access);
   expect(query!.sql).toContain("ORDER BY alpha DESC, updated_at DESC, id LIMIT $2");
-  expect(query!.sql).toContain("NOT association.evidence_id=ANY(edge_row.evidence_ids)");
+  expect(query!.sql).toContain("NOT evidence.id=ANY(edge_row.evidence_ids)");
   expect(query!.sql).toContain("ORDER BY ordered.lane,ordered.first_seen");
 });
 

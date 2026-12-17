@@ -3,7 +3,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 /**
  * Sample-brain demo seed (item 84). Dry-run by default: prints the plan and
- * touches nothing. With --apply it ingests the three tiny fixture sources in
+ * touches nothing. With --apply it ingests the tiny fixture sources in
  * tools/sample-brain/ through the local server API (no training, no corpus
  * download). Mutating routes require the bearer token.
  *

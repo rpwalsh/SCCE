@@ -1223,20 +1223,61 @@ function epistemicForceFromProposal(proposal: CognitiveProposal): EpistemicForce
   return "unknown";
 }
 
+/**
+ * Whether a planned claim carries the backing its basis promises, judged
+ * the same way the planner judges admissibility (claimBasisIsAdmissible in
+ * cognitive-planner.ts) with one tightening: evidence ids must resolve to
+ * this turn's evidence, so a citation of a span the turn never admitted
+ * earns nothing. The narrower rule this replaces counted only
+ * direct/source-synthesis claims with any evidence id and reasoned claims
+ * with evidence/edges, so causal/temporal conclusions over real premises,
+ * translated and learned-prior claims, and every non-factual synthesis
+ * claim backed by graph edges or proposal-level evidence scored
+ * support 0 -- the judge then favored the verbatim lead over multi-source
+ * synthesis no matter how well backed the synthesis was. Invented,
+ * conjectured, counterfactual and unsupported claims earn no truth
+ * support here; their other merits still compete, and the mouth's
+ * round-trip/commitment gates still decide what may be spoken.
+ */
+function claimHasHonestSupport(
+  claim: CognitiveProposal["claims"][number],
+  resolvedEvidenceIds: ReadonlySet<string>
+): boolean {
+  if (!claim.text.trim()) return false;
+  const resolvedEvidence = claim.evidenceIds.some(id => resolvedEvidenceIds.has(String(id)));
+  switch (claim.basis) {
+    case "direct_evidence":
+    case "source_synthesis":
+      return resolvedEvidence;
+    case "reasoned_inference":
+    case "causal_inference":
+    case "temporal_inference":
+      return resolvedEvidence || claim.graphEdgeIds.length > 0 || claim.priorIds.length > 0;
+    case "learned_prior":
+    case "translated":
+      return resolvedEvidence || claim.priorIds.length > 0 || claim.graphNodeIds.length > 0;
+    case "action_result":
+      return Boolean(claim.actionReceiptId);
+    case "counterfactual":
+    case "invented":
+    case "conjectured":
+    case "unsupported":
+      return false;
+  }
+}
+
 function candidateQualityFromProposal(
-  input: { entailment: SemanticEntailmentResult; requirementField?: TurnRequirementField; dialogueState?: JsonValue },
+  input: { entailment: SemanticEntailmentResult; evidence: readonly EvidenceSpan[]; requirementField?: TurnRequirementField; dialogueState?: JsonValue },
   proposal: CognitiveProposal,
   answer: string
 ): CandidateQuality {
+  const resolvedEvidenceIds = new Set(input.evidence.map(span => String(span.id)));
   const factual = proposal.claims.filter(claim => claim.externallyFactual);
-  const supportedFactual = factual.filter(claim =>
-    (claim.basis === "direct_evidence" || claim.basis === "source_synthesis") && claim.evidenceIds.length > 0
-    || claim.basis === "reasoned_inference" && (claim.evidenceIds.length > 0 || claim.graphEdgeIds.length > 0)
-    || claim.basis === "conjectured"
-  );
+  const supportedFactual = factual.filter(claim => claimHasHonestSupport(claim, resolvedEvidenceIds));
   const unsupportedFactRate = factual.length ? clamp01((factual.length - supportedFactual.length) / factual.length) : 0;
   const fakeFactualAuthority = proposal.quality.hardFailures.some(failure => failure.includes("fake") || failure.includes("attribution"))
-    || factual.some(claim => claim.evidenceIds.length === 0 && claim.basis === "direct_evidence") ? 1 : 0;
+    || factual.some(claim => (claim.basis === "direct_evidence" || claim.basis === "source_synthesis")
+      && !claim.evidenceIds.some(id => resolvedEvidenceIds.has(String(id)))) ? 1 : 0;
   const actionWithoutReceipt = proposal.claims.some(claim => claim.basis === "action_result" && !claim.actionReceiptId);
   const reasoning = proposal.quality.reasoning;
   const invention = proposal.quality.invention;
@@ -1245,13 +1286,16 @@ function candidateQualityFromProposal(
   // conjecture) correctly has nothing to fail unsupportedFactRate/
   // sourceFidelity on -- but "nothing to fail" must not silently become
   // "fully grounded" (the old `: 1` fallback). Groundedness for that
-  // content is instead how much of it actually cites real evidence as
-  // inspiration, honestly at or near 0 for fully invented content, not a
-  // free pass that let an invented answer's own quality object present
-  // truthSupport/sourceFidelity as if it were as evidence-backed as a
-  // real proof-answer.
+  // content is instead how much of it is honestly backed for its basis --
+  // resolved evidence, graph edges, priors -- honestly at or near 0 for
+  // fully invented content, not a free pass that let an invented answer's
+  // own quality object present truthSupport/sourceFidelity as if it were
+  // as evidence-backed as a real proof-answer. Counting only claim-level
+  // evidence ids here scored graph-backed synthesis (topology/composition
+  // claims whose evidence rides on the proposal and its relations) at
+  // exactly 0.
   const overallEvidenceGrounding = proposal.claims.length
-    ? clamp01(proposal.claims.filter(claim => claim.evidenceIds.length > 0).length / proposal.claims.length)
+    ? clamp01(proposal.claims.filter(claim => claimHasHonestSupport(claim, resolvedEvidenceIds)).length / proposal.claims.length)
     : 0;
   const sourceFidelity = factual.length ? clamp01(supportedFactual.length / factual.length) : overallEvidenceGrounding;
   const executableCompleteness = proposal.artifacts.length

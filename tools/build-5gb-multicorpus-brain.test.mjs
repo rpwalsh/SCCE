@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   albedoAcceptanceCase,
+  appendLaneReports,
   assertCorpusSkipsAdmissible,
   assertResumeCorpusScope,
   assertBuildStateScope,
@@ -471,7 +472,12 @@ test("heap checkpoint default is machine-sized on 8GB", () => {
 test("retained QA execution adapts workers to the machine", () => {
   const tight = retainedQaExecution({}, { totalBytes: 8 * 1024 ** 3, availableBytes: 900 * 1024 * 1024, cpus: 4 });
   assert.equal(tight.workers, 1);
-  assert.ok(tight.maxNodeRssBytes < 2_000_000_000);
+  // Coordinator is the builder process itself (3072MB build heap on 8GiB);
+  // the RSS cap must cover it plus the one shrunken worker, or finalization
+  // defers every source after any real training.
+  assert.equal(tight.coordinatorHeapMb, 3072);
+  assert.ok(tight.maxNodeRssBytes > 3072 * 1024 * 1024);
+  assert.ok(tight.maxNodeRssBytes < 4_200_000_000); // est. coordinator limit 3280MiB + 1 worker (576+64)MiB
   const roomy = retainedQaExecution({}, { totalBytes: 32 * 1024 ** 3, availableBytes: 16 * 1024 ** 3, cpus: 16 });
   assert.equal(roomy.workers, 5);
   assert.equal(roomy.workerHeapMb, 576);
@@ -511,4 +517,12 @@ test("state compaction bounds measurements and skip lists", () => {
   assert.equal(state.measurements[0].stage, "s0");
   assert.equal(state.batches[0].details.filesSkipped.length, 16);
   assert.equal(state.batches[0].details.filesSkippedTruncated, 84);
+});
+
+test("appendLaneReports dedupes replayed batch reports by sourceVersionId", () => {
+  const state = { reports: [{ sourceVersionId: "a" }] };
+  // Deadlock-retry replay returns already-committed reports plus new ones.
+  assert.equal(appendLaneReports(state, [{ sourceVersionId: "a" }, { sourceVersionId: "b" }, { sourceVersionId: "b" }]), 1);
+  assert.deepEqual(state.reports.map(report => report.sourceVersionId), ["a", "b"]);
+  assert.equal(appendLaneReports(state, []), 0);
 });

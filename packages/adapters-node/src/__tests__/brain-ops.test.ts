@@ -46,9 +46,9 @@ describe("brain backup / verify / restore", () => {
   it("backs up with manifest, verifies hash, restores with confirmation; password never in argv", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "scce-brain-ops-"));
     const dumpPath = path.join(dir, "brain.dump");
-    const { runner, calls } = fakeRunner({ schemaVersion: 42, tables: 0 });
+    const { runner, calls } = fakeRunner({ schemaVersion: 46, tables: 0 });
     const manifest = await backupBrain({ target, outputPath: dumpPath, runner });
-    expect(manifest.schemaVersion).toBe(42);
+    expect(manifest.schemaVersion).toBe(46);
     expect(manifest.dumpSha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(JSON.stringify(manifest)).not.toContain("secretpw");
     const verified = await verifyBrainBackup({ dumpPath, runner });
@@ -56,7 +56,7 @@ describe("brain backup / verify / restore", () => {
     await expect(restoreBrain({ dumpPath, target, confirmDatabase: "wrong_db", runner }))
       .rejects.toThrow(/--confirm-database brain_a/u);
     const restored = await restoreBrain({ dumpPath, target, confirmDatabase: "brain_a", runner });
-    expect(restored.restoredSchemaVersion).toBe(42);
+    expect(restored.restoredSchemaVersion).toBe(46);
     for (const call of calls) expect(call.args.join(" ")).not.toContain("secretpw");
     expect(calls.some(call => call.env.PGPASSWORD === "secretpw")).toBe(true);
   });
@@ -64,11 +64,11 @@ describe("brain backup / verify / restore", () => {
   it("refuses overwrite, non-empty target without replace, and newer-schema backups", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "scce-brain-ops-"));
     const dumpPath = path.join(dir, "brain.dump");
-    const fresh = fakeRunner({ schemaVersion: 42, tables: 0 });
+    const fresh = fakeRunner({ schemaVersion: 46, tables: 0 });
     await backupBrain({ target, outputPath: dumpPath, runner: fresh.runner });
     await expect(backupBrain({ target, outputPath: dumpPath, runner: fresh.runner }))
       .rejects.toThrow(/refusing to overwrite/u);
-    const occupied = fakeRunner({ schemaVersion: 42, tables: 12 });
+    const occupied = fakeRunner({ schemaVersion: 46, tables: 12 });
     await expect(restoreBrain({ dumpPath, target, confirmDatabase: "brain_a", runner: occupied.runner }))
       .rejects.toThrow(/--replace-schema/u);
     const newer = fakeRunner({ schemaVersion: 99, tables: 0 });
@@ -78,7 +78,7 @@ describe("brain backup / verify / restore", () => {
 
   it("A->B portability compares table shape", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "scce-brain-ops-"));
-    const { runner } = fakeRunner({ schemaVersion: 42, tables: 0 });
+    const { runner } = fakeRunner({ schemaVersion: 46, tables: 0 });
     const result = await portabilityTest({
       from: target,
       to: { databaseUrl: "postgresql://scce:secretpw@127.0.0.1:5433/brain_b", schema: "scce_runtime" },
@@ -92,7 +92,7 @@ describe("brain backup / verify / restore", () => {
 
 describe("doctor", () => {
   it("reports machine-sized heap and schema verdict without writing", async () => {
-    const { runner } = fakeRunner({ schemaVersion: 42, tables: 5 });
+    const { runner } = fakeRunner({ schemaVersion: 46, tables: 5 });
     const report = await doctorBrain({
       target, runner, availableBytes: 3 * 1024 * 1024 * 1024, totalBytes: 8 * 1024 ** 3
     });

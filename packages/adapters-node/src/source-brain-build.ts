@@ -876,7 +876,12 @@ export async function completeInitialSourceBrainBuild(input: SourceBrainBuildInp
         sourceVersionId: report.sourceVersionId as never,
         evidenceIds: report.artifacts.evidenceIds as never[],
         nodeIds: [],
-        rowCounts: { evidence_spans: report.evidence, language_profiles: report.languageProfiles, ngram_models: report.ngramModels, ngram_observations: report.ngramObservations, language_units: report.languageUnits, language_patterns: report.languagePatterns, semantic_frames: report.semanticFrames },
+        // Pooled sub-shard artifacts are shared by every member report; count them once (member 0
+        // already carries the shard unit/pattern/frame totals, profiles/models are allocated here).
+        rowCounts: { evidence_spans: report.evidence,
+          language_profiles: report.pooledShard && report.pooledShard.memberIndex > 0 ? 0 : report.languageProfiles,
+          ngram_models: report.pooledShard && report.pooledShard.memberIndex > 0 ? 0 : report.ngramModels,
+          ngram_observations: report.ngramObservations, language_units: report.languageUnits, language_patterns: report.languagePatterns, semantic_frames: report.semanticFrames },
         warnings: [],
         metadata: toJsonValue({ sourceContentHash: report.sourceContentHash, sourceSystem: report.sourceSystem, streamUri: report.streamUri, profileId: report.artifacts.languageProfileId, ngramModelIds: report.artifacts.ngramModelIds }),
         importedAt: now

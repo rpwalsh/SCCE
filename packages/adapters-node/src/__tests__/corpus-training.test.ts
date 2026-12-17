@@ -211,7 +211,7 @@ describe("learned rows carry the shard's provenance once", () => {
     expect(compilation).toBeDefined();
     const receiptId = sourceLanguageCompilationReceiptId(compilation.compilationId);
     const canonicalReceipt = structuredClone(fixture.state.patterns.find(pattern => pattern.id === receiptId)!);
-    expect(recordOf(recordOf(canonicalReceipt.patternJson).compilation).compilerRecipe).toBe("kernel.language_training_batch.v9");
+    expect(recordOf(recordOf(canonicalReceipt.patternJson).compilation).compilerRecipe).toBe("kernel.language_training_batch.v10");
     const assertCurrentCompilation = async () => {
       const current = await fixture.storage.languageMemory.listNgramModels(modelQuery);
       expect(current.map(row => [row.id, hasher.digestHex(kernel.canonicalStringify(row.modelJson))])).toEqual(modelDigests);

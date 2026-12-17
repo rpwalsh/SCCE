@@ -14,7 +14,7 @@ import { transferNgramModelTrainingReplay } from "./kneser-ney-training-replay.j
 
 export interface SourceCompilationOwner { sourceId: SourceId; sourceVersionId: SourceVersionId; contentHash: ContentHash }
 
-const READABLE_SOURCE_COMPILATION_RECIPES = new Set([LANGUAGE_TRAINING_BATCH_RECIPE_ID, "kernel.language_training_batch.v3", "kernel.language_training_batch.v4", "kernel.language_training_batch.v5", "kernel.language_training_batch.v6", "kernel.language_training_batch.v7", "kernel.language_training_batch.v8"]);
+const READABLE_SOURCE_COMPILATION_RECIPES = new Set([LANGUAGE_TRAINING_BATCH_RECIPE_ID, "kernel.language_training_batch.v3", "kernel.language_training_batch.v4", "kernel.language_training_batch.v5", "kernel.language_training_batch.v6", "kernel.language_training_batch.v7", "kernel.language_training_batch.v8", "kernel.language_training_batch.v9"]);
 
 /** Canonical segmentation evidence is durable archival material, never an active language-memory projection. */
 export function isCanonicalSegmentationArchiveSchema(schema: unknown): boolean {

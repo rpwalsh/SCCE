@@ -57,6 +57,23 @@ describe("the durable-label advisory lock names what it protects", () => {
     expect(orderIndex).toBeLessThan(closingIndex);
   });
 
+  it("takes shared label-row locks in id order, so concurrent lanes cannot lock in plan order", async () => {
+    // Parallel corpus lanes deadlocked training into one database; the
+    // multi-row FOR UPDATE label read must acquire row locks in a
+    // deterministic order (ORDER BY id ahead of FOR UPDATE) on both the
+    // language_units join shape and the plain labeled-table shape.
+    for (const table of ["evidence_spans", "language_units"]) {
+      const storage = fakeStorage("scce4_runtime");
+      await joinDurableRecordLabels(storage, table as never, [{ id: "record-b" }, { id: "record-a" }]);
+      const read = storage.statements.find(statement => statement.sql.includes("FOR UPDATE"));
+      expect(read).toBeDefined();
+      const orderIndex = read!.sql.indexOf("ORDER BY");
+      expect(orderIndex).toBeGreaterThan(-1);
+      expect(orderIndex).toBeLessThan(read!.sql.indexOf("FOR UPDATE"));
+      expect(read!.sql).toMatch(/ORDER BY (unit\.)?id/u);
+    }
+  });
+
   it("still locks every distinct bucket for the records it was given", async () => {
     const lock = await lockStatementFor("scce4_runtime", "evidence_spans");
     expect(lock.sql).toContain("SELECT DISTINCT");

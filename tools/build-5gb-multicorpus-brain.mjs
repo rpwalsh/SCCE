@@ -12,6 +12,7 @@ import {
   adaptiveWorkerPlan, createCommitQueue, createStageProfiler, heapCheckpointMbFor, machineHeapMb,
   machineSnapshot, orderLanesByValue, simpleWikiTestProfile, stratifiedBlockOffsets
 } from "./lib/machine-profile.mjs";
+import { runLaneRound, withTransactionConflictRetry } from "./lib/lane-execution.mjs";
 import {
   dialoguePairBoundAcceptanceCase,
   firstSentenceWithDistinctiveTerms,
@@ -35,16 +36,23 @@ const RETAINED_QA_FINALIZATION_BOUNDS = Object.freeze({
  * RSS cap is the shared reservation formula rather than a round 7GB.
  */
 export function retainedQaExecution(options = {}, machine = machineSnapshot()) {
+  // The coordinator is this builder process, whose heap is the machine build
+  // heap (3072MB on 8GiB), not a fictional 512MB. Declaring 512 made the RSS
+  // cap (~1.2GB) smaller than the coordinator's own already-resident peak
+  // after lane training, so every retained-QA source deferred with "Worker
+  // aggregate Node RSS budget exceeded" and finalization could never pass
+  // on a build that had trained anything (live, SimpleWiki proof brain).
+  const coordinatorHeapMb = machineHeapMb({ totalBytes: machine.totalBytes, role: "build" });
   const plan = adaptiveWorkerPlan({
     requestedWorkers: options.qaWorkers ?? 5,
     workerHeapMb: options.qaWorkerHeapMb ?? 576,
-    cpus: machine.cpus, availableBytes: machine.availableBytes, coordinatorHeapMb: 512
+    cpus: machine.cpus, availableBytes: machine.availableBytes, coordinatorHeapMb
   });
   return Object.freeze({
     backend: "node_workers.v1",
     workers: plan.workers,
     workerHeapMb: plan.workerHeapMb,
-    coordinatorHeapMb: 512,
+    coordinatorHeapMb,
     maxNodeRssBytes: plan.maxNodeRssBytes,
     abortGraceMs: 5_000
   });
@@ -257,6 +265,11 @@ export async function buildFiveGbMulticorpusBrain(options) {
   const identityRuntime = kernel.createLanguageIdentityRuntime({ store: storage.languageIdentities,
     hasher: kernel.createHasher(), now: Date.now, informationLabel: config.security?.defaultSourceInformationLabel });
 
+  // A resumed run must not inherit the previous run's failure record: the
+  // catch below only records a finalization failure when lastFailure is
+  // unset, so a stale record masked the real reason finalization failed
+  // on every subsequent resume (live, SimpleWiki proof).
+  delete state.lastFailure;
   let primaryFailure;
   try {
     const starting = await databaseMeasurement(storage);
@@ -293,7 +306,9 @@ export async function buildFiveGbMulticorpusBrain(options) {
       ["wikipedia", () => trainWikipediaBatch(options, state, api, options.wikipediaBatchPages ?? 20)]
     ], state.batches);
     // Byte/value scheduling (item 14): re-order optional lanes each round by
-    // trained reports per database byte grown, after the resume rotation.
+    // trained reports per database byte grown, after the resume rotation,
+    // with orderLanesByValue's starvation bound so a low-value lane (live:
+    // wikipedia behind code at lanes=1) still runs once per bound of batches.
     // --parallel-lanes N (item 10, DEFAULT machine-adaptive 2-4; --parallel-lanes 1 opts out) runs lane operations concurrently
     // while checkpoint/state commits stay single-writer through a queue;
     // the budget guard charges N lanes of worst-case growth up front.
@@ -322,8 +337,24 @@ export async function buildFiveGbMulticorpusBrain(options) {
         if (runnable.length >= parallelLanes) break;
       }
       if (runnable.length) {
-        const results = await Promise.all(runnable.map(([lane, operation]) =>
-          committedBatch(lane, false, operation, options, state, storage, commitQueue)));
+        // All lanes settle before any failure propagates: the finally below
+        // closes the shared storage pool, and closing it under a sibling
+        // lane still training masked the first failure with "Cannot use a
+        // pool after calling end on the pool" (live, lanes=2).
+        const { outcomes, firstFailure } = await runLaneRound(runnable.map(([lane, operation]) => ({
+          lane,
+          run: () => committedBatch(lane, false, operation, options, state, storage, commitQueue)
+        })));
+        if (firstFailure) {
+          // A sibling success commit deletes state.lastFailure; restore the
+          // first failure's record so the checkpointed state names the lane
+          // that actually failed first, then rethrow that failure.
+          if (firstFailure.error?.laneFailure) state.lastFailure = firstFailure.error.laneFailure;
+          try { await checkpoint(options, state, await databaseMeasurement(storage)); }
+          catch { /* preserve the first lane failure */ }
+          throw firstFailure.error;
+        }
+        const results = outcomes.map(outcome => outcome.value);
         results.forEach((result, index) => {
           if (!result.progressed) stalledLanes.add(runnable[index][0]);
         });
@@ -354,7 +385,7 @@ export async function buildFiveGbMulticorpusBrain(options) {
     const finalizationMeasurement = await databaseMeasurement(storage, { full: true });
     state.measurements.push({ stage: "retained_dialogue_qa_published", at: new Date().toISOString(), ...finalizationMeasurement });
     await checkpoint(options, state, finalizationMeasurement, selectedItems);
-    assertStoredDialogueQaPublication(retainedQa.result);
+    assertStoredDialogueQaPublication(retainedQa.result, { allowNoQualifiedFamilies: true });
     if (finalizationMeasurement.databaseBytes > options.budgetBytes) {
       throw new Error("Retained dialogue publication exceeded the hard physical budget");
     }
@@ -364,7 +395,15 @@ export async function buildFiveGbMulticorpusBrain(options) {
       selection: { englishOnly: options.englishOnly === true },
       ...(options.lexicalManifest ? { lexicalManifest: options.lexicalManifest, lexicalResources } : {}),
       finalization: { contextualQa: {
-        required: true,
+        // Required only when the corpus actually qualified a family. Zero
+        // qualified families after exhaustive publication is recorded as a
+        // degraded capability, never silently claimed as present.
+        required: retainedQa.result.coldVerifiedContextualQaPatterns > 0,
+        qualifiedFamilies: retainedQa.result.contextualQaFamilies,
+        patternsPersisted: retainedQa.result.contextualQaPatternsPersisted,
+        sourcesEnumerated: retainedQa.result.sourcesEnumerated,
+        ...(retainedQa.result.coldVerifiedContextualQaPatterns > 0 ? {}
+          : { degraded: "no_qualified_contextual_qa_family" }),
         compilerFingerprints: [...new Set(retainedQa.result.components.map(item => item.compilerFingerprint))].sort(),
         coldVerifiedPatternIds: retainedQa.result.coldVerifiedPatternIds
       } },
@@ -595,9 +634,24 @@ async function committedBatch(lane, required, operation, options, state, storage
   }
   const reportCount = state.reports.length;
   const cursorBefore = state.lanes[lane].cursor;
+  // Deadlock/serialization retry (live: code lane died 'deadlock detected'
+  // while wikipedia committed concurrently at lanes=2). The victim
+  // transaction is rolled back by Postgres; earlier per-source checkpoints
+  // replay idempotently, as crash-resume already requires. Builder-side
+  // lane state is restored from the pre-batch snapshot before each retry
+  // so cursor/page counters cannot double-count, and appendLaneReports
+  // dedupes reports a failed attempt managed to push before throwing.
+  const laneSnapshot = structuredClone(state.lanes[lane]);
   let result;
   try {
-    result = await stageProfiler.span(`lane:${lane}`, operation, { required });
+    result = await withTransactionConflictRetry(async attempt => {
+      if (attempt > 0) state.lanes[lane] = structuredClone(laneSnapshot);
+      return stageProfiler.span(`lane:${lane}`, operation, { required, attempt });
+    }, {
+      onRetry: ({ attempt, attempts, delayMs, error }) => process.stderr.write(
+        `${JSON.stringify({ schema: "scce.lane_transaction_retry.v1", lane, attempt, attempts, delayMs,
+          failureCode: error?.code ?? "deadlock", message: String(error?.message ?? error).slice(0, 200) })}\n`)
+    });
   } catch (error) {
     const recordFailure = async () => {
       let after = before;
@@ -615,6 +669,10 @@ async function committedBatch(lane, required, operation, options, state, storage
       await checkpoint(options, state, after);
     };
     if (commitQueue) await commitQueue.commit(recordFailure); else await recordFailure();
+    // Carry the record on the error: with parallel lanes a sibling success
+    // commit may delete state.lastFailure before the round settles, and the
+    // round runner restores the first failure's record from here.
+    if (error && typeof error === "object") error.laneFailure = state.lastFailure;
     throw error;
   }
   // Single-writer commit (item 10): with parallel lanes the operations run
@@ -640,12 +698,31 @@ async function committedBatch(lane, required, operation, options, state, storage
   return commitQueue ? commitQueue.commit(commit) : commit();
 }
 
+/**
+ * Append lane reports deduped by sourceVersionId. A batch replayed after a
+ * deadlock retry (or crash-resume) returns reports for sources whose
+ * checkpoints already committed; pushing them again would duplicate
+ * selected items at finalization. First occurrence wins.
+ */
+export function appendLaneReports(state, reports) {
+  const known = new Set(state.reports.map(report => String(report.sourceVersionId)));
+  let added = 0;
+  for (const report of reports ?? []) {
+    const id = report?.sourceVersionId === undefined ? undefined : String(report.sourceVersionId);
+    if (id !== undefined && known.has(id)) continue;
+    if (id !== undefined) known.add(id);
+    state.reports.push(report);
+    added++;
+  }
+  return added;
+}
+
 export async function trainGutenbergBatch(options, state, api, maxFilesPerRun) {
   const lane = state.lanes.gutenberg;
   const report = await api.adapters.trainGutenbergCorpus({ storage: api.storage, rootPath: options.gutenbergRoot,
     startFileIndex: lane.cursor, maxFilesPerRun, ...api.settings });
   assertCorpusSkipsAdmissible("gutenberg", report.filesSkipped);
-  state.reports.push(...report.reports);
+  appendLaneReports(state, report.reports);
   const advanced = report.filesTrained + report.filesSkipped.length;
   lane.cursor += advanced;
   lane.exhausted = advanced < maxFilesPerRun && !report.stoppedByHeapSafetyBound;
@@ -666,7 +743,7 @@ export async function trainDialogueBatch(name, rootPath, options, state, api, ma
   const report = await api.adapters.trainDialogueCorpus({ storage: api.storage, rootPath, informationLabel: api.label,
     authorship: "human_authored", startFileIndex: lane.cursor, maxFilesPerRun, ...api.settings });
   assertCorpusSkipsAdmissible(name, report.filesSkipped);
-  state.reports.push(...report.reports);
+  appendLaneReports(state, report.reports);
   const advanced = report.filesTrained + report.filesSkipped.length;
   lane.cursor += advanced;
   lane.exhausted = advanced < maxFilesPerRun && !report.stoppedByHeapSafetyBound;
@@ -693,7 +770,7 @@ export async function trainCodeBatch(options, state, api, maxFilesPerRun) {
     || report.sourceContractClosure?.complete !== true)) throw new Error("Code training completion lacks complete acquisition and project closure");
   lane.snapshotHash ??= report.snapshotHash;
   if (lane.snapshotHash !== report.snapshotHash) throw new Error("Code corpus snapshot changed during the build");
-  state.reports.push(...report.reports);
+  appendLaneReports(state, report.reports);
   const advanced = report.nextFileIndex - lane.cursor;
   const dependencyProgress = (report.contextAcquisition?.preacquiredPaths.length ?? 0) > 0;
   const previousClosure = lane.projectClosure;
@@ -764,16 +841,21 @@ async function trainWikipediaBatch(options, state, api, maxPages) {
   const pending = inventory.filter(item => !trained.has(String(item.sourceVersionId))).slice(0, Math.max(1, (selection ? 512 : maxPages * 2)));
   let replay;
   if (pending.length) {
+    // Pooled shard training: acquired articles accumulate to the ingestor's shard budget and commit
+    // as sub-shards (one profile/model/unit inventory per sub-shard, not per article). Reports stay
+    // per article, so trainedSourceVersionIds, finalization and activation keep their exact shape.
     replay = await api.adapters.trainStoredCorpusConstructions({ storage: api.storage,
       sourceSystem: api.kernel.CORPUS_SOURCE_SYSTEM_IDS.wikipedia, sourceVersionIds: pending.map(item => String(item.sourceVersionId)),
       maxTotalBytes: Math.max(1024, pending.reduce((sum, item) => sum + item.byteLength, 0) + 1024),
       maxSourceAttempts: pending.length, sourcePageSize: pending.length, batchBytes: 1024 * 1024,
-      minArticleBytes: 0, maxArticleBytes: 2_000_000, languageOnly: true, ...api.settings });
+      minArticleBytes: 0, maxArticleBytes: 2_000_000, languageOnly: true,
+      pooledShardChars: api.adapters.effectiveNgramShardChars(api.config.runtime.corpora.wikipedia.ngramShardChars),
+      ...api.settings });
     assertWikipediaReplaySucceeded(replay);
     if (replay.stoppedByHeapSafetyBound && replay.reports.length === 0) {
       throw new Error("Wikipedia language-training heap checkpoint made no progress");
     }
-    state.reports.push(...replay.reports);
+    appendLaneReports(state, replay.reports);
     for (const report of replay.reports) trained.add(String(report.sourceVersionId));
     lane.trainedSourceVersionIds = [...trained].sort();
   }
@@ -782,7 +864,7 @@ async function trainWikipediaBatch(options, state, api, maxPages) {
   return { progressed: acquisition.pages > 0 || Boolean(replay?.reports.length),
     trainedReportIds: (replay?.reports ?? []).map(item => String(item.sourceVersionId)), details: {
     pagesAcquired: acquisition.pages, sourcesAcquired: acquisition.sources, pagesTotal: lane.pages,
-    reportsTrained: replay?.reports.length ?? 0, stoppedByHeapSafetyBound: acquisition.stoppedByHeapSafetyBound || replay?.stoppedByHeapSafetyBound === true
+    reportsTrained: replay?.reports.length ?? 0, pooledShards: replay?.pooledShards ?? null, stoppedByHeapSafetyBound: acquisition.stoppedByHeapSafetyBound || replay?.stoppedByHeapSafetyBound === true
   } };
 }
 

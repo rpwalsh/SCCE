@@ -62,6 +62,7 @@ export * from "./segmentation-population.js";
 export * from "./segmentation-population-persistence.js";
 export * from "./language-identity.js";
 export * from "./language-identity-runtime.js";
+export * from "./language-identity-finalization.js";
 export * from "./structural-residue.js";
 export * from "./apparatus-lines.js";
 export * from "./surface-lattice.js";

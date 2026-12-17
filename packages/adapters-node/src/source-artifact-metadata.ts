@@ -13,12 +13,23 @@ export const LEXICAL_SELECTOR_PATTERN_JSON_FIELDS = ["schema", "entries"] as con
 const hasher = createHasher();
 const record = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const fail = (): never => { throw new Error("canonical source artifact metadata is missing, inaccessible or changed"); };
-// Keep SQL roots inline; share proven semantic provenance scalars only.
-const SCALAR_PROVENANCE_FIELDS = new Set(["sourceUri", "sourceHash", "sourceSystemId", "title", "authorship", "corpusRole", "forceClass", "provenanceClass", "transcriptSchema", "annotatedTurns"]);
-// `sourceSystem` stays inline because listLanguageUnits and its ranked index
-// filter on that physical scalar before logical metadata hydration.
-const UNIT_SCALAR_PROVENANCE_FIELDS = new Set([...SCALAR_PROVENANCE_FIELDS, "streamUri", "relativePath"]);
-const SCALAR_PROVENANCE_SCHEMAS = new Set(["scce.language_construction_pattern.v1", "scce.induced_language_model.semantic_memory.v1"]);
+// Shared scalar provenance is factored into the compilation receipt by
+// default: decode reconstructs the logical record exactly, so the only
+// scalars that must stay physical are the ones SQL reads before logical
+// hydration -- expression/generated-column indexes and WHERE roots over
+// unit/pattern/frame/model JSON (`sourceSystem` ranked indexes,
+// `sourceCompilationId` inventory, frame `profileId`/`surface`, pattern
+// `schema`/`formalLanguage`/`bindingId`/`anchor` lookups, model identity).
+// The previous allowlist factored only a handful of named scalars, so every
+// other shared scalar the trainer stamped on each row (dump/index paths,
+// corpus name, page/revision/block identity, lane, recipe) was duplicated
+// verbatim on every language unit: measured 1,308 B average unit metadata
+// on a 166-article SimpleWiki slice, ~185 units per article.
+const SQL_INLINE_SCALAR_FIELDS = new Set([
+  "sourceSystem", "sourceCompilationId", "schema", "profileId", "sourceVersionId",
+  "surface", "formalLanguage", "parameterCount", "bindingId", "anchor",
+  "componentRecipe", "language", "languageHint", "modelId", "relativePath", "streamUri"
+]);
 const QUERY_ROOTS = new Set<string>([...REQUEST_SEED_PATTERN_JSON_FIELDS, ...REQUEST_SEED_FRAME_JSON_FIELDS, "graphBoundConstructions", "lexicalClasses", "sourceCompilation", "compilation", "inheritedMetadata", "bundle", "segmentationWitness", "profileBinding", "sourceDependencies", "requestDependencies", "trainingWitnesses", "pooledSourceBinding", "requirementCoefficients", "model", "identity", "sourceAdmission", "sourceMetadataBinding", "transcriptArchive"]);
 interface Input { artifactFamily?: "language_pattern" | "language_unit"; value: unknown; logicalValue?: unknown; profileId?: string; sourceVersionId?: string; informationLabel?: InformationLabel }
 interface Holder { id: string; profile_id: string; pattern_json: Record<string, unknown>; information_label: InformationLabel }
@@ -137,16 +148,12 @@ export function createSourceArtifactMetadataCodec(host: Omit<CreativeEventStorag
         if (root[SOURCE_ARTIFACT_METADATA_KEY] !== undefined) return fail();
         const id = compilationId(root); if (!id) return input.value;
         const shared = validate(input, owners.get(`source.language.compilation.${id}`), id, validated); if (!shared) return input.value;
-        const scalarProvenance = input.artifactFamily === "language_unit"
-          ? UNIT_SCALAR_PROVENANCE_FIELDS
-          : input.artifactFamily === "language_pattern" && typeof root.schema === "string" && SCALAR_PROVENANCE_SCHEMAS.has(root.schema)
-            ? SCALAR_PROVENANCE_FIELDS
-            : undefined;
-        const keys = Object.keys(shared.metadata).filter(key => !QUERY_ROOTS.has(key) && key !== DECODED_JSON_BYTE_LEDGER_KEY && key !== SOURCE_ARTIFACT_METADATA_KEY
+        const keys = Object.keys(shared.metadata).filter(key => !QUERY_ROOTS.has(key) && !SQL_INLINE_SCALAR_FIELDS.has(key)
+          && key !== DECODED_JSON_BYTE_LEDGER_KEY && key !== SOURCE_ARTIFACT_METADATA_KEY
           && root[key] !== undefined && same(root[key], shared.metadata[key])
           && (root[key] !== null && typeof root[key] === "object"
             ? !Array.isArray(root[key]) || (root[key] as unknown[]).some(value => value !== null && typeof value === "object")
-            : scalarProvenance?.has(key)));
+            : true));
         if (!keys.length) return input.value;
         const existingLedger = record(root[DECODED_JSON_BYTE_LEDGER_KEY]);
         if (Object.hasOwn(root, DECODED_JSON_BYTE_LEDGER_KEY)) {

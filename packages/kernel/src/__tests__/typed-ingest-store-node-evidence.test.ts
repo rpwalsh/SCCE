@@ -18,11 +18,12 @@ import {
 // rewrote 2.3MB and re-indexed it in a 288MB GIN -- twice. Writing 21 nodes cost 3,420ms while the very next
 // call wrote 231 nodes in 1,478ms, and the cost grew with the corpus because the array did.
 //
-// A store node is a routing target named after a store, not something the corpus said. The evidence linkage
-// belongs on the edge, and is still there.
+// Phase F removes the routing layer from the graph entirely: route edges to
+// the two store nodes cost ~10.5k evidence associations per 166 articles and
+// no reader names the relation; routing stays in diagnostics/contracts.
 
-describe("store identity nodes do not accumulate the corpus", () => {
-  it("leaves the store node without evidence ids and keeps them on the routing edge", () => {
+describe("typed graph carries no routing layer", () => {
+  it("emits no store nodes or routing edges; content nodes carry evidence", () => {
     const hasher = createHasher();
     const ids = createIdFactory({
       clock: createClock({ fixedTime: 100, stepMs: 1 }),
@@ -88,20 +89,17 @@ describe("store identity nodes do not accumulate the corpus", () => {
       && node.representation !== null
       && !Array.isArray(node.representation)
       && "store" in (node.representation as Record<string, unknown>));
-    expect(storeNodes.length).toBeGreaterThan(0);
-    for (const node of storeNodes) {
-      // The array every page used to grow.
-      expect(node.evidenceIds).toEqual([]);
+    expect(storeNodes).toEqual([]);
+    const routingEdges = projection.graphEdges.filter(edge =>
+      typeof edge.metadata === "object" && edge.metadata !== null && !Array.isArray(edge.metadata)
+      && (edge.metadata as Record<string, unknown>).relation === "observation_routes_to_store");
+    expect(routingEdges).toEqual([]);
+
+    // Nodes that ARE something the corpus said still carry their evidence,
+    // bound to the span that contains them rather than every span.
+    expect(projection.graphNodes.some(node => node.evidenceIds.map(String).includes(String(evidence.id)))).toBe(true);
+    for (const node of projection.graphNodes) {
+      expect(node.evidenceIds.length).toBeLessThanOrEqual(1);
     }
-
-    // The linkage is not lost: the edge into the store still names this page's evidence.
-    const storeIds = new Set(storeNodes.map(node => String(node.id)));
-    const routingEdges = projection.graphEdges.filter(edge => storeIds.has(String(edge.target)));
-    expect(routingEdges.length).toBeGreaterThan(0);
-    expect(routingEdges.some(edge => edge.evidenceIds.map(String).includes(String(evidence.id)))).toBe(true);
-
-    // Nodes that ARE something the corpus said still carry their evidence.
-    const contentNodes = projection.graphNodes.filter(node => !storeIds.has(String(node.id)));
-    expect(contentNodes.some(node => node.evidenceIds.length > 0)).toBe(true);
   });
 });

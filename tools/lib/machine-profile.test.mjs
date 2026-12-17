@@ -89,6 +89,45 @@ test("lane ordering: unexplored first, then reports per byte", () => {
   assert.deepEqual(orderLanesByValue(lanes, batches), ["dolly", "code", "gutenberg", "wikipedia"]);
 });
 
+test("lane ordering: starvation bound rescues a lane value ordering would starve", () => {
+  // Live failure shape: code value/B higher and rising, wikipedia low.
+  // Simulate lanes=1 selection (first lane each round) for 200 rounds.
+  const lanes = ["gutenberg", "dolly", "code", "oasst", "wikipedia"];
+  const batches = lanes.map(lane => ({ lane, trainedReports: 1, growthBytes: 10 * MIB }));
+  const yieldPerBatch = { gutenberg: [1, 40 * MIB], dolly: [8, 5 * MIB], code: [50, 2 * MIB], oasst: [8, 6 * MIB], wikipedia: [20, 400 * MIB] };
+  const lastRunAt = new Map(lanes.map(lane => [lane, batches.length - 1]));
+  let maxGap = 0;
+  for (let round = 0; round < 200; round++) {
+    const [lane] = orderLanesByValue(lanes, batches);
+    const [reports, growthBytes] = yieldPerBatch[lane];
+    batches.push({ lane, trainedReports: reports, growthBytes });
+    maxGap = Math.max(maxGap, batches.length - 1 - lastRunAt.get(lane));
+    lastRunAt.set(lane, batches.length - 1);
+  }
+  const counts = Object.fromEntries(lanes.map(lane => [lane, batches.filter(batch => batch.lane === lane).length]));
+  // Every lane keeps running (wikipedia included) and no gap exceeds the
+  // documented bound: starvationBound (= lanes.length) + lanes.length - 1.
+  for (const lane of lanes) assert.ok(counts[lane] >= 15, `${lane} ran only ${counts[lane]} times: ${JSON.stringify(counts)}`);
+  assert.ok(maxGap <= lanes.length + lanes.length - 1, `max gap ${maxGap}`);
+  // Value still wins inside the bound: code runs most.
+  assert.equal(Math.max(...Object.values(counts)), counts.code);
+});
+
+test("lane ordering: most-starved lane outranks value, unexplored first", () => {
+  const lanes = ["code", "wikipedia", "dolly"];
+  const batches = [
+    { lane: "wikipedia", trainedReports: 1, growthBytes: 400 * MIB },
+    { lane: "code", trainedReports: 50, growthBytes: MIB },
+    { lane: "code", trainedReports: 50, growthBytes: MIB },
+    { lane: "code", trainedReports: 50, growthBytes: MIB }
+  ];
+  // dolly unexplored (infinitely starved), wikipedia staleness 3 >= bound 3,
+  // code staleness 0 despite by far the best value.
+  assert.deepEqual(orderLanesByValue(lanes, batches), ["dolly", "wikipedia", "code"]);
+  // A larger explicit bound restores pure value order for explored lanes.
+  assert.deepEqual(orderLanesByValue(lanes, batches, { starvationBound: 99 }), ["dolly", "code", "wikipedia"]);
+});
+
 test("stratified offsets spread across the whole dump", () => {
   const offsets = Array.from({ length: 1000 }, (_, i) => i * 1000);
   const picked = stratifiedBlockOffsets(offsets, 10);

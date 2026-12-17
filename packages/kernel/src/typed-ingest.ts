@@ -184,7 +184,7 @@ export function createTypedIngestProjector(options: { idFactory: IdFactory; hash
       ...semanticCandidateChannels.cross_document_induced,
       ...semanticCandidateChannels.weak_free_surface
     ];
-    const observationGraph = graphFromObservations({ observations, routes, evidenceIds, observedAt: input.observedAt, ids, hasher });
+    const observationGraph = graphFromObservations({ observations, routes, evidenceIds, evidence: input.evidence, observedAt: input.observedAt, ids, hasher });
     const candidateGraph = graphFromStructuredSemanticCandidates({
       candidates: semanticCandidates,
       observations,
@@ -788,29 +788,53 @@ function codeObservation(input: TypedIngestProjectorInput, evidenceIds: Evidence
   };
 }
 
-function graphFromObservations(input: { observations: Observation[]; routes: ObservationRoute[]; evidenceIds: EvidenceSpan["id"][]; observedAt: number; ids: IdFactory; hasher: Hasher }): { nodes: GraphNode[]; edges: GraphEdge[] } {
+function graphFromObservations(input: { observations: Observation[]; routes: ObservationRoute[]; evidenceIds: EvidenceSpan["id"][]; evidence?: readonly { id: EvidenceSpan["id"]; text: string }[]; observedAt: number; ids: IdFactory; hasher: Hasher }): { nodes: GraphNode[]; edges: GraphEdge[] } {
   const nodes = new Map<string, GraphNode>();
   const edges = new Map<string, GraphEdge>();
   /**
-   * `carriesEvidence: false` for a node whose identity is a name rather than a thing the corpus said.
-   *
-   * The graph upsert unions evidence ids on conflict:
-   *   evidence_ids = ARRAY(SELECT DISTINCT unnest(n.evidence_ids || EXCLUDED.evidence_ids))
-   * which is fine for a node one page mentions and pathological for a node EVERY page mentions. Measured on
-   * scce5, the two observation_store nodes had reached 34,592 evidence ids and 2,297 kB apiece, so each page
-   * re-sorted 34,592 elements, rewrote 2.3MB, and re-indexed it in a 288MB GIN -- twice. That is O(n) per page
-   * on an array of length n, so quadratic over the corpus, and it is why writing 21 nodes cost 3,420ms while
-   * writing 231 in the next call cost 1,478ms.
-   *
-   * No linkage is lost: the observation_routes_to_store edge carries the same evidence ids, per observation.
+   * Evidence binding is per observation, not per document. Every typed
+   * node/edge used to carry ALL of the article's evidence ids, so a
+   * heading, figure, and caption each associated to every span
+   * (3.8-4.4 associations per typed node on the 166-article slice) and
+   * the observation_routes_to_store edges to the two store nodes added
+   * another ~10.5k associations. Route edges and store nodes are gone:
+   * routing is recorded in diagnostics/contracts, no reader names the
+   * relation, and the store nodes were the corpus-accumulating rows an
+   * earlier fix had to starve of evidence. A document-local observation
+   * binds to the spans whose text actually contains its surface
+   * (heading title, caption, paragraph head); when the surface cannot
+   * be located it binds to the first span rather than every span.
+   * Document-level kinds (table, code, log, schema) keep all spans.
    */
+  const normalizedSpanText = (input.evidence ?? []).map(span => ({
+    id: span.id,
+    text: span.text.replace(/\s+/gu, " ").toLowerCase()
+  }));
+  const boundEvidenceIds = (observation: Observation): EvidenceSpan["id"][] => {
+    if (input.evidenceIds.length <= 1) return input.evidenceIds;
+    const record = observation as unknown as Record<string, unknown>;
+    const surface = observation.kind === "language"
+      ? String(record.text ?? "").slice(0, 160)
+      : observation.kind === "figure"
+        ? String(record.caption ?? "")
+        : observation.kind === "document_structure"
+          ? String(record.title ?? record.textPreview ?? "")
+          : "";
+    if (!surface) return input.evidenceIds;
+    const anchor = surface.replace(/\s+/gu, " ").trim().toLowerCase();
+    if (anchor.length >= 3) {
+      const containing = normalizedSpanText.filter(span => span.text.includes(anchor)).map(span => span.id);
+      if (containing.length) return containing.slice(0, 8);
+    }
+    return input.evidenceIds.slice(0, 1);
+  };
+  let currentEvidenceIds = input.evidenceIds;
   const upsertNode = (
     key: unknown,
     kind: string,
     representation: JsonValue,
     features: string[],
-    alpha = 0.58,
-    carriesEvidence = true
+    alpha = 0.58
   ): GraphNode["id"] => {
     const id = input.ids.nodeId({ kind, key }) as GraphNode["id"];
     if (!nodes.has(id)) nodes.set(id, {
@@ -818,7 +842,7 @@ function graphFromObservations(input: { observations: Observation[]; routes: Obs
       typeId: input.ids.dimensionId({ kind }),
       representation,
       alpha,
-      evidenceIds: carriesEvidence ? input.evidenceIds : [],
+      evidenceIds: currentEvidenceIds,
       features,
       createdAt: input.observedAt,
       updatedAt: input.observedAt,
@@ -837,7 +861,7 @@ function graphFromObservations(input: { observations: Observation[]; routes: Obs
       alpha: weight,
       weight,
       temporalScope: { validFrom: input.observedAt },
-      evidenceIds: input.evidenceIds,
+      evidenceIds: currentEvidenceIds,
       createdAt: input.observedAt,
       updatedAt: input.observedAt,
       metadata
@@ -846,11 +870,8 @@ function graphFromObservations(input: { observations: Observation[]; routes: Obs
 
   for (const observation of input.observations) {
     const route = input.routes.find(item => item.observationId === observation.id);
+    currentEvidenceIds = boundEvidenceIds(observation);
     const observationNode = upsertNode(observation.id, `observation:${observation.kind}`, compactObservation(observation), observationFeatures(observation), observationConfidence(observation, route));
-    for (const store of route?.durableStores ?? []) {
-      const storeNode = upsertNode(store, "observation_store", toJsonValue({ store }), [`store:${store}`], 0.5, false);
-      upsertEdge(observationNode, storeNode, "observation_routes_to_store", toJsonValue({ languageEligible: route?.languageEligible ?? false }), 0.52);
-    }
     if (observation.kind === "table") {
       const dataset = upsertNode(observation.datasetId, "dataset", toJsonValue({ datasetId: observation.datasetId }), ["dataset"], 0.62);
       const table = upsertNode(observation.tableId, "table", toJsonValue({ tableId: observation.tableId, title: observation.title, headers: observation.headers }), ["table", ...observation.headers.map(h => `column:${h}`)], 0.68);
@@ -880,7 +901,7 @@ function graphFromObservations(input: { observations: Observation[]; routes: Obs
     } else if (observation.kind === "figure") {
       const figure = upsertNode(observation.figureId, "figure", toJsonValue({ figureId: observation.figureId, caption: observation.caption ?? null, page: observation.page ?? null, labels: observation.extractedLabels }), ["figure", ...observation.extractedLabels.slice(0, 24).map(label => `label:${label}`)], 0.6);
       if (observation.caption) {
-        const caption = upsertNode(`${observation.figureId}:caption`, "figure_caption", toJsonValue({ figureId: observation.figureId, caption: observation.caption }), featureSet(observation.caption, 128), 0.58);
+        const caption = upsertNode(`${observation.figureId}:caption`, "figure_caption", toJsonValue({ figureId: observation.figureId, caption: observation.caption }), featureSet(observation.caption, 128).filter(feature => !feature.startsWith("char:")).slice(0, 96), 0.58);
         upsertEdge(figure, caption, "figure_has_caption");
       }
     } else if (observation.kind === "log_event") {
@@ -1397,22 +1418,38 @@ function featureBuckets(features: readonly string[]): number[] {
 
 function compactObservation(observation: Observation): JsonValue {
   const base = { ...observation } as Record<string, unknown>;
-  if (typeof base.text === "string") base.textPreview = base.text.slice(0, 1000);
+  if (typeof base.text === "string") base.textPreview = base.text.slice(0, 240);
   delete base.text;
-  if (Array.isArray(base.evidenceIds) && base.evidenceIds.length > 24) base.evidenceIds = base.evidenceIds.slice(0, 24);
+  // Evidence membership is canonical in graph_evidence_associations (the
+  // node's evidenceIds), provenance repeats uri/mediaType/sourceVersionId
+  // already on the observation, and a language observation's feature list
+  // is the node features column. Storing all three again inside the
+  // representation cost ~0.5-3.3kB per typed node.
+  delete base.evidenceIds;
+  delete base.provenance;
+  delete base.features;
+  delete base.sourceId;
   if (Array.isArray((base as { points?: unknown[] }).points)) (base as { points?: unknown[] }).points = (base as { points: unknown[] }).points.slice(0, 128);
   return toJsonValue(base);
 }
 
 function observationFeatures(observation: Observation): string[] {
-  if (observation.kind === "language") return featureSet(observation.text, 256);
+  if (observation.kind === "language") return featureSet(observation.text, 320).filter(feature => !feature.startsWith("char:")).slice(0, 192);
   if (observation.kind === "table") return ["table", ...observation.headers.map(header => `header:${header}`)].slice(0, 256);
   if (observation.kind === "measurement") return ["measurement", observation.unit ? `unit:${observation.unit}` : "unit:unknown", `value:${Math.round(observation.value)}`];
   if (observation.kind === "time_series") return ["time-series", `value-column:${observation.valueColumn}`, observation.timestampColumn ? `time-column:${observation.timestampColumn}` : "time-column:implicit"];
   if (observation.kind === "figure") return ["figure", ...observation.extractedLabels.slice(0, 64).map(label => `label:${label}`)];
   if (observation.kind === "log_event") return ["log-event", observation.severity ? `severity:${observation.severity}` : "severity:unknown", observation.component ? `component:${observation.component}` : "component:unknown"];
   if (observation.kind === "code") return ["code", ...(observation.language ? [`language:${observation.language}`] : [])];
-  return featureSet(JSON.stringify(compactObservation(observation)), 128);
+  // Surface features only. The previous featureSet over the JSON dump
+  // indexed ids, uris, and provenance keys (bi:bulk_corpus and kin):
+  // ~114 garbage features per document_structure node in heap + GIN,
+  // matching graph queries by accident rather than by content.
+  const record = observation as unknown as Record<string, unknown>;
+  const surface = [record.title, record.caption, record.textPreview, record.label, record.message, record.claim]
+    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .join(" ");
+  return [observation.kind.replace(/_/gu, "-"), ...featureSet(surface, 96).filter(feature => !feature.startsWith("char:"))].slice(0, 64);
 }
 
 function languageTextFromObservations(observations: Observation[]): string {

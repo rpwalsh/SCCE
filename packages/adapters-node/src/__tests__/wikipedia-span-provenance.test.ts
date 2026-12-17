@@ -26,7 +26,7 @@ describe("a wikipedia span carries the page's identity, not its structure", () =
     expect(scoped.sourceKind).toBe("wikimedia_dump");
   });
 
-  it("stamps the identity at both provenance levels and the structure at neither", () => {
+  it("stamps identity once at top level; metadata keeps only differing keys", () => {
     const span = {
       id: "evidence.fixture",
       sourceId: "source.fixture",
@@ -57,8 +57,8 @@ describe("a wikipedia span carries the page's identity, not its structure", () =
     expect(provenance.revisionId).toBe("2");
     expect(provenance.sourceSystem).toBe("wikipedia");
     expect(provenance.forceClass).toBe("direct_evidence");
-    expect(provenance.metadata.title).toBe("Fixture");
-    expect(provenance.metadata.pageId).toBe("1");
+    expect(provenance.metadata.title).toBeUndefined();
+    expect(provenance.metadata.pageId).toBeUndefined();
     for (const key of WIKI_PAGE_STRUCTURE_KEYS) {
       expect(provenance).not.toHaveProperty(key);
       expect(provenance.metadata).not.toHaveProperty(key);

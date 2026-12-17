@@ -55,7 +55,7 @@ import { containsUnresolvedSurfaceKey } from "./localization.js";
 import { isNonAssertiveRuntimeMotionConstruct, isTerminalNonAssertiveRuntimeMotionCandidate } from "./runtime-motion.js";
 import { SURFACE_REALIZATION_STRATEGY_IDS, evaluateSurfaceContract, type SurfaceContractMaterial, type SurfaceRealizationStrategyId } from "./surface-contract.js";
 
-import { isDegenerateBareSurface, splitSurfaceSentences as splitUnicodeSurfaceSentences, structurallyCompleteSurface, tidySurfaceText } from "./surface-linguistics.js";
+import { isDegenerateBareSurface, isHeadingSurface, splitSurfaceSentences as splitUnicodeSurfaceSentences, splitTidySurfaceSentences, structurallyCompleteSurface, tidySurfaceText } from "./surface-linguistics.js";
 import { kneserNeyPerplexity, type KneserNeyModel } from "./kneser-ney.js";
 import { CALIBRATION_TASK_CLASS_IDS } from "./calibration-spine.js";
 import { type ConversationTurnSurface } from "./language-construction.js";
@@ -656,9 +656,12 @@ export function answerFromObligations(entailment: SemanticEntailmentResult, evid
   // fragment no longer masks it), it produced a multi-paragraph raw
   // article dump as "the answer". Taking just the first real sentence
   // keeps this an honest, evidence-backed last resort instead of a dump.
+  // Heading-aware tidy segmentation, skipping heading-only segments: the
+  // whitespace-collapsed split glued "# Title" onto the first prose
+  // sentence and this fallback spoke the heading as part of the answer.
   const sourceText = evidence
-    .flatMap(span => splitSurfaceSentences(normalizeEvidenceSentence(span.textPreview || span.text || "")).map(tidySurface))
-    .find(Boolean);
+    .flatMap(span => splitTidySurfaceSentences(span.textPreview || span.text || ""))
+    .find(sentence => Boolean(sentence) && !isHeadingSurface(sentence));
   if (sourceText) return sourceText;
   const claimText = normalizeEvidenceSentence(entailment.claim.text);
   if (claimText && options.allowClaimBoundary) return claimText;

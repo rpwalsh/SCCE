@@ -91,12 +91,31 @@ export function isSentenceBoundarySymbol(value: string): boolean {
   return SENTENCE_BOUNDARIES.has(value);
 }
 
+/** A markdown ATX heading line ("# The Lighthouse at Gull Rock"), up to three leading spaces per CommonMark. */
+const ATX_HEADING_LINE = /^[ \t]{0,3}#{1,6}[ \t]+\S/u;
+
+/**
+ * A heading-only surface names a section and states nothing: a markdown ATX
+ * heading or a wikitext heading run ("== Life and career =="). Never an
+ * answer surface, wherever a single sentence is chosen.
+ */
+export function isHeadingSurface(sentence: string): boolean {
+  const trimmed = sentence.trim();
+  return ATX_HEADING_LINE.test(trimmed)
+    || /^=+\s*[^=]+\s*=+\s*$/u.test(trimmed)
+    || (/^=+\s*[^=]+$/u.test(trimmed) && trimmed.length < 80);
+}
+
 export function splitSurfaceSentences(text: string): string[] {
   const out: string[] = [];
   let current = "";
   // A heading run ("== Life and career ==") ends a segment: the source's own section boundary, so the sentence after
   // it is not answered with the heading glued to its front. The heading text itself stays verbatim as its own segment.
-  const chars = [...text.replace(/\u0000/g, " ").replace(/(={2,}[^=\r\n]+={2,})[ \t]*/gu, "$1\n").normalize("NFC")];
+  // A markdown ATX heading line is the same boundary in the other markup the corpus actually carries.
+  const chars = [...text.replace(/\u0000/g, " ")
+    .replace(/(={2,}[^=\r\n]+={2,})[ \t]*/gu, "$1\n")
+    .replace(/(^|\n)([ \t]{0,3}#{1,6}[ \t]+[^\r\n]*?)[ \t]*(?=\r|\n|$)/gu, "$1$2\n")
+    .normalize("NFC")];
   const push = () => {
     const clean = collapseSurfaceWhitespace(current);
     if (clean) out.push(clean);
@@ -120,6 +139,43 @@ export function splitSurfaceSentences(text: string): string[] {
     }
   }
   push();
+  return out;
+}
+
+/**
+ * Sentences of a span in tidySurfaceText space, segmented BEFORE the tidy
+ * collapse destroys the boundaries that carry structure. Tidying first
+ * glued a markdown heading onto the sentence after it ("# The Lighthouse
+ * at Gull Rock Maren the lighthouse keeper climbs...", live 2026-12-17):
+ * the heading line has no terminal punctuation, so once its newline became
+ * a space nothing separated it from the prose. Here a heading line and a
+ * blank-line paragraph break are segment boundaries, wrapped single
+ * newlines join as the space tidy would have made them, and every returned
+ * sentence is tidy-normalized -- a verbatim substring of tidySurfaceText of
+ * the whole span, so excerpt verification downstream is unchanged.
+ */
+export function splitTidySurfaceSentences(text: string): string[] {
+  const out: string[] = [];
+  let block: string[] = [];
+  const flush = () => {
+    if (!block.length) return;
+    for (const sentence of splitSurfaceSentences(block.join(" "))) {
+      const tidy = tidySurfaceText(sentence);
+      if (tidy) out.push(tidy);
+    }
+    block = [];
+  };
+  for (const line of text.split(/\r\n|\r|\n/u)) {
+    if (!line.trim()) { flush(); continue; }
+    if (ATX_HEADING_LINE.test(line)) {
+      flush();
+      const heading = tidySurfaceText(line);
+      if (heading) out.push(heading);
+      continue;
+    }
+    block.push(line);
+  }
+  flush();
   return out;
 }
 

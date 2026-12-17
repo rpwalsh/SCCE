@@ -145,10 +145,65 @@ export interface WikipediaArchiveContentIdentity {
   readonly byteLength: number;
 }
 
-// One bounded block/page cache and a single decode queue; corpus size cannot increase resident cache size.
-let archiveDecodeQueue: Promise<void> = Promise.resolve();
-let archiveBlockCache: { key: string; xml: string } | undefined;
-let archivePageCache: { key: string; original: Buffer; evidence: Buffer } | undefined;
+// Bounded block/page LRU caches and a bounded decode semaphore; corpus size
+// cannot increase resident cache size. The single-entry caches this replaces
+// thrashed under ordinary retrieval: one turn searches several anchor groups
+// in parallel and hydrates up to 64 candidate spans per group, each from a
+// different multistream block, so every read evicted the previous block and
+// paid a fresh python bzip2 decode (~100ms/span, 22-32s of anchor search per
+// turn on the SimpleWiki brain, measured 2026-12-17). Parallel groups also
+// interleaved through the single decode queue, defeating even same-block
+// reuse. LRU bounds keep the resident ceiling explicit; four concurrent
+// decodes overlap process startup and I/O without unbounded memory.
+const ARCHIVE_BLOCK_CACHE_MAX_ENTRIES = 24;
+const ARCHIVE_BLOCK_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const ARCHIVE_PAGE_CACHE_MAX_ENTRIES = 128;
+const ARCHIVE_PAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const ARCHIVE_DECODE_CONCURRENCY = 4;
+const archiveBlockCache = new Map<string, { xml: string; bytes: number }>();
+let archiveBlockCacheBytes = 0;
+const archivePageCache = new Map<string, { original: Buffer; evidence: Buffer; bytes: number }>();
+let archivePageCacheBytes = 0;
+let archiveDecodesActive = 0;
+const archiveDecodeWaiters: Array<() => void> = [];
+async function acquireArchiveDecode(): Promise<() => void> {
+  if (archiveDecodesActive >= ARCHIVE_DECODE_CONCURRENCY) {
+    await new Promise<void>(resolve => archiveDecodeWaiters.push(resolve));
+  } else {
+    archiveDecodesActive += 1;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = archiveDecodeWaiters.shift();
+    if (next) next();
+    else archiveDecodesActive -= 1;
+  };
+}
+function archiveCacheGet<V extends { bytes: number }>(cache: Map<string, V>, key: string): V | undefined {
+  const value = cache.get(key);
+  if (!value) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+function archiveCacheSet<V extends { bytes: number }>(
+  cache: Map<string, V>, key: string, value: V, maxEntries: number, maxBytes: number, totalBytes: number
+): number {
+  const prior = cache.get(key);
+  if (prior) { totalBytes -= prior.bytes; cache.delete(key); }
+  if (value.bytes > maxBytes) return totalBytes;
+  cache.set(key, value);
+  totalBytes += value.bytes;
+  while (cache.size > maxEntries || totalBytes > maxBytes) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    totalBytes -= cache.get(oldestKey)!.bytes;
+    cache.delete(oldestKey);
+  }
+  return totalBytes;
+}
 
 /** Reuses the ingestor's parser and normalizer; it never acquires language or refits learned state. */
 export async function readWikipediaArchiveBlob(archiveValue: unknown, referenceValue: unknown,
@@ -217,10 +272,7 @@ async function reconstructWikipediaArchiveBlob(archiveValue: unknown, referenceV
     || reference.transformId !== `${WIKIPEDIA_SURFACE_TRANSFORM}+redact-secrets`) {
     throw new Error("invalid retained Wikipedia archive reference");
   }
-  let release!: () => void;
-  const previous = archiveDecodeQueue;
-  archiveDecodeQueue = new Promise<void>(resolve => { release = resolve; });
-  await previous;
+  const release = await acquireArchiveDecode();
   try {
     // Canonical article reads prove their exact consumed bytes below. The multi-gigabyte dump and its
     // ingestion index are locators, not additional consumed evidence; auditing those belongs to the
@@ -231,9 +283,11 @@ async function reconstructWikipediaArchiveBlob(archiveValue: unknown, referenceV
     }
     const blockKey = `${archive.manifest.sourceSetDigest}:${reference.blockOffset}:${reference.blockEnd}:${archive.maxBlockBytes}`;
     const pageKey = `${blockKey}:${reference.pageId}:${reference.revisionId}:${archive.maxArticleChars}:${reference.transformId}`;
-    if (archivePageCache?.key !== pageKey) {
+    const cachedPage = archiveCacheGet(archivePageCache, pageKey);
+    if (!cachedPage) {
       let xml: string;
-      if (archiveBlockCache?.key === blockKey) xml = archiveBlockCache.xml;
+      const cachedBlock = archiveCacheGet(archiveBlockCache, blockKey);
+      if (cachedBlock) xml = cachedBlock.xml;
       else if (remoteDump) {
         // Remote reconstruction (item 16): fetch exactly the indexed block
         // over HTTP Range with the pinned ETag, then decode in memory. The
@@ -248,7 +302,9 @@ async function reconstructWikipediaArchiveBlob(archiveValue: unknown, referenceV
         xml = await readCompressedBlock(
           archive.manifest.inputs.dump.path, reference.blockOffset, reference.blockEnd, archive.python, archive.maxBlockBytes);
       }
-      archiveBlockCache = xml.length * 2 <= 32 * 1024 * 1024 ? { key: blockKey, xml } : undefined;
+      archiveBlockCacheBytes = archiveCacheSet(archiveBlockCache, blockKey,
+        { xml, bytes: xml.length * 2 }, ARCHIVE_BLOCK_CACHE_MAX_ENTRIES,
+        ARCHIVE_BLOCK_CACHE_MAX_BYTES, archiveBlockCacheBytes);
       let selected: ParsedWikiPage | undefined;
       for (const pageXml of drainPages(xml)) {
         const revisionStart = pageXml.indexOf("<revision>");
@@ -259,16 +315,18 @@ async function reconstructWikipediaArchiveBlob(archiveValue: unknown, referenceV
         break;
       }
       if (!selected) throw new Error("Wikipedia archive page is absent from its indexed block");
-      const decoded = { key: pageKey, original: Buffer.from(selected.rawText, "utf8"),
-        evidence: Buffer.from(redactSecretsWithMap(selected.text).text, "utf8") };
-      archivePageCache = decoded.original.length + decoded.evidence.length <= 16 * 1024 * 1024 ? decoded : undefined;
+      const decoded = { original: Buffer.from(selected.rawText, "utf8"),
+        evidence: Buffer.from(redactSecretsWithMap(selected.text).text, "utf8"), bytes: 0 };
+      decoded.bytes = decoded.original.length + decoded.evidence.length;
+      archivePageCacheBytes = archiveCacheSet(archivePageCache, pageKey, decoded,
+        ARCHIVE_PAGE_CACHE_MAX_ENTRIES, ARCHIVE_PAGE_CACHE_MAX_BYTES, archivePageCacheBytes);
       if (contentHash === undefined && !await wikipediaInputSourcesStillMatch(archive.manifest,
         { verificationCache: options.verificationCache })) {
         throw new Error("retained Wikipedia archive changed during reconstruction");
       }
       return verifiedContent(decoded[reference.representation]);
     }
-    return verifiedContent(archivePageCache[reference.representation]);
+    return verifiedContent(cachedPage[reference.representation]);
   } finally {
     release();
   }
@@ -835,7 +893,9 @@ function wikiPageFile(page: ParsedWikiPage, corpus: ResolvedWikipediaCorpus, pag
 }
 
 /** Page structure is persisted once on the source version; a span's provenance carries the page's identity, not its link list. */
-export const WIKI_PAGE_STRUCTURE_KEYS = ["links", "structure", "originalStructure", "normalization"] as const;
+// dumpPath/indexPath are corpus-level constants persisted on the source
+// version; repeating absolute local paths on every span is pure duplication.
+export const WIKI_PAGE_STRUCTURE_KEYS = ["links", "structure", "originalStructure", "normalization", "dumpPath", "indexPath"] as const;
 
 export function spanProvenanceMetadata(metadata: unknown): Record<string, unknown> {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return {};

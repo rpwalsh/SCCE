@@ -39,8 +39,9 @@ export async function auditStorageAmplification(client, schema, scope = 'Unspeci
       language_units: ['metadata_json', 'features', 'competence_vector', 'evidence_set_id', 'information_label_id'],
       language_unit_evidence_sets: ['evidence_ids'],
       language_unit_information_labels: ['information_label'],
-      graph_nodes: ['representation_json', 'features', 'evidence_ids', 'metadata_json', 'information_label'],
-      graph_edges: ['features', 'evidence_ids', 'temporal_scope', 'metadata_json', 'information_label']
+      graph_nodes: ['representation_json', 'features', 'evidence_ids', 'metadata_json', 'information_label_id', 'type_key'],
+      graph_edges: ['temporal_scope', 'metadata_json', 'information_label_id', 'source_key', 'target_key', 'relation_key'],
+      graph_terms: ['term']
     })) {
       const selected = candidates.filter(column => available.has(`${name}.${column}`));
       if (!selected.length) continue;
@@ -60,11 +61,12 @@ export async function auditStorageAmplification(client, schema, scope = 'Unspeci
       (SELECT jsonb_object_agg(key,octet_length(value::text)) FROM jsonb_each(
         CASE WHEN jsonb_typeof(pattern_json)='object' THEN pattern_json ELSE '{}'::jsonb END)) AS member_rendered_bytes
       FROM largest ORDER BY pg_column_size(pattern_json) DESC,id`);
-    report.nodeKinds = await rows(`SELECT type_id,representation_json->>'schema' AS schema,count(*)::text AS rows,
-      sum(pg_column_size(representation_json))::text AS stored_representation_bytes,
-      sum(pg_column_size(features))::text AS stored_feature_bytes,
-      sum(pg_column_size(evidence_ids))::text AS stored_evidence_id_bytes
-      FROM ${table('graph_nodes')} GROUP BY 1,2 ORDER BY sum(pg_column_size(representation_json)) DESC`);
+    report.nodeKinds = await rows(`SELECT term.term AS type_id,node.representation_json->>'schema' AS schema,count(*)::text AS rows,
+      sum(pg_column_size(node.representation_json))::text AS stored_representation_bytes,
+      sum(pg_column_size(node.features))::text AS stored_feature_bytes,
+      sum(pg_column_size(node.evidence_ids))::text AS stored_evidence_id_bytes
+      FROM ${table('graph_nodes')} node JOIN ${table('graph_terms')} term ON term.id=node.type_key
+      GROUP BY 1,2 ORDER BY sum(pg_column_size(node.representation_json)) DESC`);
     report.unitSourceMetadata = await rows(`SELECT metadata_json->>'sourceSystem' AS source_system,
       count(*)::text AS rows,sum(pg_column_size(metadata_json))::text AS metadata_stored_bytes,
       sum(CASE WHEN metadata_json ? 'sourceMetadata' THEN octet_length((metadata_json->'sourceMetadata')::text) ELSE 0 END)::text AS source_metadata_rendered_bytes

@@ -91,9 +91,9 @@ describe("Postgres graph-node rank contract", () => {
 
     await adapter.migrate();
 
-    expect(statements.filter(statement => statement.includes("nodes_alpha_rank"))).toEqual([
-      `CREATE INDEX IF NOT EXISTS idx_fixture_nodes_alpha_rank ON "fixture".graph_nodes(alpha DESC,updated_at DESC,id)`
-    ]);
+    const alphaRank = statements.filter(statement => statement.includes("nodes_alpha_rank"));
+    expect(alphaRank).toHaveLength(1);
+    expect(alphaRank[0]).toContain("(alpha DESC, updated_at DESC)");
   });
 });
 

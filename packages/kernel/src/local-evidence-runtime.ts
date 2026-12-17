@@ -20,7 +20,7 @@ import { evidenceRetrievalSurface, evidenceWindowText } from "./evidence-retriev
 import { hasSourceBoundSemanticRelation } from "./source-bound-semantic-fact.js";
 import { currentSourcePropositionSurfaces, type SourceBoundRequestProposition } from "./source-construction-request-binding.js";
 import type { SemanticAnswerConstructFact } from "./semantic-answer-construct.js";
-import { collapseSurfaceWhitespace, ensureSurfaceSentence as ensureUnicodeSurfaceSentence, hasUncasedNonLatinLetter, hasUppercaseLetter, splitSurfaceClauses, splitSurfaceSentences, surfaceContainsBoundValue, surfaceUnits, surfaceWords, tidySurfaceText } from "./surface-linguistics.js";
+import { collapseSurfaceWhitespace, ensureSurfaceSentence as ensureUnicodeSurfaceSentence, hasUncasedNonLatinLetter, hasUppercaseLetter, isHeadingSurface, splitSurfaceClauses, splitSurfaceSentences, splitTidySurfaceSentences, surfaceContainsBoundValue, surfaceUnits, surfaceWords, tidySurfaceText } from "./surface-linguistics.js";
 import type {
   ConstructGraph,
   EpistemicForce,
@@ -206,17 +206,47 @@ function anchorBindingTitleScore(span: EvidenceSpan, anchors: readonly string[],
  * so it hid at most 5,536 characters from 0.3% of the corpus while the spans it truncated are the long book
  * chunks this test exists to search. Pure.
  */
+/**
+ * The use the source was admitted for, read from the admission context the
+ * span carries. Material admitted as a learned prior (the interaction
+ * corpus: dialogue transcripts ingested to teach request forms and
+ * language) or language-only is not direct evidence for a factual claim,
+ * whatever its sentences happen to mention. Measured live on the
+ * activated SimpleWiki brain (2026-12-17): dialogue spans answered
+ * "Who wrote Pride and Prejudice?" with another dialogue question,
+ * the hexagon question with a wine-cork question, and minutes-in-a-week
+ * with running advice, because their sentences carried coverage units
+ * and outranked (or replaced) encyclopedic evidence. A learned-prior
+ * span may still be quoted when the request near-duplicates it or the
+ * owner explicitly bound it as context; it never certifies a factual
+ * answer on its own. Pure.
+ */
+export function evidenceIntendedUse(span: EvidenceSpan): string {
+  const trust = jsonRecord(span.trustVector);
+  const admission = jsonRecord(trust.admission);
+  const context = jsonRecord(admission.context);
+  if (typeof context.intendedUse === "string") return context.intendedUse;
+  const provenance = jsonRecord(span.provenance);
+  const provenanceContext = jsonRecord(jsonRecord(provenance.admission).context);
+  return typeof provenanceContext.intendedUse === "string" ? provenanceContext.intendedUse : "";
+}
+
+export function isLearnedPriorEvidence(span: EvidenceSpan): boolean {
+  const intendedUse = evidenceIntendedUse(span);
+  return intendedUse === "learned_prior" || intendedUse === "language_only";
+}
+
 function spanCarriesAnsweringSentence(span: EvidenceSpan, requestText: string, coverageUnits: readonly string[], closedClassWords?: ReadonlySet<string>): boolean {
-  if (!coverageUnits.length) return false;
-  // Only where relevance ranking has nothing to rank on.
-  //
-  // An article's identity IS its title, so the title and opening-block priors already carry which chunk answers,
-  // and the lead states the standing fact anaphorically -- a chunk deeper in the article that happens to repeat
-  // the request's relation word must not be promoted over it. A source that names itself gives those priors no
-  // information at all: every one of Moby Dick's 699 chunks is equally "the source the request named". This
-  // ordering is for that population, and it is inert on a pool of articles, which is 21,915 of the corpus's
-  // 23,421 sources -- so it also does not spend the scan on them.
-  if (!evidenceIdentityBeyondTitle(span)) return false;
+  if (!coverageUnits.length || isLearnedPriorEvidence(span)) return false;
+  // Titled articles are scanned too. The earlier exemption assumed the title
+  // and opening-block priors already carry which chunk answers, but measured
+  // on the activated SimpleWiki brain (2026-12-17) they do not: the Paris
+  // article's lead states the capital of France while admission kept only
+  // France/Capital-titled spans, and the Gold article's lead states its
+  // chemical symbol while admission kept only the Symbol article. A span
+  // whose own sentence passes the mouth's answerhood gate is the floor every
+  // other prior must not bury; the gate itself (subject + relation carriage)
+  // is what keeps a chunk that merely repeats a relation word from counting.
   // Sentence granularity, never span. A whole-span front-matter guard stood here and it cost a real answer: a
   // Gutenberg book's opening block holds the licence, the chapter index AND the first page of the work, so
   // refusing the block refused "Dorothy lived in the midst of the great Kansas prairies, with Uncle Henry" --
@@ -227,14 +257,112 @@ function spanCarriesAnsweringSentence(span: EvidenceSpan, requestText: string, c
   const text = String(span.text ?? span.textPreview ?? "");
   if (!text) return false;
   const coverageOptions = { relationRequired: true, languageClosedClassWords: closedClassWords };
-  if (!answerCoversRequest([text], span, coverageUnits, requestText, coverageOptions)) return false;
+  // The whole-span test is a monotone precheck, not a surface: it is exempt
+  // from answerhood's sentence-scale length cap by construction here, since
+  // a span longer than the cap would fail it for size alone.
+  if (text.length <= 800 && !answerCoversRequest([text], span, coverageUnits, requestText, coverageOptions)) return false;
   return splitSurfaceSentences(text)
     .some(sentence => answerCoversRequest([sentence], span, coverageUnits, requestText, coverageOptions));
 }
 
+/**
+ * The coverage shape of a span's best sentence: coverage units carried,
+ * request units carried, adjacent pairs, unqualified carriage. Request
+ * carriage counts units the learned closed class discounted as
+ * scaffolding -- "largest" ranks into this corpus's closed class, so
+ * coverage alone cannot tell Jupiter's lead from Planet's name list,
+ * but the sentence carrying the discounted unit is the one predicating
+ * the asked relation. Pure.
+ */
+function bestSentenceCoverageShape(
+  span: EvidenceSpan,
+  coverageUnits: readonly string[],
+  requestUnits: ReadonlySet<string>,
+  closedClassWords?: ReadonlySet<string>
+): { carried: number; requestCarried: number; adjacency: number; proximity: number; unqualified: number } {
+  let best = { carried: 0, requestCarried: 0, adjacency: 0, proximity: 0, unqualified: 0 };
+  const shapeUnits = [...requestUnits].filter(unit => [...unit].length >= 4);
+  for (const sentence of splitSurfaceSentences(String(span.text ?? span.textPreview ?? ""))) {
+    const units = sentenceComparisonUnits(sentence);
+    if (!units.length) continue;
+    const carried = coverageUnits.filter(unit =>
+      units.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit))).length;
+    if (!carried) continue;
+    const shape = {
+      carried,
+      requestCarried: shapeUnits.filter(unit =>
+        units.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit))).length,
+      adjacency: coverageAdjacencyPairs(units, coverageUnits),
+      // Clause-distance carriage: "the capital city of France" predicates
+      // capital of France three units apart; "king of France in 987, he
+      // again made Paris his capital" merely co-occurs them eight apart
+      // in a history clause. Adjacency alone ties both at zero, and the
+      // predication-about-anchor preference then demoted the Paris lead
+      // for the Hugh Capet sentence (live phase J, 2026-12-17).
+      proximity: coverageProximityPairs(units, coverageUnits, 3),
+      // Unqualified carriage over request units, not only coverage units:
+      // "second largest planet" and "third largest planet" tie Jupiter's
+      // lead on coverage shape because the closed class discounted
+      // "largest" -- the qualifier on the discounted unit is the
+      // discriminator (live 2026-12-17, Saturn then Uranus answered).
+      unqualified: unqualifiedCoverageUnits(units, shapeUnits, requestUnits, closedClassWords)
+    };
+    if (shape.carried > best.carried
+      || (shape.carried === best.carried && shape.requestCarried > best.requestCarried)
+      || (shape.carried === best.carried && shape.requestCarried === best.requestCarried && shape.adjacency > best.adjacency)
+      || (shape.carried === best.carried && shape.requestCarried === best.requestCarried
+        && shape.adjacency === best.adjacency && shape.proximity > best.proximity)
+      || (shape.carried === best.carried && shape.requestCarried === best.requestCarried
+        && shape.adjacency === best.adjacency && shape.proximity === best.proximity
+        && shape.unqualified > best.unqualified)) {
+      best = shape;
+    }
+  }
+  return best;
+}
+
 /** The same sentence-level answerhood used to rank source evidence, before choosing a retrieval slice. */
 export function sourceBodyAnswersRequest(span: EvidenceSpan, requestText: string, closedClassWords: ReadonlySet<string>): boolean {
-  return spanCarriesAnsweringSentence(span, requestText, requestAnswerhoodCoverageUnits(requestText, closedClassWords), closedClassWords);
+  const coverageUnits = requestAnswerhoodCoverageUnits(requestText, closedClassWords);
+  // One shared unit is a mention, not an answer: a conversational request
+  // whose only content unit is "going" admitted a chapter sentence carrying
+  // "going" (wrong-topic admission, measured live 2026-09-16). The floor
+  // exists for requests that name a subject and a relation.
+  if (coverageUnits.length < 2) return false;
+  return spanCarriesAnsweringSentence(span, requestText, coverageUnits, closedClassWords);
+}
+
+export interface EvidenceCoverageShape {
+  carried: number;
+  requestCarried: number;
+  adjacency: number;
+  proximity: number;
+  unqualified: number;
+}
+
+/**
+ * The carriage shape evidence ranking assigns one span for a request, so
+ * callers that pin a span ahead of the ranking (the titled-opening rescue)
+ * can tell whether the pin would displace a strictly better-shaped span
+ * from the two-span proof window. Zero shape when the span carries no
+ * answering sentence. Pure.
+ */
+export function evidenceCoverageShape(
+  text: string,
+  span: EvidenceSpan,
+  closedClassWords: ReadonlySet<string>
+): EvidenceCoverageShape {
+  const coverageUnits = requestAnswerhoodCoverageUnits(text, closedClassWords);
+  if (coverageUnits.length < 2 || !spanCarriesAnsweringSentence(span, text, coverageUnits, closedClassWords)) {
+    return { carried: 0, requestCarried: 0, adjacency: 0, proximity: 0, unqualified: 0 };
+  }
+  return bestSentenceCoverageShape(span, coverageUnits, new Set(requestUnitsFromText(text)), closedClassWords);
+}
+
+/** Lexicographic shape order, matching evidence ranking. Pure. */
+export function compareEvidenceCoverageShape(a: EvidenceCoverageShape, b: EvidenceCoverageShape): number {
+  return a.carried - b.carried || a.requestCarried - b.requestCarried
+    || a.adjacency - b.adjacency || a.proximity - b.proximity || a.unqualified - b.unqualified;
 }
 
 function requestAnswerhoodCoverageUnits(text: string, closedClassWords: ReadonlySet<string>): string[] {
@@ -322,9 +450,29 @@ export function evidenceForRequest(
   // carries an answering sentence, or every one does, the term is equal for every pair and the order below is
   // exactly the order that was there before. No weight is added to the score for the same reason -- a chunk that
   // answers is not "more relevant", it is the only kind of chunk the mouth can speak from at all.
+  //
+  // Among answering spans, binary answerhood does not discriminate enough:
+  // measured live (2026-12-17), eight spans "answered" the largest-planet
+  // question and relevance kept Planet + Mercury in the two-span proof
+  // pool while Jupiter's lead ranked below them; Indian Ocean + Mauna Loa
+  // likewise displaced the Pacific lead. The proof pool is two spans, so
+  // ranking IS selection. Answering spans therefore order by the shape
+  // of their best sentence first -- coverage units carried, adjacent
+  // coverage pairs ("largest planet", "largest ocean"), unqualified
+  // carriage (not "third largest", not "eight planets") -- and only then
+  // by relevance score. Preferences, never exclusions.
+  const requestUnitSetForShape = new Set(orderedRequestUnits);
   const rows = scoredRows
-    .map(row => ({ ...row, answering: spanCarriesAnsweringSentence(row.span, text, coverageUnits, closedClassWords) }))
-    .sort((a, b) => Number(b.answering) - Number(a.answering) || b.score - a.score || b.span.alpha - a.span.alpha || String(a.span.id).localeCompare(String(b.span.id)));
+    .map(row => {
+      const answering = spanCarriesAnsweringSentence(row.span, text, coverageUnits, closedClassWords);
+      const shape = answering ? bestSentenceCoverageShape(row.span, coverageUnits, requestUnitSetForShape, closedClassWords)
+        : { carried: 0, requestCarried: 0, adjacency: 0, proximity: 0, unqualified: 0 };
+      return { ...row, answering, ...shape };
+    })
+    .sort((a, b) => Number(b.answering) - Number(a.answering)
+      || b.carried - a.carried || b.requestCarried - a.requestCarried
+      || b.adjacency - a.adjacency || b.proximity - a.proximity || b.unqualified - a.unqualified
+      || b.score - a.score || b.span.alpha - a.span.alpha || String(a.span.id).localeCompare(String(b.span.id)));
   // Reported, never inferred: whether the test ran at all, how many spans it admitted, and whether it actually
   // moved the lead. A pass that silently degrades to the old order must not look like one that decided something.
   traceEvent((globalThis as { __sccTrace?: Parameters<typeof traceEvent>[0] }).__sccTrace, {
@@ -516,7 +664,7 @@ export function sessionOwnerObservationSurface(text: string, typedState?: JsonVa
 }
 
 
- function endsWithUnicodeQuestionMark(text: string): boolean {
+export function endsWithUnicodeQuestionMark(text: string): boolean {
   const symbols = [...text.trim()];
   for (let index = symbols.length - 1; index >= 0; index--) {
     const symbol = symbols[index] ?? "";
@@ -713,7 +861,7 @@ export function proposeSourceExactEvidenceAnswer(input: {
     // construction, so whatever wins here survives excerpt verification
     // unchanged. The owner span already bounds the source scan.
     const tidySpanText = tidySurfaceText(span.text);
-    let sentences = splitSurfaceSentences(tidySpanText);
+    let sentences = splitTidySurfaceSentences(span.text);
     // Splitter mismatch guard: inject the
     // near-duplicate gate's matching sentences when verbatim-preserving.
     if (proposeSequences.length) {
@@ -826,7 +974,7 @@ export function proposeSourceExactEvidenceAnswer(input: {
     // Heading/list clozes duplicate real but short surfaces ("== Cultural impact ==").
     // Serialized apparatus is never a candidate answer. Measured at sentence granularity, never at span
     // granularity: an article whose span also holds a results table keeps its prose lead.
-    .filter(row => !isHeadingOnlySurface(row.sentence)
+    .filter(row => !isHeadingSurface(row.sentence)
       && (row.nearDuplicate || row.suppliesBoundValue || !endsWithUnicodeQuestionMark(row.sentence))
       && !cliticOpeningFragment(row.sentence) && !isStructuralResidueSurface(row.sentence))
     // The duplicated sentence outranks everything: a unit-rich table blob
@@ -845,11 +993,11 @@ export function proposeSourceExactEvidenceAnswer(input: {
   const relationRequired = input.closedClassWords !== undefined;
   const covers = (row: { sentence: string; span: EvidenceSpan; nearDuplicate: boolean }) =>
     row.nearDuplicate || input.explicitContextEvidenceIds?.has(String(row.span.id)) === true
-      || (!relationRequired ? evidenceTopicMatchesRequest([row.sentence], row.span, coverageUnits, input.requestText)
+      || (!isLearnedPriorEvidence(row.span) && (!relationRequired ? evidenceTopicMatchesRequest([row.sentence], row.span, coverageUnits, input.requestText)
       : answerCoversRequest([row.sentence], row.span, coverageUnits, input.requestText, {
         relationRequired, languageClosedClassWords: input.functionSymbols,
         boundValues: input.boundValueEvidenceIds?.has(String(row.span.id)) ? input.boundValues : []
-      }));
+      })));
   // A request that names its subject and asks nothing else is answered by the subject's own opening sentence when
   // a titled source has one: an encyclopedic lead predicates about its subject by construction, even when it names
   // the subject in a longer form the anchor test cannot see ("Augusta Ada King, Countess of Lovelace ... also known
@@ -882,7 +1030,13 @@ export function proposeSourceExactEvidenceAnswer(input: {
     const units = memoizedSurfaceUnits(row.sentence).map(stripOuterPriorSeparators);
     return relationRankUnits.filter(unit => units.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit))).length;
   };
-  const covering = !openingRow ? rows.slice(0, ANCHOR_PREDICATION_RERANK_LIMIT).filter(covers) : [];
+  // The rerank window must reach past the relevance head: the answering
+  // sentence of a category question ("Jupiter is ... the largest planet
+  // in the Solar System") can sit below eight lexically denser sentences
+  // that merely repeat the category, and a window that never sees it
+  // cannot prefer it (measured live, 2026-12-17). Covers() is memoized
+  // unit work; 64 rows bounds it.
+  const covering = !openingRow ? rows.slice(0, Math.max(ANCHOR_PREDICATION_RERANK_LIMIT, 64)).filter(covers) : [];
   // A unitless sentence cannot certify a request's typed quantity at proof time, so it is not generated ahead of one that can.
   const requestQuantityUnits = compiledQuantityUnits(input.requestText).filter(unit => coverageUnits.some(content => requestUnitMatchesSurface(content, unit)));
   const valueTyped = requestQuantityUnits.length
@@ -891,13 +1045,105 @@ export function proposeSourceExactEvidenceAnswer(input: {
   const valueBound = covering.filter(row => row.suppliesBoundValue);
   const typedCovering = valueBound.length ? valueBound : valueTyped.length ? valueTyped : covering;
   const fullestCoverage = Math.max(0, ...typedCovering.map(relationCoverage));
-  const fullest = typedCovering.filter(row => relationCoverage(row) === fullestCoverage);
+  const fullestAll = typedCovering.filter(row => relationCoverage(row) === fullestCoverage);
+  // Equal relation carriage still separates by predication shape: adjacent
+  // coverage pairs and unqualified carriage. "Jupiter is ... the largest
+  // planet in the Solar System" and "There are eight planets in the Solar
+  // System" carry the same relation units; only the first predicates the
+  // superlative of the category, and "eight" qualifies the second. The
+  // Pacific lead likewise beats "third largest ocean". Preferences only:
+  // a strictly better shape wins, ties keep the order below.
+  const shapeOf = (row: { sentence: string }) => {
+    const units = sentenceComparisonUnits(row.sentence);
+    return {
+      requestCarried: [...requestUnits].filter(unit => [...unit].length >= 4
+        && units.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit))).length,
+      adjacency: coverageAdjacencyPairs(units, coverageUnits),
+      proximity: coverageProximityPairs(units, coverageUnits, 3),
+      unqualified: unqualifiedCoverageUnits(units,
+        [...requestUnits].filter(unit => [...unit].length >= 4), requestUnits, input.functionSymbols)
+    };
+  };
+  const bestRequestCarried = Math.max(0, ...fullestAll.map(row => shapeOf(row).requestCarried));
+  const requestFullest = fullestAll.filter(row => shapeOf(row).requestCarried === bestRequestCarried);
+  const bestAdjacency = Math.max(0, ...requestFullest.map(row => shapeOf(row).adjacency));
+  const adjacentFullest = requestFullest.filter(row => shapeOf(row).adjacency === bestAdjacency);
+  // Clause-distance carriage next: the Paris lead's "capital city of
+  // France" (three units) over the Hugh Capet history sentence's distant
+  // co-occurrence (eight), which the widened rerank window admitted and
+  // predication-about-anchor then preferred (live phase J, 2026-12-17).
+  const bestProximity = Math.max(0, ...adjacentFullest.map(row => shapeOf(row).proximity));
+  const proximateFullest = adjacentFullest.filter(row => shapeOf(row).proximity === bestProximity);
+  const bestUnqualified = Math.max(0, ...proximateFullest.map(row => shapeOf(row).unqualified));
+  const fullest = proximateFullest.filter(row => shapeOf(row).unqualified === bestUnqualified);
+  traceEvent((globalThis as { __sccTrace?: Parameters<typeof traceEvent>[0] }).__sccTrace, {
+    stage: "local_evidence.proposal_shape",
+    label: "kernel.turn",
+    counts: { covering: covering.length, fullest: fullest.length },
+    support: {
+      coverageUnits: coverageUnits.slice(0, 8),
+      rows: fullestAll.slice(0, 8).map(row => ({
+        index: row.index,
+        title: evidenceTitle(row.span),
+        ...shapeOf(row),
+        head: row.sentence.slice(0, 80)
+      }))
+    }
+  });
   const predicating = anchored.anchors.length
     ? fullest.filter(row => sentencePredicatesAboutAnchors(row.sentence, anchored.anchors))
     : [];
   const openingFirst = (list: typeof rows) => [...list.filter(row => documentLeadSpan(row.span)), ...list.filter(row => !documentLeadSpan(row.span))];
-  const selected = openingRow ?? openingFirst(predicating)[0] ?? openingFirst(fullest)[0] ?? rows.find(covers);
-  if (!selected) return undefined;
+  let selected = openingRow ?? openingFirst(predicating)[0] ?? openingFirst(fullest)[0] ?? rows.find(covers);
+  // A fact and its qualifier often sit in adjacent sentences: the speed of
+  // light's value ("It is exactly 299792458 m/s by definition") carries
+  // neither "vacuum" nor "approximately", and the vacuum sentence carries no
+  // value, so single-sentence answerhood either declines or speaks the
+  // qualifier without the fact (measured live, SimpleWiki brain,
+  // 2026-12-17). A contiguous pair from one span is the smallest surface
+  // that can carry both; contiguity is the coherence guarantee, as with the
+  // enumeration window below. The pair only stands in when no single
+  // sentence covers.
+  let pairSentences: string[] | undefined;
+  const pairCovers = (span: EvidenceSpan, pair: string[]) => isLearnedPriorEvidence(span)
+    && input.explicitContextEvidenceIds?.has(String(span.id)) !== true
+    ? false
+    : relationRequired
+    ? answerCoversRequest(pair, span, coverageUnits, input.requestText, {
+      relationRequired, languageClosedClassWords: input.functionSymbols, valueBearingPair: true,
+      boundValues: input.boundValueEvidenceIds?.has(String(span.id)) ? input.boundValues : []
+    })
+    : evidenceTopicMatchesRequest(pair, span, coverageUnits, input.requestText);
+  const coveringPair = (span: EvidenceSpan): string[] | undefined => {
+    const sentences = splitTidySurfaceSentences(span.text)
+      .filter(sentence => Boolean(sentence.trim()) && !isHeadingSurface(sentence)
+        && !endsWithUnicodeQuestionMark(sentence) && !cliticOpeningFragment(sentence));
+    const coveringPairs: Array<{ pair: string[]; index: number; quantity: boolean }> = [];
+    for (let index = 0; index + 1 < sentences.length; index += 1) {
+      const pair = [sentences[index]!, sentences[index + 1]!];
+      if (pairCovers(span, pair)) {
+        coveringPairs.push({ pair, index, quantity: /\p{Number}{2,}|\p{Number}[.,]\p{Number}/u.test(pair.join(" ")) });
+      }
+    }
+    // The pair carrying the measured value outranks an earlier pair that
+    // merely names the qualifier ("denoted by c 0 especially in vacuum"
+    // before "exactly 299792458 m/s ... travels at this speed in a vacuum").
+    coveringPairs.sort((left, right) => Number(right.quantity) - Number(left.quantity) || left.index - right.index);
+    return coveringPairs[0]?.pair;
+  };
+  if (!selected) {
+    for (const span of evidence) {
+      const pair = coveringPair(span);
+      if (!pair) continue;
+      pairSentences = pair;
+      selected = {
+        span, sentence: pair.join(" "), index: 0, suppliesBoundValue: false,
+        nearDuplicate: false, score: 0
+      } as typeof rows[number];
+      break;
+    }
+    if (!selected) return undefined;
+  }
   // Learned response-form sentence budget (lexical-gap fix for
   // enumeration-shaped requests): a request like "list the main characters
   // of X" names things the source expresses only as instances (names and
@@ -925,9 +1171,9 @@ export function proposeSourceExactEvidenceAnswer(input: {
   const focusedSentence = !selected.nearDuplicate && anchored.anchors.length > 0 && !titleAnswersRequest
     ? anchorFocusedAnswerSurface(selected.sentence, anchored.anchors, evidenceTitle(selected.span))
     : selected.sentence;
-  let answerSentences = [focusedSentence && selected.sentence.includes(focusedSentence)
+  let answerSentences = pairSentences ?? [focusedSentence && selected.sentence.includes(focusedSentence)
     && covers({ ...selected, sentence: focusedSentence }) ? focusedSentence : selected.sentence];
-  if (sentenceBudget > 1) {
+  if (!pairSentences && sentenceBudget > 1) {
     // The window is built in tidySurfaceText space -- the exact space
     // mouth.ts's source-excerpt verification compares answers to evidence
     // text in -- and self-verified as a substring before use, so the
@@ -937,7 +1183,7 @@ export function proposeSourceExactEvidenceAnswer(input: {
     // single-sentence behavior rather than shipping an unverifiable
     // surface.
     const tidySpan = tidySurfaceText(selected.span.text);
-    const tidySentences = splitSurfaceSentences(tidySpan).filter(sentence => Boolean(sentence.trim()) && !isHeadingOnlySurface(sentence));
+    const tidySentences = splitTidySurfaceSentences(selected.span.text).filter(sentence => Boolean(sentence.trim()) && !isHeadingSurface(sentence));
     const matchIndex = tidySentences.findIndex(sentence =>
       sentence.includes(selected.sentence) || selected.sentence.includes(sentence));
     const start = selected.index <= 1 || matchIndex <= 1
@@ -957,7 +1203,7 @@ export function proposeSourceExactEvidenceAnswer(input: {
     : sentenceNamesRequestSubject(surface, input.requestText);
   if (answerSentences.length === 1 && !sourceNamesSubject(answerSentences[0]!)) {
     const tidySpan = tidySurfaceText(selected.span.text);
-    const tidySentences = splitSurfaceSentences(tidySpan);
+    const tidySentences = splitTidySurfaceSentences(selected.span.text);
     const matchIndex = tidySentences.findIndex(sentence => sentence.includes(selected.sentence) || selected.sentence.includes(sentence));
     const preceding = matchIndex > 0 ? tidySentences[matchIndex - 1] : undefined;
     if (preceding && sourceNamesSubject(preceding) && isProseSentence(preceding)) {
@@ -1161,7 +1407,7 @@ export function requestLeadingScaffoldingUnit(requestText: string, closedClassWo
 function precedingSentenceContext(span: EvidenceSpan, answeringText: string): string {
   const tidyAnswer = tidySurfaceText(answeringText).trim();
   if (!tidyAnswer) return "";
-  const spanSentences = splitSurfaceSentences(tidySurfaceText(String(span.text ?? span.textPreview ?? "")));
+  const spanSentences = splitTidySurfaceSentences(String(span.text ?? span.textPreview ?? ""));
   const index = spanSentences.findIndex(sentence => {
     if (!sentence) return false;
     const probeLength = Math.min(sentence.length, tidyAnswer.length, 40);
@@ -1194,9 +1440,20 @@ export function answerCoversRequest(
     languageClosedClassWords?: ReadonlySet<string>;
     /** Values this turn RESOLVED for the request's relation, passed only for the spans the binding was verified in. */
     boundValues?: readonly string[];
+    /** A contiguous pair carrying a numeric value may miss the framing unit on one carried relation unit. */
+    valueBearingPair?: boolean;
   } = {}
 ): boolean {
   if (requestText && options.relationRequired && sentences.length > 0 && sentences.every(endsWithUnicodeQuestionMark)
+    && !(options.boundValues ?? []).some(value => sentences.some(sentence => surfaceContainsBoundValue(sentence, value)))) return false;
+  // A list/table blob the sentence splitter could not break hoovers up unit
+  // overlap from everything it swallowed: the Canton disambiguation list
+  // (1,123 chars, "Cantons of France" ... "Welsh capital") covered the
+  // capital of France and outranked the Paris lead (measured live,
+  // 2026-12-17). Coverage is a sentence-scale relation; a surface longer
+  // than any prose sentence that answers a question is apparatus, not an
+  // answer, unless it carries a value this turn resolved.
+  if (sentences.join(" ").length > 800
     && !(options.boundValues ?? []).some(value => sentences.some(sentence => surfaceContainsBoundValue(sentence, value)))) return false;
   // Answerhood compares request material with source/title material using the same unitization as corpus identity
   // and anchor indexing. In particular, `Moby-Dick` is two identity units (`moby`, `dick`), not one relation token.
@@ -1314,8 +1571,56 @@ export function answerCoversRequest(
   // for -- the Einstein lead answering who his dentist was -- resolve no value and are refused exactly as before.
   const resolvedValueCarried = (options.boundValues ?? []).some(value =>
     surfaceContainsBoundValue(answeringText, value));
-  const relationCarried = missingRelationUnits.length === 0 || resolvedValueCarried;
+  // One uncarried relation unit is request framing the source need not echo
+  // when the sentence already discriminates: it carries at least two other
+  // relation units (or, for a value-bearing contiguous pair, one relation
+  // unit beside the value) and at least two content units in all.
+  // Measured on the activated SimpleWiki brain (2026-12-17): "Its chemical
+  // symbol is Au" declined for want of "represents", and every speed-of-light
+  // sentence declined for want of "approximately" beside "vacuum" -- the
+  // all-units rule vetoed the exact sentence that answers, at corpus scale,
+  // for a framing word no source sentence restates. The fabrications this
+  // gate exists for carry none of the relation (the Einstein lead carries no
+  // "dentist") or miss more than the framing unit, so they stay refused; a
+  // numeric qualifier is never framing and is never the tolerated miss.
+  const carriedRelationUnits = relationUnits.length - missingRelationUnits.length;
+  const carriedContentUnits = answerContentUnits.filter(unit =>
+    relationSentenceUnits.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit))).length;
+  // Framing tolerance needs a bound subject: with no named or source
+  // subject, the missing unit may be the relation head itself -- measured
+  // live (2026-12-17), "The highest point, Lua Makika, is 1477 ft above
+  // sea level" answered the boiling-point-of-water question by carrying
+  // point/sea/level and missing only "boiling". A category question must
+  // carry its whole relation; a subject-bound answer may drop framing
+  // ("represents" beside gold, "year/built" beside the castle clock).
+  const framingUnitTolerated = missingRelationUnits.length === 1
+    && (sourceSubjectUnits.length > 0 || namedGroups.length > 0 || options.valueBearingPair === true)
+    && !/^\p{Number}+$/u.test(missingRelationUnits[0]!)
+    && !missingUnitHidesInFormalIdentifier(answeringText, missingRelationUnits[0]!)
+    && carriedContentUnits >= 2
+    && (carriedRelationUnits >= 2
+      || (options.valueBearingPair === true && carriedRelationUnits >= 1 && /\p{Number}/u.test(answeringText)));
+  const relationCarried = missingRelationUnits.length === 0 || resolvedValueCarried || framingUnitTolerated;
   if (!relationCarried) return false;
+  // A category question names no subject for the source to bind ("Which
+  // ocean is the largest?", "How many minutes are in a full week?"): the
+  // only thing tying the relation to the category is their local
+  // predication. Loose co-occurrence anywhere in one long sentence is a
+  // mention, not a predication -- measured live (2026-12-17), Mauna Loa's
+  // "largest subaerial (from the bottom of the Pacific Ocean) volcano"
+  // answered the largest-ocean question and running advice ("times a
+  // week for at least 30 minutes") answered minutes-in-a-week, while the
+  // Pacific lead's "largest ocean" sat unselected. Where the request
+  // names no subject the corpus recognizes, at least one consecutive
+  // pair of coverage units must stand within clause distance (three
+  // units, either order) in the sentence, as it does in every true
+  // category answer ("largest ocean", "largest planet", "sea level",
+  // "capital city of France"). Named-subject requests are untouched:
+  // they bind by name, not locality.
+  if (!sourceSubjectUnits.length && !namedGroups.length && !resolvedValueCarried
+    && !(options.valueBearingPair === true && /\p{Number}/u.test(answeringText))
+    && answerContentUnits.length >= 2
+    && coverageProximityPairs(sentenceUnits, answerContentUnits, 3) === 0) return false;
   const unitPresentIn = (units: readonly string[]) => (unit: string) => units.some(surfaceUnit => requestUnitMatchesSurface(unit, surfaceUnit));
   // Real prose names its subject once and continues by anaphora ("the mission", omission, a bare pronoun): requiring
   // the literal name in every answering sentence rejected most of an article after its lead. Measured live: "Commander
@@ -1332,9 +1637,16 @@ export function answerCoversRequest(
   // otherwise be satisfied by the relation word itself -- "Their son Eduard was born in Zurich" carries "born",
   // and "born" was inside the anchor, so the sentence counted as naming Einstein.
   const answerSubjectUnits = sourceSubjectUnits.length ? sourceSubjectUnits : subjectUnits;
+  // With no named or source subject, the content units ARE the relation
+  // plus category, and requiring every one in the sentence double-counts
+  // the framing unit the relation gate already tolerated ("point" in
+  // "At sea level, water boils at 100 °C"). Two carried content units --
+  // the same discrimination floor framing tolerance uses -- is the
+  // subject evidence a category question can offer; adjacency above is
+  // what binds them.
   const subjectInAnsweringText = sourceSubjectUnits.length || namedGroups.length
     ? answerSubjectUnits.some(unitPresentIn(sentenceUnits))
-    : answerContentUnits.length > 0 && answerContentUnits.every(unitPresentIn(sentenceUnits));
+    : carriedContentUnits >= Math.min(2, answerContentUnits.length) && answerContentUnits.length > 0;
   // A self-identifying source can bind an anaphoric relation through one of its learned identity units beyond the
   // title (for example, Ahab in a Moby-Dick passage). The title itself is not appended to context: doing so makes a
   // generic sentence such as "The captain was below" look subject-bound merely because the source is titled Pequod.
@@ -1364,6 +1676,70 @@ export function answerCoversRequest(
   const numericQualifiersPresent = answerhoodComparisonUnits(requestText).filter(unit => /^\p{Number}+$/u.test(unit))
     .every(unit => precedingContextUnits().includes(unit));
   return subjectSatisfied && numericQualifiersPresent && relationCarried;
+}
+
+/**
+ * How many consecutive coverage-unit pairs stand adjacent (either order,
+ * stem-matched) in a sentence's units. The local-predication shape that
+ * separates "the largest ocean" from "the largest volcano ... Pacific
+ * Ocean". Pure.
+ */
+export function coverageAdjacencyPairs(sentenceUnits: readonly string[], coverageUnits: readonly string[]): number {
+  return coverageProximityPairs(sentenceUnits, coverageUnits, 1);
+}
+
+/** Consecutive coverage pairs standing within `maxDistance` units of each other in the sentence. Pure. */
+export function coverageProximityPairs(
+  sentenceUnits: readonly string[],
+  coverageUnits: readonly string[],
+  maxDistance: number
+): number {
+  let pairs = 0;
+  for (let index = 0; index + 1 < coverageUnits.length; index += 1) {
+    const left = coverageUnits[index]!;
+    const right = coverageUnits[index + 1]!;
+    const positions = (unit: string) => sentenceUnits
+      .map((surfaceUnit, position) => requestUnitSharesStem(unit, surfaceUnit) ? position : -1)
+      .filter(position => position >= 0);
+    const leftPositions = positions(left);
+    const rightPositions = positions(right);
+    if (leftPositions.some(leftPosition =>
+      rightPositions.some(rightPosition => Math.abs(leftPosition - rightPosition) <= maxDistance))) pairs += 1;
+  }
+  return pairs;
+}
+
+/**
+ * Coverage units the sentence carries unqualified: an occurrence whose
+ * preceding unit is sentence-initial, closed-class, or itself request
+ * material. A coverage unit introduced by foreign content is qualified
+ * by it -- "third largest ocean", "smallest planet", "eight planets" --
+ * and does not state the unqualified relation the request asked about.
+ * Pure.
+ */
+export function unqualifiedCoverageUnits(
+  sentenceUnits: readonly string[],
+  coverageUnits: readonly string[],
+  requestUnits: ReadonlySet<string>,
+  closedClassWords?: ReadonlySet<string>
+): number {
+  let count = 0;
+  for (const coverageUnit of coverageUnits) {
+    const unqualified = sentenceUnits.some((unit, position) => {
+      if (!requestUnitSharesStem(coverageUnit, unit)) return false;
+      const previous = sentenceUnits[position - 1];
+      if (!previous) return true;
+      if (closedClassWords?.has(previous) || requestUnits.has(previous)) return true;
+      return !/^[\p{L}]{3,}$/u.test(previous);
+    });
+    if (unqualified) count += 1;
+  }
+  return count;
+}
+
+/** Sentence units in the comparison space answerhood reads. Pure. */
+export function sentenceComparisonUnits(sentence: string): string[] {
+  return answerhoodComparisonUnits(sentence).map(stripOuterPriorSeparators);
 }
 
 /** Reuse the corpus's dash/space comparison while preserving numeric designations and signs. */
@@ -1439,6 +1815,18 @@ export function requestRelationBeyondSourceIdentity(
     && !identityUnits.some(identityUnit => requestUnitSharesStem(unit, identityUnit)));
 }
 
+
+/** A missing unit that occurs only inside a formal identifier token (path, URN, dotted name) is the asked
+ *  predicate hiding in apparatus, not request framing: "pump alpha log lists route /api/pumps/alpha/control"
+ *  does not state that the route controls the pump. */
+function missingUnitHidesInFormalIdentifier(surface: string, unit: string): boolean {
+  return surface.split(/\s+/u).some(token =>
+    (/[/\\_:`]/u.test(token) || /[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(token))
+    && normalizePriorKey(token).split(/[^\p{L}\p{N}]+/u).filter(Boolean).some(tokenUnit =>
+      requestUnitSharesStem(unit, tokenUnit)
+      || (tokenUnit.length >= 4 && (unit.startsWith(tokenUnit) || tokenUnit.startsWith(unit)))));
+}
+
 /** Whether the evidence bears on the relation the request asks about, rather than only on the subject it names: the
  *  D = 0 test, one span at a time. A surface carrying none of the asked relation supports every candidate value for
  *  it equally, so it distinguishes nothing and is not an answer. Pure. */
@@ -1451,7 +1839,19 @@ export function evidenceDiscriminatesAskedRelation(
   const relationUnits = requestRelationBeyondSourceIdentity(requestText, span, closedClassWords);
   if (!relationUnits.length) return true;
   const surfaceUnits = answerhoodRelationComparisonUnits(surface);
-  return relationUnits.every(unit => surfaceUnits.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit)));
+  const carried = relationUnits.filter(unit => surfaceUnits.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit)));
+  if (carried.length === relationUnits.length) return true;
+  // Same framing tolerance as answerCoversRequest, so the mouth's
+  // discrimination gate does not re-veto what answerhood admitted: one
+  // uncarried framing unit beside at least two carried content units still
+  // discriminates ("chemical symbol is Au" beside "represents"; the
+  // value+vacuum pair beside "approximately").
+  const missing = relationUnits.filter(unit => !carried.includes(unit));
+  const carriedContent = requestContentEvidenceUnits(requestText)
+    .filter(unit => surfaceUnits.some(surfaceUnit => requestUnitSharesStem(unit, surfaceUnit))).length;
+  return missing.length === 1 && !/^\p{Number}+$/u.test(missing[0]!)
+    && !missingUnitHidesInFormalIdentifier(surface, missing[0]!)
+    && carried.length >= 1 && carriedContent >= 2;
 }
 
 /** Whether a sentence names the request's subject itself: every unit of one named anchor is present (by identity or
@@ -2061,21 +2461,27 @@ interface RequestUnitPair {
 const requestUnitPairs = new Map<string, Map<string, RequestUnitPair>>();
 const requestUnitPairOrder: Array<readonly [string, string]> = [];
 let requestUnitPairHead = 0;
-let requestUnitPairGeneration = "";
+let requestUnitPairGenerationA = -1;
+let requestUnitPairGenerationB = -1;
 let matchEvaluations = 0;
 let stemEvaluations = 0;
 let subjectEvaluations = 0;
 const REQUEST_UNIT_MATCH_MEMO_MAX = 200_000;
 
 function requestUnitPair(unit: string, surfaceUnit: string): RequestUnitPair | undefined {
-  const generation = `${learnedAnswerUnitFormsGeneration()}:${sourceLexicalGrammarGeneration()}`;
-  if (generation !== requestUnitPairGeneration) {
+  if (unit.length > 64 || surfaceUnit.length > 64) return undefined;
+  // This runs per unit pair in the admission hot path (millions of calls on
+  // a real turn); compare the two generation counters numerically instead
+  // of allocating a template string to learn nothing changed.
+  const generationA = learnedAnswerUnitFormsGeneration();
+  const generationB = sourceLexicalGrammarGeneration();
+  if (generationA !== requestUnitPairGenerationA || generationB !== requestUnitPairGenerationB) {
     requestUnitPairs.clear();
     requestUnitPairOrder.length = 0;
     requestUnitPairHead = 0;
-    requestUnitPairGeneration = generation;
+    requestUnitPairGenerationA = generationA;
+    requestUnitPairGenerationB = generationB;
   }
-  if (unit.length > 64 || surfaceUnit.length > 64) return undefined;
   let surfaces = requestUnitPairs.get(unit);
   if (!surfaces) { surfaces = new Map(); requestUnitPairs.set(unit, surfaces); }
   const cached = surfaces.get(surfaceUnit);
@@ -2237,12 +2643,6 @@ export function isUnparsedMarkupText(text: string): boolean {
   return /^=+\s*[^=]+\s*=+$/u.test(trimmed) || /^\[\[[^\]]*\]\]$/u.test(trimmed);
 }
 
-/** A heading-only or otherwise markup-only sentence has no claim in it; used where a single sentence is chosen. */
-export function isHeadingOnlySurface(sentence: string): boolean {
-  const trimmed = sentence.trim();
-  return /^=+\s*[^=]+\s*=+\s*$/u.test(trimmed) || /^=+\s*[^=]+$/u.test(trimmed) && trimmed.length < 80;
-}
-
 export function spanIsUnparsedMarkup(span: EvidenceSpan): boolean {
   return isUnparsedMarkupText(String(span.text ?? span.textPreview ?? ""));
 }
@@ -2292,6 +2692,39 @@ export function evidenceTitledForRequestSubject(text: string, spans: readonly Ev
 export type EvidenceIdentityBinding = "none" | "title" | "declaration" | "projection";
 
 /**
+ * Admission predicates are pure functions of a span, the request/anchors
+ * and the corpus/form generations, but the tiered admission asks the same
+ * predicate of the same span under several tiers in one turn. Memoize on
+ * span identity with the generations in the key, so an entry retires
+ * exactly when the signals it was derived from change. Evidence spans are
+ * immutable records; a replaced span is a different object and misses.
+ */
+const spanPredicateMemos = new WeakMap<EvidenceSpan, Map<string, unknown>>();
+const closedClassIdentityIds = new WeakMap<ReadonlySet<string>, number>();
+let closedClassIdentityCounter = 0;
+
+function closedClassIdentityId(closedClassWords?: ReadonlySet<string>): number {
+  if (!closedClassWords) return 0;
+  let id = closedClassIdentityIds.get(closedClassWords) ?? 0;
+  if (!id) {
+    id = ++closedClassIdentityCounter;
+    closedClassIdentityIds.set(closedClassWords, id);
+  }
+  return id;
+}
+
+function spanPredicateMemo<T>(span: EvidenceSpan, key: string, compute: () => T): T {
+  const fullKey = `${corpusIdentityGeneration()}:${learnedAnswerUnitFormsGeneration()}:${sourceLexicalGrammarGeneration()}:${key}`;
+  let memo = spanPredicateMemos.get(span);
+  if (memo?.has(fullKey)) return memo.get(fullKey) as T;
+  const value = compute();
+  if (!memo) { memo = new Map(); spanPredicateMemos.set(span, memo); }
+  if (memo.size >= 256) memo.clear();
+  memo.set(fullKey, value);
+  return value;
+}
+
+/**
  * The one place the identity rule lives: a source binds a request through its title/identity, or -- for a code
  * file, whose identity is its path while the question names a declaration ("Which file defines fooBar?") --
  * through an exact identifier of the request appearing in its body. Requiring the exact identifier keeps that
@@ -2303,6 +2736,17 @@ export type EvidenceIdentityBinding = "none" | "title" | "declaration" | "projec
  * be evidence for a question naming it).
  */
 export function evidenceIdentityBinding(
+  span: EvidenceSpan,
+  requestText: string,
+  closedClassWords?: ReadonlySet<string>,
+  anchors?: readonly string[]
+): EvidenceIdentityBinding {
+  return spanPredicateMemo(span,
+    `identityBinding:${closedClassIdentityId(closedClassWords)}:${anchors?.join("\u0001") ?? ""}:${requestText}`,
+    () => evidenceIdentityBindingUncached(span, requestText, closedClassWords, anchors));
+}
+
+function evidenceIdentityBindingUncached(
   span: EvidenceSpan,
   requestText: string,
   closedClassWords?: ReadonlySet<string>,
@@ -2457,7 +2901,7 @@ function declarableRequestUnit(unit: string, closedClassWords?: ReadonlySet<stri
 
 
  function firstUsefulSentence(span: EvidenceSpan): string {
-  return fastAnswerSentences(sourceTextSurface(evidenceWindowText(span), 0)).find(sentence => Boolean(sentence.trim()) && !isHeadingOnlySurface(sentence)) ?? "";
+  return fastAnswerSentences(sourceTextSurface(evidenceWindowText(span), 0)).find(sentence => Boolean(sentence.trim()) && !isHeadingSurface(sentence)) ?? "";
 }
 
 
@@ -2812,10 +3256,21 @@ export function sourceIdentityAdmissibleEvidenceForRequest(
       admitted.push(...ownerBound.slice(0, 12).map(row => row.span));
     }
   }
-  // A semantic-frame prior cannot exclude a source-owned body that answers the measured request relation.
-  if (closedClassWords?.size && !admitted.some(span => evidenceIdentityBinding(span, requestText, closedClassWords, admissionAnchors) !== "none")) {
+  // A source whose own sentence answers the request is admitted whatever its
+  // title binds. Title identity admitted France/Capital articles for the
+  // capital of France and the Symbol article for gold's chemical symbol,
+  // while the Paris and Gold articles -- whose leads state the answers --
+  // stayed out because their titles match no anchor or lost the primary
+  // anchor to the relation word (measured live, SimpleWiki brain,
+  // 2026-12-17). Suppressing this lane whenever some other span identity-
+  // bound made the wrong article's presence veto the right one. Bounded:
+  // retrieval order, at most eight answering spans join the admitted set;
+  // the sentence gate, not the title, is the discrimination.
+  if (closedClassWords?.size) {
     const admittedIds = new Set(admitted.map(span => String(span.id)));
-    admitted.push(...evidence.filter(span => !admittedIds.has(String(span.id)) && sourceBodyAnswersRequest(span, requestText, closedClassWords)));
+    admitted.push(...evidence
+      .filter(span => !admittedIds.has(String(span.id)) && sourceBodyAnswersRequest(span, requestText, closedClassWords))
+      .slice(0, 8));
   }
   // Post-rechunk, 4KB children carry the same content; parents are graph linkage only.
   const passages = admitted.filter(span => [...String(span.text ?? "")].length <= 4096);
@@ -2873,6 +3328,11 @@ function boundaryJoinedSpan(span: EvidenceSpan): boolean {
 }
 
 function evidenceContentAnchorFitsRequest(span: EvidenceSpan, anchor: string, requestText: string): boolean {
+  return spanPredicateMemo(span, `contentAnchorFit:${anchor}:${requestText}`,
+    () => evidenceContentAnchorFitsRequestUncached(span, anchor, requestText));
+}
+
+function evidenceContentAnchorFitsRequestUncached(span: EvidenceSpan, anchor: string, requestText: string): boolean {
   const anchorUnits = splitPriorUnits(normalizePriorKey(anchor)).filter(Boolean);
   if (anchorUnits.length < 2) return false;
   // What the request asks *about* its subject, not every word it used to ask.
@@ -2892,7 +3352,7 @@ function evidenceContentAnchorFitsRequest(span: EvidenceSpan, anchor: string, re
     .filter(unit => !anchorUnits.some(anchorUnit => requestUnitMatchesSurface(unit, anchorUnit)));
   if (!relationUnits.length) return false;
   return fastAnswerSentences(evidenceWindowText(span).slice(0, 4000)).some(sentence => {
-    const sentenceUnits = splitPriorUnits(normalizePriorKey(sentence)).filter(Boolean);
+    const sentenceUnits = memoizedSurfaceUnits(sentence).filter(Boolean);
     if (!sourceAnchorPhraseContains(sentenceUnits, anchorUnits)) return false;
     return relationUnits.some(unit => sentenceUnits.some(sentenceUnit => requestUnitMatchesSurface(unit, sentenceUnit)));
   });
@@ -2933,7 +3393,7 @@ function spanIsAboutAnchor(span: EvidenceSpan, anchor: string): boolean {
 function evidenceContentMentionsAnchor(span: EvidenceSpan, anchor: string): boolean {
   const anchorUnits = splitPriorUnits(normalizePriorKey(anchor)).filter(Boolean);
   if (anchorUnits.length < 2) return false;
-  const previewUnits = splitPriorUnits(normalizePriorKey(evidenceWindowText(span).slice(0, 4000))).filter(Boolean);
+  const previewUnits = memoizedSurfaceUnits(evidenceWindowText(span).slice(0, 4000)).filter(Boolean);
   return sourceAnchorPhraseContains(previewUnits, anchorUnits);
 }
 
@@ -2960,7 +3420,27 @@ export function lastAnchorFitDiagnostics(): Record<string, unknown> {
   return anchorFitDiagnostics;
 }
 
+/**
+ * Anchor fit is a pure function of the span, the request, the closed class
+ * and the corpus/form generations, but admission asks it per anchor tier
+ * per span -- the same (span, request) pair many times in one turn, each
+ * time re-deriving title units and re-scanning the span surface for
+ * non-title overlap. Memoize on span identity; the generation counters in
+ * the key retire entries exactly when the signals they were derived from
+ * change. Diagnostics still record the deciding reason on a hit.
+ */
 export function evidenceAnchorFitForRequest(span: EvidenceSpan, requestText: string, closedClassWords?: ReadonlySet<string>): boolean {
+  const result = spanPredicateMemo(span,
+    `anchorFit:${closedClassIdentityId(closedClassWords)}:${requestText}`,
+    () => {
+      const fits = evidenceAnchorFitForRequestUncached(span, requestText, closedClassWords);
+      return { fits, reason: String(anchorFitDiagnostics.reason ?? "") };
+    });
+  anchorFitDiagnostics = { fits: result.fits, reason: result.reason, span: String(span.id).slice(-12) };
+  return result.fits;
+}
+
+function evidenceAnchorFitForRequestUncached(span: EvidenceSpan, requestText: string, closedClassWords?: ReadonlySet<string>): boolean {
   const titleUnits = sourceTitleAnchorFitUnitSet(span);
   const requestUnits = requestAnchorFitUnits(requestText, closedClassWords);
   const decided = (fits: boolean, reason: string, extra: Record<string, unknown> = {}): boolean => {
@@ -3130,7 +3610,18 @@ function sentencePredicatesAboutAnchors(sentence: string, anchors: readonly stri
   return false;
 }
 /** Units of the quantity constraints the proposition compiler reads out of a surface, in request-unit space. */
+const compiledQuantityUnitsMemo = createStringMemo(
+  (surface: string) => compiledQuantityUnitsUncached(surface),
+  { maxEntries: 4096, maxKeyChars: 8192, maxTotalChars: 1_000_000 }
+);
+
 function compiledQuantityUnits(surface: string): string[] {
+  // Proposition compilation is turn-time work and the same sentence is
+  // compiled by several ranking passes; the units are pure in the surface.
+  return [...compiledQuantityUnitsMemo(surface)];
+}
+
+function compiledQuantityUnitsUncached(surface: string): string[] {
   const units: string[] = [];
   // Cost bound: one surface is one or two propositions; the same bound as the predication check above.
   for (const atom of atomizeText({ text: surface, source: SEMANTIC_SOURCE.CLAIM, maxAtoms: 2 })) {
@@ -3179,7 +3670,7 @@ function subjectLikeAnchor(row: { exactTitleMatches: number }): boolean {
       for (const span of evidence) {
         if (!evidenceAnchorFitForRequest(span, requestText, closedClassWords)) continue;
         const exactTitle = evidenceExactSourceAnchorMatches(span, [anchor]);
-        const sourceUnits = splitPriorUnits(normalizePriorKey(evidenceSourceAnchorSurface(span))).filter(Boolean);
+        const sourceUnits = memoizedSurfaceUnits(evidenceSourceAnchorSurface(span)).filter(Boolean);
         const completeSourceMatch = sourceAnchorPhraseContains(sourceUnits, anchorUnits);
         if (!exactTitle && !completeSourceMatch) continue;
         if (exactTitle) exactTitleMatches++;
@@ -3249,10 +3740,17 @@ function subjectLikeAnchor(row: { exactTitleMatches: number }): boolean {
 }
 
 
+const requestContentAnchorUnitsMemo = createStringMemo(
+  (requestText: string) => uniqueKernelStrings(corpusIdentityUnits(requestText)),
+  { maxEntries: 4096, maxKeyChars: 8192, maxTotalChars: 1_000_000 }
+);
+
 export function requestContentAnchorUnits(requestText: string): string[] {
   // Retrieval obligations and source ownership use the same Unicode word boundaries as answerhood. A Greek
   // name's graphemes cannot each become an independent obligation or bind a different name sharing its letters.
-  return uniqueKernelStrings(corpusIdentityUnits(requestText));
+  // Pure in the request text, and admission asks it per span per anchor, so
+  // it is memoized; callers get a copy they may sort or filter in place.
+  return [...requestContentAnchorUnitsMemo(requestText)];
 }
 
 
@@ -3276,6 +3774,11 @@ export function requestContentAnchorUnits(requestText: string): string[] {
 
 
  function evidenceSourceMatchesAnchors(span: EvidenceSpan, anchors: readonly string[]): boolean {
+  return spanPredicateMemo(span, `sourceMatchesAnchors:${anchors.join("\u0001")}`,
+    () => evidenceSourceMatchesAnchorsUncached(span, anchors));
+}
+
+ function evidenceSourceMatchesAnchorsUncached(span: EvidenceSpan, anchors: readonly string[]): boolean {
   const source = normalizePriorKey(evidenceSourceAnchorSurface(span));
   if (!source) return false;
   return anchors.some(anchor => evidenceMatchesSourceAnchor(span, anchor));
@@ -3283,10 +3786,15 @@ export function requestContentAnchorUnits(requestText: string): string[] {
 
 
 export function evidenceMatchesSourceAnchor(span: EvidenceSpan, anchor: string): boolean {
+  return spanPredicateMemo(span, `matchesSourceAnchor:${anchor}`,
+    () => evidenceMatchesSourceAnchorUncached(span, anchor));
+}
+
+function evidenceMatchesSourceAnchorUncached(span: EvidenceSpan, anchor: string): boolean {
   const source = normalizePriorKey(evidenceSourceAnchorSurface(span));
   if (!anchor) return false;
-  const sourceUnits = splitPriorUnits(source).filter(Boolean);
-  const anchorUnits = splitPriorUnits(anchor).filter(Boolean);
+  const sourceUnits = memoizedSurfaceUnits(source).filter(Boolean);
+  const anchorUnits = memoizedSurfaceUnits(anchor).filter(Boolean);
   if (!anchorUnits.length) return false;
   if (sourceUnits.length && sourceAnchorPhraseContains(sourceUnits, anchorUnits)) return true;
   if (anchorUnits.length === 1 && sourceUnits.some(unit => requestUnitMatchesSurface(anchorUnits[0]!, unit))) return true;
@@ -3297,9 +3805,24 @@ export function evidenceMatchesSourceAnchor(span: EvidenceSpan, anchor: string):
 
 export function sourceAnchorPhraseContains(sourceUnits: readonly string[], anchorUnits: readonly string[]): boolean {
   if (!sourceUnits.length || !anchorUnits.length || anchorUnits.length > sourceUnits.length) return false;
+  // Exact contiguous containment first, with plain equality: the admitted
+  // case is usually the source carrying the anchor's own units, and the
+  // fuzzy pair matcher below is the admission hot path. Exactness is a
+  // subset of the fuzzy verdict, so this only skips work, never a match.
   for (let index = 0; index <= sourceUnits.length - anchorUnits.length; index++) {
-    const window = sourceUnits.slice(index, index + anchorUnits.length);
-    if (window.every((unit, offset) => requestUnitMatchesSurface(anchorUnits[offset]!, unit))) return true;
+    let exact = true;
+    for (let offset = 0; offset < anchorUnits.length; offset++) {
+      if (sourceUnits[index + offset] !== anchorUnits[offset]) { exact = false; break; }
+    }
+    if (exact) return true;
+  }
+  for (let index = 0; index <= sourceUnits.length - anchorUnits.length; index++) {
+    if (!requestUnitMatchesSurface(anchorUnits[0]!, sourceUnits[index]!)) continue;
+    let matched = true;
+    for (let offset = 1; offset < anchorUnits.length; offset++) {
+      if (!requestUnitMatchesSurface(anchorUnits[offset]!, sourceUnits[index + offset]!)) { matched = false; break; }
+    }
+    if (matched) return true;
   }
   return sourceAnchorOrderedNearMatch(sourceUnits, anchorUnits);
 }
@@ -3322,6 +3845,11 @@ export function sourceAnchorPhraseContains(sourceUnits: readonly string[], ancho
 
 
  function evidenceExactSourceAnchorMatches(span: EvidenceSpan, anchors: readonly string[]): boolean {
+  return spanPredicateMemo(span, `exactSourceAnchor:${anchors.join("\u0001")}`,
+    () => evidenceExactSourceAnchorMatchesUncached(span, anchors));
+}
+
+ function evidenceExactSourceAnchorMatchesUncached(span: EvidenceSpan, anchors: readonly string[]): boolean {
   const title = evidenceTitle(span);
   const exactSurfaces = title ? [title] : [];
   return exactSurfaces.some(surface => {
@@ -3336,6 +3864,11 @@ export function sourceAnchorPhraseContains(sourceUnits: readonly string[], ancho
 
 
  function evidenceTitleDistinctAnchorMatches(span: EvidenceSpan, anchors: readonly string[]): boolean {
+  return spanPredicateMemo(span, `titleDistinctAnchor:${anchors.join("\u0001")}`,
+    () => evidenceTitleDistinctAnchorMatchesUncached(span, anchors));
+}
+
+ function evidenceTitleDistinctAnchorMatchesUncached(span: EvidenceSpan, anchors: readonly string[]): boolean {
   const rawTitle = evidenceTitle(span);
   const title = normalizePriorKey(rawTitle);
   const coreTitle = normalizePriorKey(stripParentheticalTitleQualifiers(rawTitle));
@@ -4033,6 +4566,17 @@ export function promotedSessionEvidence(span: EvidenceSpan): boolean {
  function stripLeadingSourceTitle(surface: string, title: string, anchors: readonly string[]): string {
   const cleanTitle = cleanSourceAnswerSurface(title);
   if (!surface || !cleanTitle) return surface;
+  // The title is only scaffolding when the request named it. When the source
+  // is titled with the answer itself -- "Paris ... is the capital city of
+  // France" for the capital of France -- stripping it deletes the value the
+  // sentence exists to supply and leaves a fragment.
+  const titleUnits = splitPriorUnits(normalizePriorKey(cleanTitle)).filter(Boolean);
+  const titleNamedByRequest = anchors.some(anchor => {
+    const anchorUnits = splitPriorUnits(normalizePriorKey(anchor)).filter(Boolean);
+    return titleUnits.every(unit => anchorUnits.includes(unit))
+      || anchorUnits.every(unit => titleUnits.includes(unit));
+  });
+  if (!titleNamedByRequest) return surface;
   const rawPrefixMatch = surface.toLocaleLowerCase().startsWith(cleanTitle.toLocaleLowerCase());
   const normalizedPrefixMatch = normalizePriorKey(surface).startsWith(normalizePriorKey(cleanTitle));
   if (!rawPrefixMatch && !normalizedPrefixMatch) return surface;

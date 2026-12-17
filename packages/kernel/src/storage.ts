@@ -1478,8 +1478,9 @@ export interface KernelRuntimePorts {
   capabilities?: import("./capability-runtime.js").RuntimeCapabilities;
 }
 
-// Includes bounded lexical pages, source-owned construction decision pages, and durable event append positions.
-export const POSTGRES_SCHEMA_VERSION = 42;
+// Includes bounded lexical pages, source-owned construction decision pages, durable event append positions,
+// interned graph evidence associations/labels (45) and interned graph edge endpoints/relations/node types (46).
+export const POSTGRES_SCHEMA_VERSION = 46;
 
 export const POSTGRES_REQUIRED_TABLES = [
   "storage_meta",
@@ -1494,6 +1495,8 @@ export const POSTGRES_REQUIRED_TABLES = [
   "graph_edges",
   "graph_hyperedges",
   "graph_evidence_associations",
+  "graph_information_labels",
+  "graph_terms",
   "quarantine_sources",
   "relation_observations",
   "semantic_proofs",

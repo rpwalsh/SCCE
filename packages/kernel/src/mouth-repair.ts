@@ -376,10 +376,18 @@ export function admitRequestedContentPlan(
     .filter(span => {
       const text = String(span.text || span.textPreview || "");
       const sentences = splitUnicodeSurfaceSentences(text).map(sentence => sentence.trim()).filter(Boolean);
-      return sentences.some(sentence => answerCoversRequest([sentence], span, units, input.requestText ?? "", {
+      const discriminates = (surface: string, pair: string[]) => answerCoversRequest(pair, span, units, input.requestText ?? "", {
         relationRequired,
-        languageClosedClassWords: closedClass
-      }) && evidenceDiscriminatesAskedRelation(sentence, span, input.requestText ?? "", closedClass));
+        languageClosedClassWords: closedClass,
+        valueBearingPair: pair.length > 1
+      }) && evidenceDiscriminatesAskedRelation(surface, span, input.requestText ?? "", closedClass);
+      // A fact and its qualifier in adjacent sentences (the speed-of-light
+      // value beside its vacuum sentence) discriminate jointly; requiring
+      // one sentence to carry both re-vetoed the proposer's pair at the
+      // mouth (measured live, 2026-12-17).
+      return sentences.some((sentence, index) => discriminates(sentence, [sentence])
+        || (index + 1 < sentences.length
+          && discriminates(`${sentence} ${sentences[index + 1]}`, [sentence, sentences[index + 1]!])));
     })
     .map(span => String(span.id));
   if (supportingOwners.length) {

@@ -60,7 +60,11 @@ export function createWorkerExecutionLifecycle(input: {
   const aborted = () => fail(input.signal?.reason ?? Error("Worker execution cancelled"));
   const sample = () => {
     if (disposed) return;
-    const rss = (input.rss ?? (() => Math.max(process.memoryUsage().rss, process.resourceUsage().maxRSS * 1024)))();
+    // Budget is aggregate RSS during worker execution. Historical maxRSS is
+    // monotonic and may predate the workers (e.g. lane training before
+    // retained-QA finalization); charging it retroactively makes a cap the
+    // process already exceeded unpassable no matter what workers do.
+    const rss = (input.rss ?? (() => process.memoryUsage().rss))();
     if (!Number.isSafeInteger(rss) || rss < 1) { fail(Error("Worker RSS measurement unavailable")); return; }
     peakRss = Math.max(peakRss, rss);
     if (rss > declaration.maxNodeRssBytes) fail(Error("Worker aggregate Node RSS budget exceeded"));
