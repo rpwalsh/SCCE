@@ -12,5 +12,11 @@
   },
   "scripts": {
     "build": "tsc -b"
-  }
+  },
+  "bin": {
+    "scce": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ]
 }

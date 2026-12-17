@@ -269,6 +269,8 @@ export * from "./source-declared-license.js";
 export {
   COMMITMENT_AUTHORITY_IDS,
   candidateCommitmentInventory,
+  prepareCommitmentInventory,
+  type PreparedCommitmentInventory,
   candidateCommitmentsLicensed,
   candidateMayAssertAsKnown,
   commitmentEvidenceText,
@@ -366,6 +368,10 @@ export * from "./affected-test-prediction.js";
 export * from "./repo-cognition.js";
 export * from "./loopback.js";
 export * from "./bounded-autonomous-debugging.js";
+export * from "./intended-semantics.js";
+export * from "./decline-thresholds.js";
+export * from "./approval-loopback.js";
+export * from "./repo-map-cache.js";
 export * from "./learning-review.js";
 
 export { sourceLanguageTrainingStreamId } from "./source-language-training-identity.js";

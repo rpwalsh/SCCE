@@ -58,6 +58,14 @@ export interface CandidateCommitmentInventory {
   units: readonly CandidateCommitmentUnit[];
   /** Externally meaningful units no authority licenses. Non-empty means the candidate asserts on air. */
   unlicensedUnits: readonly CandidateCommitmentUnit[];
+  /**
+   * Windows of individually licensed units whose relation no single source licenses: every word
+   * is documented somewhere, but no one evidence span, claim, or conversation turn holds them
+   * together, so the surface splices a claim none of its sources made ("Paris is the capital of
+   * Germany" from a Paris/France span and a Berlin/Germany span). Unit licensing alone cannot
+   * see this; the relation is the commitment.
+   */
+  relationViolations: readonly { surfaces: readonly string[]; startCodePoint: number }[];
   authorityIds: readonly CommitmentAuthorityId[];
   authorityClassId: SurfaceAuthorityClassId;
   /** False when the resident language was too small to name a closed class, so form could not be told from content. */
@@ -76,12 +84,23 @@ export interface CommitmentEvidenceText {
 }
 
 /** The row a span contributes, carrying its measured stance. The one producer every commitment caller uses. */
+const commitmentEvidenceTextCache = new WeakMap<EvidenceSpan, CommitmentEvidenceText>();
+
 export function commitmentEvidenceText(span: EvidenceSpan): CommitmentEvidenceText {
+  // Stance resolution walks provenance; the same span object recurs across
+  // every candidate of a turn, so memoize on identity.
+  const cached = commitmentEvidenceTextCache.get(span);
+  if (cached) return cached;
   const id = String(span.id);
   const text = String(span.text ?? "");
-  if (!text) return { id, text: String(span.textPreview ?? "") };
-  const measurement = resolveSpanAssertionalStance(span.provenance);
-  return measurement.measured ? { id, text, exhibited: measurement.exhibited } : { id, text };
+  const row: CommitmentEvidenceText = !text
+    ? { id, text: String(span.textPreview ?? "") }
+    : (() => {
+      const measurement = resolveSpanAssertionalStance(span.provenance);
+      return measurement.measured ? { id, text, exhibited: measurement.exhibited } : { id, text };
+    })();
+  commitmentEvidenceTextCache.set(span, row);
+  return row;
 }
 
 export interface CandidateCommitmentInventoryInput {
@@ -104,18 +123,23 @@ export interface CandidateCommitmentInventoryInput {
 }
 
 /**
- * The commitment inventory of a candidate: every unit that could become an externally meaningful assertion,
- * with the authority that licenses it. Units are judged one by one, so a candidate holding one licence does
- * not thereby license the rest of itself.
+ * The turn's licensing material, indexed once. Every candidate of a turn is
+ * judged against the same evidence, turns and claims; rebuilding the
+ * documentary index (evidence re-split into asserted/exhibited, every word
+ * re-indexed) per candidate made the inventory quadratic in candidates.
+ * Prepare once per turn, judge many surfaces against it.
  */
-export function candidateCommitmentInventory(
-  input: CandidateCommitmentInventoryInput
-): CandidateCommitmentInventory {
+export interface PreparedCommitmentInventory {
+  inventory(text: string, constructionFormLiterals?: readonly { id: string; text: string }[]): CandidateCommitmentInventory;
+}
+
+export function prepareCommitmentInventory(
+  input: Omit<CandidateCommitmentInventoryInput, "text" | "constructionFormLiterals">
+): PreparedCommitmentInventory {
   const closedClass = measuredClosedClass(input);
-  const documentary = documentaryIndex(input.evidenceTexts);
+  const documentary = documentaryIndexCached(input.evidenceTexts);
   const conversation = wordIndex(input.conversationTurns.map(turn => [turn.turnId, turn.surface] as const));
   const slot = wordIndex((input.slotValues ?? []).map(row => [row.id, row.text] as const));
-  const frameForm = wordIndex((input.constructionFormLiterals ?? []).map(row => [row.id, row.text] as const));
   const premise = wordIndex(input.claimBases
     .filter(claim => claimBasisIsAdmissible(claim) && claim.externallyFactual && !claim.hypothetical
       && (claim.graphEdgeIds.length > 0 || claim.priorIds.length > 0 || claim.evidenceIds.length > 0))
@@ -123,6 +147,42 @@ export function candidateCommitmentInventory(
   const hypothetical = wordIndex(input.claimBases
     .filter(claim => claimBasisIsAdmissible(claim) && !claim.externallyFactual)
     .map(claim => [claim.id, claim.text] as const));
+  const relationSources = relationSourcesByWord(input);
+  return {
+    inventory: (text, constructionFormLiterals) => inventoryFromPrepared(
+      { ...input, text, ...(constructionFormLiterals?.length ? { constructionFormLiterals } : {}) },
+      { closedClass, documentary, conversation, slot, premise, hypothetical, relationSources }
+    )
+  };
+}
+
+/**
+ * The commitment inventory of a candidate: every unit that could become an externally meaningful assertion,
+ * with the authority that licenses it. Units are judged one by one, so a candidate holding one licence does
+ * not thereby license the rest of itself.
+ */
+export function candidateCommitmentInventory(
+  input: CandidateCommitmentInventoryInput
+): CandidateCommitmentInventory {
+  return prepareCommitmentInventory(input).inventory(input.text, input.constructionFormLiterals);
+}
+
+interface PreparedIndexes {
+  closedClass: ReadonlySet<string>;
+  documentary: DocumentaryIndex;
+  conversation: Map<string, string[]>;
+  slot: Map<string, string[]>;
+  premise: Map<string, string[]>;
+  hypothetical: Map<string, string[]>;
+  relationSources: Map<string, Set<string>>;
+}
+
+function inventoryFromPrepared(
+  input: CandidateCommitmentInventoryInput,
+  prepared: PreparedIndexes
+): CandidateCommitmentInventory {
+  const { closedClass, documentary, conversation, slot, premise, hypothetical } = prepared;
+  const frameForm = wordIndex((input.constructionFormLiterals ?? []).map(row => [row.id, row.text] as const));
 
   const units = commitmentUnits(input.text).map((unit): CandidateCommitmentUnit => {
     const key = unit.surface.toLocaleLowerCase();
@@ -149,12 +209,16 @@ export function candidateCommitmentInventory(
   });
 
   const unlicensedUnits = units.filter(unit => unit.authorityId === COMMITMENT_AUTHORITY_IDS.none);
+  const relationViolations = commitmentRelationViolations(input, units, prepared.relationSources);
   const authorityIds = [...new Set(units.map(unit => unit.authorityId))].sort();
   return {
     units,
     unlicensedUnits,
+    relationViolations,
     authorityIds,
-    authorityClassId: inventoryAuthorityClass(units, unlicensedUnits),
+    authorityClassId: relationViolations.length
+      ? SURFACE_AUTHORITY_CLASS_IDS.unsupportedFactual
+      : inventoryAuthorityClass(units, unlicensedUnits),
     closedClassMeasured: closedClass.size > 0
   };
 }
@@ -183,9 +247,68 @@ function inventoryAuthorityClass(
   return SURFACE_AUTHORITY_CLASS_IDS.conversationBound;
 }
 
-/** A candidate may be realized when no unit of it commits the system to an unlicensed external fact. */
+/** A candidate may be realized when no unit and no relation between units commits it to an unlicensed external fact. */
 export function candidateCommitmentsLicensed(inventory: CandidateCommitmentInventory): boolean {
-  return inventory.unlicensedUnits.length === 0;
+  return inventory.unlicensedUnits.length === 0 && (inventory.relationViolations?.length ?? 0) === 0;
+}
+
+/**
+ * Relation check over windows of three consecutive externally meaningful
+ * units inside one sentence. Three, not two: a splice shares each adjacent
+ * pair with some source ("Paris-capital" in one span, "capital-Germany" in
+ * another) while no source holds the triple. Only documentary/derived units
+ * are judged -- conversation, slot, frame and hypothetical units make no
+ * documentary relation claim. A window is licensed when one source (an
+ * asserted evidence span, an admissible factual claim, or a conversation
+ * turn) contains all three surfaces.
+ */
+function commitmentRelationViolations(
+  input: CandidateCommitmentInventoryInput,
+  units: readonly CandidateCommitmentUnit[],
+  preparedSources?: Map<string, Set<string>>
+): Array<{ surfaces: string[]; startCodePoint: number }> {
+  const judged = units.filter(unit => unit.externallyMeaningful
+    && (unit.authorityId === COMMITMENT_AUTHORITY_IDS.documentary
+      || unit.authorityId === COMMITMENT_AUTHORITY_IDS.derivedPremise));
+  if (judged.length < 3) return [];
+  const sourcesByWord = preparedSources ?? relationSourcesByWord(input);
+  const violations: Array<{ surfaces: string[]; startCodePoint: number }> = [];
+  const points = [...input.text];
+  for (let index = 0; index + 2 < judged.length; index++) {
+    const window = judged.slice(index, index + 3);
+    const between = points.slice(window[0]!.endCodePoint, window[2]!.startCodePoint).join("");
+    if (/[.!?\u3002\uff01\uff1f\n]/u.test(between)) continue;
+    let common: Set<string> | undefined;
+    for (const unit of window) {
+      const sources = sourcesByWord.get(unit.surface.toLocaleLowerCase()) ?? new Set<string>();
+      common = common === undefined ? new Set(sources) : new Set([...common].filter(source => sources.has(source)));
+      if (!common.size) break;
+    }
+    if (!common?.size) {
+      violations.push({ surfaces: window.map(unit => unit.surface), startCodePoint: window[0]!.startCodePoint });
+    }
+  }
+  return violations;
+}
+
+function relationSourcesByWord(input: Omit<CandidateCommitmentInventoryInput, "text">): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const add = (sourceKey: string, text: string) => {
+    for (const word of surfaceWords(text)) {
+      const key = word.toLocaleLowerCase();
+      const sources = out.get(key);
+      if (sources) sources.add(sourceKey);
+      else out.set(key, new Set([sourceKey]));
+    }
+  };
+  for (const row of input.evidenceTexts) add(`evidence:${row.id}`, assertionalSplit(row).asserted);
+  for (const turn of input.conversationTurns) add(`turn:${turn.turnId}`, turn.surface);
+  for (const claim of input.claimBases) {
+    if (claimBasisIsAdmissible(claim) && claim.externallyFactual && !claim.hypothetical) {
+      add(`claim:${claim.id}`, claim.text);
+    }
+  }
+  return out;
 }
 
 /** Whether what this candidate would say may stand as known. Conversation-bound speech is admissible, not known. */
@@ -197,7 +320,7 @@ export function candidateMayAssertAsKnown(inventory: CandidateCommitmentInventor
  * The closed class this surface is judged against: the one the corpus learned for the language and role being
  * spoken. With no learned class the set is empty, which correctly says no unit is form -- the safe direction.
  */
-function measuredClosedClass(input: CandidateCommitmentInventoryInput): ReadonlySet<string> {
+function measuredClosedClass(input: { closedClass?: readonly string[] }): ReadonlySet<string> {
   const out = new Set<string>();
   for (const word of input.closedClass ?? []) {
     const key = word.trim().toLocaleLowerCase();
@@ -243,6 +366,16 @@ function indexOfPoints(haystack: readonly string[], needle: readonly string[], f
 interface DocumentaryIndex {
   readonly asserted: Map<string, string[]>;
   readonly exhibitedOnly: Map<string, string[]>;
+}
+
+const documentaryIndexCache = new WeakMap<readonly CommitmentEvidenceText[], DocumentaryIndex>();
+
+function documentaryIndexCached(rows: readonly CommitmentEvidenceText[]): DocumentaryIndex {
+  const cached = documentaryIndexCache.get(rows);
+  if (cached) return cached;
+  const built = documentaryIndex(rows);
+  documentaryIndexCache.set(rows, built);
+  return built;
 }
 
 function documentaryIndex(rows: readonly CommitmentEvidenceText[]): DocumentaryIndex {

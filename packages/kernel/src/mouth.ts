@@ -170,6 +170,7 @@ import {
   type SurfaceContractMaterial,
   type SurfaceRealizationStrategyId
 } from "./surface-contract.js";
+import { intendedSemanticsFromFacts } from "./intended-semantics.js";
 import { ensureSurfaceSentence as ensureUnicodeSurfaceSentence, hasUncasedNonLatinLetter, hasUppercaseLetter, isDegenerateBareSurface, isSentenceBoundarySymbol, splitSurfaceSentences as splitUnicodeSurfaceSentences, structurallyCompleteSurface, surfaceWords, tidySurfaceText } from "./surface-linguistics.js";
 import { kneserNeyPerplexity, type KneserNeyModel } from "./kneser-ney.js";
 import { CALIBRATION_TASK_CLASS_IDS } from "./calibration-spine.js";
@@ -185,6 +186,7 @@ import {
 } from "./language-construction.js";
 import {
   candidateCommitmentInventory,
+  prepareCommitmentInventory,
   candidateCommitmentsLicensed,
   candidateMayAssertAsKnown,
   commitmentEvidenceText,
@@ -382,7 +384,8 @@ type FactualProducerAuthority =
   | { schema: "scce.mouth.factual_producer_authority.v1"; kind: "evidence_bound_proposition"; evidenceIds: EvidenceId[]; claims: PlannedClaim[] }
   | { schema: "scce.mouth.factual_producer_authority.v1"; kind: "source_excerpt"; evidenceIds: EvidenceId[]; contentPlan: LicensedContentPlan }
   | { schema: "scce.mouth.factual_producer_authority.v1"; kind: "verified_computation"; expression: string; exactResult: string; answer: string; validatorVersion: string }
-  | { schema: "scce.mouth.factual_producer_authority.v1"; kind: "insufficient_support"; questionShapeId: string; requestedFocuses: string[] };
+  | { schema: "scce.mouth.factual_producer_authority.v1"; kind: "insufficient_support"; questionShapeId: string; requestedFocuses: string[] }
+  | { schema: "scce.mouth.factual_producer_authority.v1"; kind: "premise_denial"; evidenceIds: EvidenceId[]; counterexampleId: string; excerpt: string };
 
 const sourceContentPlans = new WeakMap<SpeakInput, readonly PlannedClaim[]>();
 const counterexampleContentPlans = new WeakMap<SpeakInput, LearnedCounterexampleSurface>();
@@ -597,10 +600,10 @@ export function selectedConversationPlanForOutput(input: SpeakInput, spoken: Spo
 
 function surfaceContractMaterial(input: SpeakInput, producer?: SelectedMouthProducerContract): SurfaceContractMaterial {
   const construct = semanticAnswerConstructState(input.construct);
-  const intendedText = (construct?.selectedFacts ?? [])
-    .map(fact => String(fact.object ?? "").trim())
-    .filter(Boolean)
-    .join(" ");
+  // Canonical intended semantics: same selected facts, same intended meaning,
+  // whatever order ranking left them in (intended-semantics.ts).
+  const intended = intendedSemanticsFromFacts(construct?.selectedFacts ?? []);
+  const intendedText = intended.intendedText;
   const slots = input.dialogueContinuity?.unresolvedSlots ?? [];
   return {
     requestText: input.requestText ?? "",
@@ -612,8 +615,8 @@ function surfaceContractMaterial(input: SpeakInput, producer?: SelectedMouthProd
     claimBases: producer ? input.claimBases ?? [] : input.claimBases ?? input.selectedProposal?.claims ?? [],
     slotValues: producer ? producer.producerOwnedSlotValues : slots.map(slot => ({ id: String(slot), text: String(slot) })),
     ...(producer?.constructionFormLiterals.length ? { constructionFormLiterals: producer.constructionFormLiterals } : {}),
-    ...(input.languageMemory?.closedClass ? { closedClass: input.languageMemory.closedClass } : {}),
-    ...(intendedText ? { intendedText } : {})
+    closedClass: mouthCommitmentClosedClass(input),
+    ...(intendedText ? { intendedText, intendedRelations: intended.relations, intendedDigest: intended.digest } : {})
   };
 }
 
@@ -814,6 +817,14 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
           normalizeEvidenceSentence(prior.text) === normalizeEvidenceSentence(candidate.text)));
       markMouthPhase("candidate_setup");
       const supportBoundary = creativeRequested ? undefined : supportBoundaryCandidate(input, plan, discoursePlan, options.languageMemory, constructionHasher);
+      // Graceful degradation: the deterministic request window / exact span
+      // (and, for a refuted premise, the explicit denial) as a normal
+      // licensed candidate in the learned pool. It is fallback-only in
+      // selection below: it speaks when nothing better survives, never
+      // instead of a synthesized answer that did.
+      const gracefulDegradation = creativeRequested || structuralCreativeBound
+        ? undefined
+        : gracefulDegradationCandidate(input, plan, discoursePlan);
       // An echo of the request is never an answer. For a creative turn
       // that holds unconditionally; elsewhere it holds whenever nothing
       // grounds the surface, because a candidate with no promoted
@@ -850,7 +861,11 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
         ...(learnedConstructionCandidate ? [learnedConstructionCandidate] : []),
         ...(constructAnchored ? [constructAnchored] : []),
         ...generatedCandidatesWithOwnedDuplicatesRemoved.filter(candidate => candidate.id !== kernelSelectedCandidate?.id),
-        ...(supportBoundary && supportBoundary.id !== kernelSelectedCandidate?.id ? [supportBoundary] : [])
+        ...(supportBoundary && supportBoundary.id !== kernelSelectedCandidate?.id ? [supportBoundary] : []),
+        // Not deduplicated against same-text candidates: those may fail
+        // coverage/authority checks the graceful floor is licensed past,
+        // and dedupe would delete the floor exactly when it is needed.
+        ...(gracefulDegradation ? [gracefulDegradation] : [])
       ];
       const rawCandidates = rawCandidatePool.filter(candidate => {
         const codeCandidate = candidate.id.startsWith("candidate:generated:code:");
@@ -959,6 +974,11 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
           ])
           : learnedCodeCandidate
             ? forbiddenSurfaceHits(bounded, plan)
+          : candidate.style === GRACEFUL_DENIAL_STYLE
+            ? uniqueStrings([
+              ...forbiddenSurfaceHits(bounded, plan),
+              ...unlicensedCommitmentHits(bounded, input, candidate.constructionFormLiterals)
+            ])
           : candidate.contentPlan
             ? uniqueStrings([
               ...forbiddenSurfaceHits(bounded, plan),
@@ -1008,8 +1028,31 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
             ...(generationStoppedAtExtent(candidate.generation) ? ["surface.reject.unfinished_generation"] : [])
           ]);
         const allForbiddenHits = uniqueStrings([...forbiddenHits, ...commonProducerAuthorityHits]);
-        const adjustedFit = allForbiddenHits.length ? candidate.fit * 0.1 : candidate.fit;
-        return { ...candidate, fit: adjustedFit, text: bounded, correction: corrected, preservation, score, forbiddenHits: allForbiddenHits };
+        // Repair outcome feeds ranking, not just post-selection cleanup: a
+        // surface readability repair can fix (and whose repaired form keeps
+        // its preservation) ranks as its repaired self; a surface repair
+        // cannot fix keeps its hits and is demoted below repairable peers.
+        const repairOutcome = !protectedCandidateSurface && !creativeSurfaceCandidate
+          ? repairSurfaceReadability({ text: bounded, plan, discoursePlan, preservation })
+          : undefined;
+        const repairedBounded = repairOutcome?.changed
+          && semanticPreservation({ text: repairOutcome.text, plan, entailment: input.entailment }).score >= preservation.score
+          ? repairOutcome.text : bounded;
+        const repairFit = repairOutcome
+          ? repairedBounded !== bounded ? 1.05 : repairOutcome.changed ? 0.9 : 1
+          : 1;
+        // Narrative-state conditioning reranks creative candidates: a
+        // surface carrying the established facts / open setups the session
+        // committed to outranks one that ignores the story so far.
+        const narrativeCoverage = creativeSurfaceCandidate && input.narrativeConditioning
+          ? narrativeConditioningCandidateCoverage(repairedBounded, input.narrativeConditioning)
+          : undefined;
+        const rankedScore = narrativeCoverage === undefined ? score
+          : { ...score, fit: clamp01(score.fit * 0.7 + narrativeCoverage * 0.3), activation: clamp01(score.activation * 0.85 + narrativeCoverage * 0.15) };
+        const adjustedFit = (allForbiddenHits.length ? candidate.fit * 0.1 : candidate.fit) * repairFit;
+        return { ...candidate, fit: adjustedFit, text: repairedBounded, correction: corrected, preservation, score: rankedScore, forbiddenHits: allForbiddenHits,
+          repairOutcome: repairOutcome ? { changed: repairOutcome.changed, applied: repairedBounded !== bounded } : undefined,
+          ...(narrativeCoverage === undefined ? {} : { narrativeCoverage }) };
       });
       markMouthPhase("candidate_scoring");
       const energyContext = walshSurfaceEnergyContext(input, plan, discoursePlan, correctionInfluence, basePriorPieces);
@@ -1031,13 +1074,19 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
           externallyFactual: semanticAnswerState!.certificationBoundary.externalFactCertification
         }, mouthClosedClass(input))
         : undefined;
-      const selected = energyRows
+      const selectable = (candidate: typeof scoredCandidates[number] | undefined): candidate is typeof scoredCandidates[number] => Boolean(
+        candidate && candidate.producerAuthority && !candidate.forbiddenHits.length
+        && mouthProducerAuthorityAllows(candidate, input, creativeRequested, options.hashText)
+      );
+      const rankedSelectable = energyRows
         .filter(row => row.result.valid)
         .map(row => byCandidateId.get(row.candidate.id))
-        .find((candidate): candidate is typeof scoredCandidates[number] => Boolean(
-          candidate && candidate.producerAuthority && !candidate.forbiddenHits.length
-          && mouthProducerAuthorityAllows(candidate, input, creativeRequested, options.hashText)
-        ));
+        .filter(selectable);
+      // The graceful-degradation candidate is in the pool and fully
+      // validated, but it is the floor, not a competitor: it is selected
+      // only when no synthesized candidate survived.
+      const selected = rankedSelectable.find(candidate => !isGracefulDegradationCandidate(candidate))
+        ?? rankedSelectable.find(candidate => isGracefulDegradationCandidate(candidate));
       const selectedEnergy = energyRows.find(row => row.candidate.id === selected?.id)?.result;
       // The single selector records which typed producer authority won and why all other ranked candidates failed.
       traceEvent((globalThis as { __sccTrace?: Parameters<typeof traceEvent>[0] }).__sccTrace, {
@@ -1242,6 +1291,7 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
               ? [{ id: selected.id, text: selected.text }]
             : [],
           commitmentsWereChecked: selected.style === "surface.path.generated.conversational_act_binding"
+            || isGracefulDegradationCandidate(selected)
             || Boolean(selected.contentPlan)
             || authority.kind === "construct_artifact_creative"
             || authority.kind === "learned_code"
@@ -5217,7 +5267,7 @@ function conversationTurnContentSpan(
     evidenceTexts: [],
     conversationTurns: [turn],
     claimBases: [],
-    ...(input.languageMemory.closedClass ? { closedClass: input.languageMemory.closedClass } : {})
+    closedClass: mouthCommitmentClosedClass(input)
   });
   const meaningful = inventory.units.filter(unit => unit.externallyMeaningful);
   const first = meaningful[0];
@@ -7594,21 +7644,45 @@ function ownerConversationInput(input: SpeakInput): SpeakInput {
   return inheritMouthClosedClassScope(input, { ...input, conversationTurns: speakConversationTurns(input).filter(turn => turn.roleId === "session.role.owner") });
 }
 
+/**
+ * Commitment material is a pure function of the speak input, but the hot
+ * path rebuilt it for every candidate: evidence spans re-split into
+ * asserted/exhibited text, conversation turns re-assembled, the verified
+ * computation re-checked. Candidates per turn are many; inputs are one.
+ * Cache the material on the input's identity (WeakMap, so a retired turn
+ * is collectible) and let each candidate pay only for its own units.
+ */
+const speakCommitmentMaterialCache = new WeakMap<SpeakInput, {
+  evidenceTexts: ReturnType<typeof commitmentEvidenceText>[];
+  conversationTurns: ConversationTurnSurface[];
+  claimBases: NonNullable<SpeakInput["claimBases"]>;
+  slotValues: { id: string; text: string }[];
+  closedClass: readonly string[];
+  prepared: ReturnType<typeof prepareCommitmentInventory>;
+}>();
+
+function speakCommitmentMaterial(input: SpeakInput) {
+  const cached = speakCommitmentMaterialCache.get(input);
+  if (cached) return cached;
+  const base = {
+    evidenceTexts: input.evidence.map(commitmentEvidenceText),
+    conversationTurns: speakConversationTurns(input),
+    claimBases: input.claimBases ?? [],
+    slotValues: sourceComputationResultVerified(input.verifiedComputation, input.requestText ?? "", createHasher())
+      ? [{ id: `computation:${input.entailment.proof.id}`, text: input.verifiedComputation!.evaluation.answer }] : [],
+    closedClass: mouthCommitmentClosedClass(input)
+  };
+  const material = { ...base, prepared: prepareCommitmentInventory(base) };
+  speakCommitmentMaterialCache.set(input, material);
+  return material;
+}
+
 function speakCommitmentInventory(
   text: string,
   input: SpeakInput,
   constructionFormLiterals?: readonly { id: string; text: string }[]
 ): CandidateCommitmentInventory {
-  return candidateCommitmentInventory({
-    text,
-    evidenceTexts: input.evidence.map(commitmentEvidenceText),
-    conversationTurns: speakConversationTurns(input),
-    claimBases: input.claimBases ?? [],
-    slotValues: sourceComputationResultVerified(input.verifiedComputation,input.requestText??"",createHasher())
-      ? [{id:`computation:${input.entailment.proof.id}`,text:input.verifiedComputation!.evaluation.answer}] : [],
-    ...(constructionFormLiterals?.length ? { constructionFormLiterals } : {}),
-    ...(input.languageMemory.closedClass ? { closedClass: input.languageMemory.closedClass } : {})
-  });
+  return speakCommitmentMaterial(input).prepared.inventory(text, constructionFormLiterals);
 }
 
 /** A unit that names something in the world and cites nothing: the assertion-on-air this admission exists to refuse. */
@@ -7831,6 +7905,26 @@ function factualProducerAuthority(candidate: SurfaceCandidate, input: SpeakInput
       validatorVersion
     };
   }
+  if (candidate.style === GRACEFUL_DENIAL_STYLE) {
+    const audit = jsonRecord(candidate.audit);
+    const excerpt = stringFromJson(audit.excerpt);
+    const counterexampleId = stringFromJson(audit.counterexampleId);
+    const ownerEvidenceId = stringFromJson(audit.ownerEvidenceId);
+    const counterexample = input.entailment.counterexamples.find(row => row.id === counterexampleId);
+    const owner = input.evidence.find(span => String(span.id) === ownerEvidenceId);
+    if (!excerpt || !counterexample || !owner
+      || (input.entailment.semanticVerdict !== "contradicted" && proofGateVerdict(input.entailment) !== "contradicted")
+      || !counterexample.evidenceIds.some(id => String(id) === ownerEvidenceId)
+      || !exactSourceExcerptOwners(excerpt, [owner]).length
+      || candidate.text !== premiseDenialSurface(excerpt, input)) return undefined;
+    return {
+      schema: "scce.mouth.factual_producer_authority.v1",
+      kind: "premise_denial",
+      evidenceIds: [owner.id],
+      counterexampleId: counterexample.id,
+      excerpt
+    };
+  }
   if (candidate.contentPlan) {
     return {
       schema: "scce.mouth.factual_producer_authority.v1",
@@ -8041,6 +8135,7 @@ function admitRequestedContentPlan(
   const licensedOwners = uniqueStrings(admittedCandidates.flatMap(candidate => {
     if (candidate.producerAuthority?.schema === "scce.mouth.factual_producer_authority.v1") {
       return candidate.producerAuthority.kind === "evidence_bound_proposition" || candidate.producerAuthority.kind === "source_excerpt"
+        || candidate.producerAuthority.kind === "premise_denial"
         ? candidate.producerAuthority.evidenceIds.map(String)
         : [];
     }
@@ -8444,6 +8539,16 @@ function factualProducerAuthorityHits(
       ? []
       : ["surface.reject.factual_abstention_plan_mismatch"];
   }
+  if (authority.kind === "premise_denial") {
+    const current = factualProducerAuthority(candidate, input);
+    const scopedInput: SpeakInput = inheritMouthClosedClassScope(input, { ...input, evidence: input.evidence.filter(span => authority.evidenceIds.some(id => String(id) === String(span.id))), claimBases: [] });
+    return current?.kind === "premise_denial"
+      && current.counterexampleId === authority.counterexampleId
+      && current.excerpt === authority.excerpt
+      && text === premiseDenialSurface(authority.excerpt, input)
+      ? unlicensedCommitmentHits(text, scopedInput, candidate.constructionFormLiterals)
+      : ["surface.reject.premise_denial_mismatch"];
+  }
   const ids = new Set(authority.evidenceIds.map(String));
   const owners = input.evidence.filter(span => ids.has(String(span.id)));
   if (owners.length !== ids.size || ids.size === 0) return ["surface.reject.factual_authority_owner_missing"];
@@ -8508,7 +8613,11 @@ function factualProducerAuthorityHits(
     // Planned source quotes carry source fidelity, not a resolved relation/value.
     // Only typed realizations may replace request coverage with their selected-claim contract.
     ...(candidate.plannedClaims?.length && candidate.id !== "candidate:generated:semantic-direct-evidence"
-      || discourseBound || verifiedExactClaimExcerpt ? [] : requestCoverageHits(text, candidate, scopedInput, false)),
+      || discourseBound || verifiedExactClaimExcerpt
+      // The graceful floor's license is the entailment verdict plus exact
+      // ownership; re-judging it by request coverage defeats it on a small
+      // brain, whose corpus never contained the question's own words.
+      || candidate.style === GRACEFUL_DEGRADATION_STYLE ? [] : requestCoverageHits(text, candidate, scopedInput, false)),
     ...(authority.kind === "evidence_bound_proposition" && !roleValue ? semanticAnswerDriftHits(text, scopedInput, priorPieces) : []),
     ...(verifiedExactClaimExcerpt ? [] : questionEchoHits(text, mouthEchoQuestionText(input))),
     ...unlicensedCommitmentHits(text, scopedInput, candidate.constructionFormLiterals),
@@ -9139,6 +9248,169 @@ function clarificationSurfaceFromFacts(facts: readonly SemanticAnswerFact[]): { 
 
 /** Template, wiki-link, table or reference markup: apparatus a prose window must not carry. */
 const windowStructuralMarkup = new RegExp("[{]{2}|[[]{2}|[|]-|<ref|[=]{2,}", "u");
+
+
+const GRACEFUL_DEGRADATION_STYLE = "surface.path.generated.graceful_degradation";
+const GRACEFUL_DENIAL_STYLE = "surface.path.generated.premise_denial";
+
+function isGracefulDegradationCandidate(candidate: { style: string }): boolean {
+  return candidate.style === GRACEFUL_DEGRADATION_STYLE || candidate.style === GRACEFUL_DENIAL_STYLE;
+}
+
+/**
+ * The closed class commitment judging uses: the identity's measured class
+ * when the turn has one, otherwise the class derived from the resident
+ * models/population. A one-document brain has no identity class (document
+ * share cannot separate form from content in a single document), and
+ * judging its surfaces with no closed class at all made every function
+ * word an unlicensed commitment -- the 1-doc cliff. The derived class is
+ * the same measurement the rest of the mouth already reads.
+ */
+const derivedCommitmentClosedClassCache = new WeakMap<object, readonly string[]>();
+
+function mouthCommitmentClosedClass(input: SpeakInput): readonly string[] {
+  const measured = input.languageMemory?.closedClass;
+  if (measured?.length) return measured;
+  const state = input.languageMemory;
+  if (!state) return [];
+  const cached = derivedCommitmentClosedClassCache.get(state);
+  if (cached) return cached;
+  const derived = [...deriveClosedClassWords({ models: state.models ?? [], continuationPopulation: state.continuationPopulation })];
+  derivedCommitmentClosedClassCache.set(state, derived);
+  return derived;
+}
+
+/** Coverage of the committed narrative state in a creative candidate: established values and open-setup surfaces it carries. */
+function narrativeConditioningCandidateCoverage(
+  text: string,
+  conditioning: NonNullable<SpeakInput["narrativeConditioning"]>
+): number {
+  const surfaces = [
+    ...conditioning.establishedFacts.map(fact => typeof fact.value === "string" ? fact.value : ""),
+    ...(conditioning.openSetupSurfaces ?? []).map(row => row.surface)
+  ].map(value => value.trim()).filter(value => value.length >= 3);
+  if (!surfaces.length) return 0;
+  const covered = surfaces.filter(surface => containsSurface(text, surface)).length;
+  return clamp01(covered / surfaces.length);
+}
+
+/**
+ * The explicit denial surface for a refuted premise: the denial marker plus
+ * the exact counterexample excerpt that carries the supported value. The
+ * marker is form, licensed as a construction literal; every content word
+ * is the source's own. Non-Latin requests get the excerpt alone rather
+ * than a marker in a language the turn is not speaking -- the typed force
+ * (premise_contradicted) still says No.
+ */
+function premiseDenialSurface(excerpt: string, input: SpeakInput): string {
+  const sentence = ensureSurfaceSentence(normalizeEvidenceSentence(excerpt));
+  const probe = input.requestText ?? input.entailment.claim.text;
+  return /\p{Script=Latin}/u.test(probe) ? `No. ${sentence}` : sentence;
+}
+
+/**
+ * Graceful degradation as a normal licensed candidate: when the turn is
+ * entailed, the deterministic request window / exact span; when the
+ * premise is contradicted, the explicit denial over the counterexample
+ * excerpt. Same producer-authority and commitment validation as every
+ * other candidate; selection treats it as the floor (see speak()).
+ */
+function gracefulDegradationCandidate(
+  input: SpeakInput,
+  plan: SurfacePlan,
+  discoursePlan: DiscoursePlan
+): SurfaceCandidate | undefined {
+  if (input.requestedAuthority && input.requestedAuthority !== "factual" && input.requestedAuthority !== "reasoned") return undefined;
+  const gate = proofGateVerdict(input.entailment);
+  const contradicted = input.entailment.semanticVerdict === "contradicted" || gate === "contradicted";
+  if (contradicted) {
+    for (const counterexample of input.entailment.counterexamples) {
+      const owners = input.evidence.filter(span => counterexample.evidenceIds.some(id => String(id) === String(span.id))
+        && span.status === "promoted");
+      const matched = jsonRecord(jsonRecord(jsonRecord(counterexample.audit).metadata).matched);
+      const supportedValue = typeof matched.value === "string" ? matched.value.trim() : "";
+      for (const owner of owners) {
+        const sentences = splitUnicodeSurfaceSentences(String(owner.text ?? owner.textPreview ?? ""))
+          .map(sentence => normalizeEvidenceSentence(sentence)).filter(Boolean);
+        const excerpt = sentences.find(sentence => supportedValue && containsSurface(sentence, supportedValue))
+          ?? sentences.find(sentence => mouthCoverageUnits(input).some(unit => containsSurface(sentence, unit)))
+          ?? sentences[0];
+        if (!excerpt || surfaceIsSourceApparatus(excerpt) || !exactSourceExcerptOwners(excerpt, [owner]).length) continue;
+        const text = premiseDenialSurface(excerpt, input);
+        if (!admissibleMouthSurface(text)) continue;
+        return {
+          id: "candidate:generated:premise-denial",
+          style: GRACEFUL_DENIAL_STYLE,
+          path: "generated",
+          text,
+          evidenceIds: [owner.id],
+          fit: 0.05,
+          importedPieceIds: [],
+          discoursePlan,
+          exactSurface: true,
+          constructionFormLiterals: [{ id: "premise_denial.marker", text: "No" }],
+          audit: toJsonValue({
+            source: "mouth.graceful_degradation.premise_denial",
+            excerpt,
+            ownerEvidenceId: String(owner.id),
+            counterexampleId: counterexample.id
+          })
+        };
+      }
+    }
+    return undefined;
+  }
+  const entailed = input.entailment.semanticVerdict === "entailed" || input.entailment.verdict === "entailed" || gate === "certified";
+  if (!entailed) return undefined;
+  let window = requestWindowSurfaceFromEvidence(input, plan);
+  if (!window) {
+    // Exact-span fallback: the entailment's own evidence sentence carrying
+    // the most request coverage units. Still the source's exact words,
+    // still owner-bound; it exists for the small-brain case where the
+    // request-window machinery (relation discrimination over a corpus)
+    // has too little corpus to discriminate with.
+    const units = mouthCoverageUnits(input);
+    const boundIds = new Set(input.entailment.evidenceIds.map(String));
+    const spans = input.evidence.filter(span => span.status === "promoted" && (!boundIds.size || boundIds.has(String(span.id))));
+    let best: { sentence: string; coverage: number } | undefined;
+    for (const span of spans) {
+      for (const raw of splitUnicodeSurfaceSentences(String(span.text ?? span.textPreview ?? ""))) {
+        const sentence = normalizeEvidenceSentence(raw);
+        if (!sentence || surfaceIsSourceApparatus(sentence)) continue;
+        const coverage = units.filter(unit => containsSurface(sentence, unit)).length;
+        if (coverage > 0 && (!best || coverage > best.coverage)) best = { sentence, coverage };
+      }
+    }
+    window = best?.sentence ?? "";
+  }
+  if (!window) return undefined;
+  const owner = exactSourceExcerptOwners(window, input.evidence.filter(span => span.status === "promoted"))[0]
+    ?? exactSourceExcerptOwners(window, input.evidence)[0];
+  if (!owner) return undefined;
+  const contentPlan: LicensedContentPlan = {
+    schema: "scce.mouth.content_plan.v1",
+    kind: "source_excerpt",
+    ownerEvidenceId: owner.id,
+    requestUnits: mouthCoverageUnits(input)
+  };
+  return {
+    id: "candidate:generated:graceful-degradation",
+    style: GRACEFUL_DEGRADATION_STYLE,
+    path: "generated",
+    text: window,
+    evidenceIds: [owner.id],
+    fit: 0.05,
+    importedPieceIds: [],
+    discoursePlan,
+    exactSurface: true,
+    contentPlan,
+    audit: toJsonValue({
+      source: "mouth.graceful_degradation.request_window",
+      ownerEvidenceId: String(owner.id),
+      contentPlan
+    })
+  };
+}
 
 function requestWindowSurfaceFromEvidence(input: SpeakInput, plan: SurfacePlan): string {
   if (!mouthCoverageUnits(input).length) return "";

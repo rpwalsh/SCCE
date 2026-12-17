@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: { alias: [{ find: /^@scce\/kernel$/u, replacement: fileURLToPath(new URL("./packages/kernel/src/index.ts", import.meta.url)) }] },
   test: {
     include: ["packages/**/*.test.ts"],
+    setupFiles: ["./packages/server/src/__tests__/setup-auth.ts"],
     testTimeout: 120000,
     hookTimeout: 120000,
     // Default pool spawns one worker thread per CPU core with no heap cap,

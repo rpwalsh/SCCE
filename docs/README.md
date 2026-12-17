@@ -44,6 +44,10 @@ are available to licensees and to evaluators under a signed agreement; see [COMM
   claim, and what a third party would need to run.
 - [Runtime reachability](RUNTIME_REACHABILITY.json) — every exported symbol, whether a real entry point reaches it,
   and a written reason for each one that is deliberately not wired (`pnpm reachability`).
+- [Repository facts](REPO_FACTS.md) — generated schema version and test/scan counts (`pnpm facts:check` enforces them).
+- [Evaluation license proposal](EVALUATION_LICENSE.md) — proposed terms, awaiting owner decision; not an offer.
+- [Support](SUPPORT.md) — what support exists and what does not.
+- [Clean-machine reproduction](CLEAN_MACHINE.md) — script and checklist; non-author run still pending.
 - [Software bill of materials](SBOM.md) — third-party components, versions, and licenses, anchored to commit and
   lockfile (`pnpm sbom`).
 

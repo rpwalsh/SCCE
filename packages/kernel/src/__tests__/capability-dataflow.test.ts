@@ -152,7 +152,7 @@ describe("durable observed-result capability dataflow", () => {
     const contentHash = await f.durable.blobs.put(new TextEncoder().encode(sourceText), "application/json");
     const evidence = [{ id: "evidence.plan", sourceId: "source.plan", sourceVersionId: "version.plan", contentHash, text: sourceText, status: "promoted" }] as unknown as EvidenceSpan[];
     const owner = { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.plan" };
-    const patterns = compileCapabilityDemonstrations({ sourceText, owner, evidence, hasher: createHasher(), updatedAt: 1 });
+    const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText, owner, evidence, hasher: createHasher(), updatedAt: 1 });
     const storage = { blobs: f.durable.blobs, evidence: { getEvidenceBatch: async () => evidence }, languageMemory: { listLanguagePatterns: async () => patterns } } as unknown as ScceStorage;
     const fresh = "送付 «新しい件名» 内容 «新的内容»";
     const bound = await capabilityBindingForRequest({ storage, requestText: fresh });

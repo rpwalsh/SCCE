@@ -24,3 +24,17 @@ The client accepts only `localhost`, IPv4 `127.0.0.0/8`, or IPv6 `::1` server or
 The extension package is part of the root build. Its client request/response contracts, content hashes, authorization receipts, and persisted task metadata have unit-test coverage. Run `pnpm vscode:package` to create `artifacts/scce-vscode.vsix`. Run `pnpm vscode:test:host` to package the extension, install that VSIX into an isolated VS Code 1.96.4 profile, activate the installed extension, verify its command registrations, and exercise readiness against a local test server.
 
 The extension-host smoke test does not verify visual layout, restart recovery in the packaged host, or a patch transaction against a live SCCE server. Run `pnpm validate` for the complete source checkout rather than relying on a frozen test count.
+
+## Chat participant
+
+In the VS Code Chat view, `@scce` talks to the same local server turn path as the SCCE chat view. A decline is rendered as the reply with its typed reason. Mutating requests require the bearer token (`SCCE: Set Local Server Token`) unless the server operator explicitly opted out for local development.
+
+## Releasing a VSIX
+
+```text
+pnpm --dir packages/vscode package          # build, then artifacts/scce-vscode-<version>.vsix + .sha256
+pnpm --dir packages/vscode package:verify   # artifact exists, is a zip, hash matches the sidecar
+code --install-extension artifacts/scce-vscode-<version>.vsix
+```
+
+`artifacts/scce-vscode.vsix` is a stable alias of the versioned file. Marketplace publishing (`vsce publish`) is a separate deliberate step and is never performed by the packaging script.

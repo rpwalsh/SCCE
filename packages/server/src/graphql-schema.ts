@@ -5,6 +5,7 @@ import type { EvidenceId, EvidenceSpan, JsonValue, ScceStorage } from "@scce/ker
 import { ApplicationError, TurnApplication, type ApplicationTurnInput } from "./turn-application.js";
 import type { TurnTaskFrame, TurnTaskSnapshot } from "./turn-task-registry.js";
 import { SourceApplication, type SourceVersionSummary } from "./source-application.js";
+import { declineViewFromDetail } from "./decline.js";
 import type { WorkspaceActionPolicy, WorkspaceActionContext } from "@scce/adapters-node";
 
 export interface LocalGraphqlServices {
@@ -108,6 +109,7 @@ function resultNode(services: LocalGraphqlServices, task: TurnTaskSnapshot) {
     error: frame.error ?? (typeof value.error === "string" ? value.error : null), httpStatus: frame.status,
     value: frame.value ?? null,
     detail: frame.detail ?? value.detail ?? null,
+    decline: frame.decline ?? value.decline ?? declineViewFromDetail(frame.detail ?? value.detail) ?? null,
     dialogue: objectValue(value.dialogue),
     entailment: value.entailment ?? null,
     proofCarryingAnswer: value.proofCarryingAnswer ?? null,
@@ -117,7 +119,8 @@ function resultNode(services: LocalGraphqlServices, task: TurnTaskSnapshot) {
     index: value.index ?? null };
 }
 function frameNode(services: LocalGraphqlServices, frame: TurnTaskFrame) {
-  return { ...frame, __typename: "TurnFrame", id: localNodeId(services.scope, "TurnFrame", `${frame.taskId}:${frame.sequence}`), kind: frame.type };
+  return { ...frame, decline: frame.decline ?? declineViewFromDetail(frame.detail) ?? null,
+    __typename: "TurnFrame", id: localNodeId(services.scope, "TurnFrame", `${frame.taskId}:${frame.sequence}`), kind: frame.type };
 }
 function sourceVersionNode(services: LocalGraphqlServices, source: import("@scce/kernel").SourceVersion | SourceVersionSummary) {
   return { ...source, __typename: "SourceVersion", id: localNodeId(services.scope, "SourceVersion", String(source.sourceVersionId)) };
@@ -289,7 +292,9 @@ export const localFieldResolver: GraphQLFieldResolver<any, LocalGraphqlContext> 
       extensions: { code: status === 400 ? "BAD_INPUT" : status === 403 ? "FORBIDDEN" : status === 404 ? "NOT_FOUND"
         : status === 409 ? "CONFLICT" : status === 422 ? "UNPROCESSABLE" : status === 429 ? "RESOURCE_LIMIT" : "INTERNAL_ERROR",
         ...(error && typeof error === "object" && "detail" in error && (error as { detail?: unknown }).detail !== undefined
-          ? { detail: (error as { detail: unknown }).detail } : {}) }
+          ? { detail: (error as { detail: unknown }).detail,
+              ...(declineViewFromDetail((error as { detail: unknown }).detail)
+                ? { decline: declineViewFromDetail((error as { detail: unknown }).detail) } : {}) } : {}) }
     });
     throw error;
   }

@@ -2234,7 +2234,7 @@ describe("kernel local evidence source anchoring", () => {
     const source = JSON.stringify({ schema: CAPABILITY_DEMONSTRATION_SCHEMA, examples: [
       example("first@example.invalid", "Наблюдения", "Материал источника"), example("second@example.invalid", "Другой", "Описание")
     ] });
-    const learned = await kernel.ingest({ uri: "fixture://action-demonstrations", content: source, mediaType: "application/json", namespace: "action.fixture",
+    const learned = await kernel.ingest({ uri: "fixture://action-demonstrations", content: source, mediaType: "application/json", namespace: "action.fixture", compileCapabilityDemonstrations: true,
       sourceAdmission: { sourceClass: "owner_local", intendedUse: "learned_prior", promotionAuthority: "owner" },
       sourceTrust: { identity: 1, integrity: 1, parserReliability: 1, directness: 1, authority: 1, freshness: 1,
         independenceGroup: "action.fixture", accessScope: "private", licenseStatus: "owned" } });

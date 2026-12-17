@@ -1,6 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { Pool, type PoolClient } from "pg";
+import { assertSchemaMigrationAllowed, schemaCompatError } from "./schema-compat.js";
 import { CORPUS_ARCHIVE_KEY_PREFIX, corpusArchiveIdentity, createCanonicalBlobReader, readCanonicalBlob, type CanonicalBlobHost } from "./canonical-evidence-text.js";
 import { encodeCanonicalEvidenceSpanText, hydrateCanonicalEvidenceSpanTextBatch, type CanonicalEvidenceSpanSource, type CanonicalEvidenceSpanTextRecord } from "./canonical-evidence-span-text.js";
 import { ExactTransactionWriteCache } from "./exact-transaction-write-cache.js";
@@ -49,6 +50,7 @@ import {
   assertCanonicalHyperedge,
   createAlphaLayer,
   canonicalStringify,
+  ngramObservationsSkipped,
   materializeKneserNey,
   codeLanguageForModelRecord,
   createHasher,
@@ -461,6 +463,14 @@ export class PostgresStorageAdapter implements ScceStorage {
         `SELECT EXISTS (SELECT 1 FROM ${this.table("storage_meta")} WHERE key=$1) AS present`,
         [DEFERRED_INDEX_META_KEY]
       ).then(rows => rows[0]?.present === true).catch(() => false);
+      // Forward-only: refuse to "migrate" a brain written by newer code.
+      // Without this gate the idempotent statements would run and the version
+      // marker would be overwritten with the older number, silently
+      // downgrading a schema this build does not understand.
+      if (!freshSchema) {
+        const stored = await storedSchemaVersion(this).catch(() => undefined);
+        if (stored !== undefined) assertSchemaMigrationAllowed(stored);
+      }
       await client.query("BEGIN");
       if (restoringDeferredIndexes) {
         // Building an index is a sort. At the 64MB default against a table of this size (measured: 15,465,844
@@ -542,7 +552,10 @@ export class PostgresStorageAdapter implements ScceStorage {
     if (tables.includes("storage_meta")) {
       const version = await storedSchemaVersion(this).catch(() => undefined);
       if (version === undefined) errors.push("missing schema version");
-      else if (version !== POSTGRES_SCHEMA_VERSION) errors.push(`schema version mismatch: expected ${POSTGRES_SCHEMA_VERSION}, found ${version}`);
+      else if (version !== POSTGRES_SCHEMA_VERSION) {
+        errors.push(schemaCompatError(version)
+          ?? `schema version mismatch: expected ${POSTGRES_SCHEMA_VERSION}, found ${version}`);
+      }
     }
     if (tables.includes("storage_meta") && tables.includes("events") && (columnMap.get("events")?.has("ledger_position"))) {
       try { await readPositionedLedgerHead(<T>(sql: string, params: unknown[] = []) => this.query<T>(sql, params), this.table("events"), this.table("storage_meta")); }
@@ -851,9 +864,13 @@ export async function deferBulkLoadIndexes(
 ): Promise<{ deferred: string[]; alreadyDeferred: string[] }> {
   const alreadyDeferred = await deferredBulkLoadIndexes(storage);
   const present = await storage.query<{ indexname: string; tablename: string }>(
-    `SELECT indexname, tablename FROM pg_indexes
-     WHERE schemaname=$1 AND tablename=ANY($2) AND indexname NOT LIKE '%\\_pkey'
-     ORDER BY indexname`,
+    `SELECT i.indexname, i.tablename FROM pg_indexes i
+     JOIN pg_class c ON c.relname = i.indexname
+     JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = i.schemaname
+     JOIN pg_index x ON x.indexrelid = c.oid
+     WHERE i.schemaname=$1 AND i.tablename=ANY($2) AND i.indexname NOT LIKE '%\\_pkey'
+       AND NOT x.indisunique AND NOT x.indisprimary
+     ORDER BY i.indexname`,
     [schema, [...BULK_LOAD_DEFERRABLE_TABLES]]
   );
   const deferred = [...new Set([...alreadyDeferred, ...present.map(row => row.indexname)])].sort();
@@ -5600,6 +5617,7 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
       return revision;
     },
     async putNgramObservation(observation) {
+      if (ngramObservationsSkipped()) return;
       await storage.transaction(async () => {
         const labels = await joinDurableRecordLabels(
           storage,
@@ -5624,7 +5642,9 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
       });
     },
     async putNgramObservationsBatch(observations) {
-      if (!observations.length) return;
+      // Item 6 default: skip the observation copy; model replay + continuation
+      // projections remain. No opt-out.
+      if (!observations.length || ngramObservationsSkipped()) return;
       await storage.transaction(async () => {
         const labels = await joinDurableRecordLabels(
           storage,
@@ -7301,6 +7321,9 @@ async function putLanguagePatternsBatch(
   reusePatternRowsFromCurrentTransaction = false
 ): Promise<void> {
   if (!patterns.length) return;
+  // Aggregate dedupe (item 3, safe form): one row per pattern id per batch,
+  // last wins -- duplicates also trip Postgres' ON CONFLICT same-row rule.
+  patterns = [...new Map(patterns.map(pattern => [pattern.id, pattern])).values()];
   await storage.transaction(async () => {
     // Coupled induced-language publication presents every component on its first
     // projection, then publishes one schema-specific ledger at a time with the

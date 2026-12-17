@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { Worker } from "node:worker_threads";
-import { availableParallelism, freemem } from "node:os";
+import { availableParallelism } from "node:os";
 import {
   canonicalJsonByteLength,
   mergeContextualQaAcquisitionResults,
@@ -9,6 +9,7 @@ import {
   type ConversationalConstructionDocument
 } from "@scce/kernel";
 import { populationWorkerBundleDigest } from "./population-candidate-worker-contract.js";
+import { assertWorkerCpuCapacity, assertWorkerMemoryHeadroom, availableMemoryBytes } from "./memory-admission.js";
 import {
   createWorkerExecutionLifecycle,
   validateWorkerExecutionResources,
@@ -76,16 +77,13 @@ export async function runContextualQaAcquisition(input: {
 }, dependencies: Dependencies = {}): Promise<{ result: ContextualQaAcquisitionResult; receipt: ContextualQaExecutionReceipt }> {
   const execution = validateContextualQaWorkerExecution(input.execution);
   input.signal?.throwIfAborted();
-  const cpus = (dependencies.cpus ?? availableParallelism)();
-  if (!Number.isSafeInteger(cpus) || cpus < 1 || execution.workers > Math.max(1, cpus - 1)) {
-    throw new Error("contextual QA workers exceed available CPU capacity");
-  }
-  const requiredMemory = execution.coordinatorHeapMb * 1024 * 1024
-    + execution.workers * (execution.workerHeapMb * 1024 * 1024 + 64 * 1024 * 1024);
-  const availableMemory = (dependencies.freeMemory ?? freemem)();
-  if (!Number.isSafeInteger(availableMemory) || availableMemory < requiredMemory) {
-    throw new Error("contextual QA workers lack declared physical memory headroom");
-  }
+  // Admission charges only additional worker bytes against MemAvailable.
+  // The coordinator heap stays in the RSS reservation (validateContextualQa-
+  // WorkerExecution) but is already resident, so charging it here too was a
+  // double-count that refused finalization on 8GB machines.
+  assertWorkerCpuCapacity({ label: "contextual QA", workers: execution.workers, cpus: (dependencies.cpus ?? availableParallelism)() });
+  assertWorkerMemoryHeadroom({ label: "contextual QA", workers: execution.workers, workerHeapMb: execution.workerHeapMb,
+    availableBytes: (dependencies.freeMemory ?? availableMemoryBytes)() });
 
   const bundleDigest = await (dependencies.bundleDigest ?? populationWorkerBundleDigest)();
   input.signal?.throwIfAborted();

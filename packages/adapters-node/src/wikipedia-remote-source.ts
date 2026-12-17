@@ -85,6 +85,13 @@ export function createRemoteWikipediaReader(source: RemoteWikipediaSource, fetch
       contiguousEnd = endExclusive;
       return Buffer.concat(chunks, endExclusive - start);
     },
+    /** Verify only when this reader fetched the whole dump contiguously; otherwise undefined (no full download). */
+    async verifyWholeSourceIfContiguous(): Promise<{ expectedSha1: string; actualSha1: string; verified: true; bytesFetched: number } | undefined> {
+      if (!contiguous || contiguousEnd !== source.byteLength) return undefined;
+      const actualSha1 = digest.digest("hex");
+      if (actualSha1 !== source.expectedSha1) throw new Error("Remote Wikipedia whole-source SHA-1 does not match its pinned checksum");
+      return { expectedSha1: source.expectedSha1, actualSha1, verified: true, bytesFetched };
+    },
     async verifyWholeSource(): Promise<{ expectedSha1: string; actualSha1: string; verified: true; bytesFetched: number }> {
       options.signal?.throwIfAborted();
       let actualSha1: string;

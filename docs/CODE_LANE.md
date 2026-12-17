@@ -1,5 +1,7 @@
 # Writing and Repairing Code
 
+> As of 2026-12-16, revision `5fb7b3e`. Calibration and measured-outcome statements in this document are only as current as the dated runs they cite; un-dated capability statements describe the code's design, not a measurement.
+
 SCCE connects learned source patterns, project structure, compiler information and executable checks in one local programming workflow. It can inspect a workspace, compose candidate repairs, validate them with the project's toolchain and retain the source and verification receipts behind a change.
 
 Verification follows the selected project policy: compilation checks syntax and types; executed unit and end-to-end tests check the behaviors they cover. Patch transactions restore the original files when their required validation fails. Each result records which checks actually ran.

@@ -4,6 +4,8 @@
 import { spawn } from "node:child_process";
 import { runModelCommand, runSensorCommand, runSettingsCommand } from "./settings-commands.js";
 import { runCodeCommand } from "./code-command.js";
+import { commandHelp, helpAsJson, renderHelp, suggestCommand } from "./help.js";
+import { declineView, renderDecline } from "./decline.js";
 import { negotiateLearning, runLearnCommand } from "./learning-commands.js";
 import { completeInitialSourceBrainFromStoredReport, completeInitialSourceBrainFromDialogueReport } from "@scce/adapters-node";
 import { finalizeCorpusBrainManifest, plannedStoredSourceIds, readCorpusBrainManifest, plannedSourceFileAdmission } from "./corpus-brain-manifest.js";
@@ -20,7 +22,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BULK_LOAD_DEFERRABLE_TABLES, compileCrossLingualTranslationSeeds, ingestStageTracer, knownLanguageFromBrain, transcribeImageFile, recallScript, rememberScript, ingestTranscribedImage, visualPageSourceTrust, acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, completeInitialSourceBrainFromGutenbergReport, completeInitialSourceBrainFromOssReport, deferBulkLoadIndexes, deferredBulkLoadIndexes, buildScce2BrainShardIndex, createHydrationPlan, createNodeRuntime, inspectHydrationRecords, fitRelationPotentialFromGraph, runEvaluationReleaseGate, proposeSelfRewrite, createScce2ToV3Importer, createWikipediaV3Ingestor, createWorkspaceRuntime, dryRunDeveloperRepoPlan, dryRunEngineeringCorpusIngest, fullyVerifyEventLedger, graphDeveloperRepo, importHydrationPlan, inspectDeveloperRepo, inspectEngineeringCorpusFolder, inspectHydrationStatus, inspectV2Artifacts, inspectV2GraphShard, inspectV2Ngram, inspectV2Profile, inspectV2Stream, inspectV2StreamTopic, inspectV2Topic, parseRepoDiagnosticsFixture, readScceRuntimeConfig, routeEngineeringCorpusFixture, scanLanguageControlHygiene, trainDialogueCorpus, trainGutenbergCorpus, trainOssCorpus, trainStoredCorpusConstructions, verifiedCompilerPlansForTurn, type WikipediaV3IngestStatus, type WorkspaceRuntimeOptions } from "@scce/adapters-node";
+import { BULK_LOAD_DEFERRABLE_TABLES, backupBrain, doctorBrain, restoreBrain, verifyBrainBackup, compileCrossLingualTranslationSeeds, ingestStageTracer, knownLanguageFromBrain, transcribeImageFile, recallScript, rememberScript, ingestTranscribedImage, visualPageSourceTrust, acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, completeInitialSourceBrainFromGutenbergReport, completeInitialSourceBrainFromOssReport, deferBulkLoadIndexes, deferredBulkLoadIndexes, buildScce2BrainShardIndex, createHydrationPlan, createNodeRuntime, inspectHydrationRecords, fitRelationPotentialFromGraph, runEvaluationReleaseGate, proposeSelfRewrite, createScce2ToV3Importer, createWikipediaV3Ingestor, createWorkspaceRuntime, dryRunDeveloperRepoPlan, dryRunEngineeringCorpusIngest, fullyVerifyEventLedger, graphDeveloperRepo, importHydrationPlan, inspectDeveloperRepo, inspectEngineeringCorpusFolder, inspectHydrationStatus, inspectV2Artifacts, inspectV2GraphShard, inspectV2Ngram, inspectV2Profile, inspectV2Stream, inspectV2StreamTopic, inspectV2Topic, parseRepoDiagnosticsFixture, readScceRuntimeConfig, routeEngineeringCorpusFixture, scanLanguageControlHygiene, trainDialogueCorpus, trainGutenbergCorpus, trainOssCorpus, trainStoredCorpusConstructions, verifiedCompilerPlansForTurn, type WikipediaV3IngestStatus, type WorkspaceRuntimeOptions } from "@scce/adapters-node";
 import type { BenchmarkInput, InspectionTarget, WorkspaceReportRecord } from "@scce/kernel";
 import { ossCorpusTrainOptionsFrom, parseCorpusTrainOptions, storedCorpusTrainOptionsFrom } from "./corpus-train-options.js";
 import { parseScce2ImportOptions, parseScce2InspectOptions } from "./scce2-options.js";
@@ -38,6 +40,8 @@ import {
 
 interface Parsed {
   configPath: string;
+  /** --json: machine-readable rendering where a command otherwise prints prose (turn, help, errors). */
+  json: boolean;
   /** The brain to act on. A brain is a schema, not a copy of the whole runtime config. */
   schema?: string;
   command?: string;
@@ -55,7 +59,34 @@ async function main(): Promise<void> {
   const trace = createTrace('cli.main');
   if (trace) (globalThis as any).__sccTrace = trace;
   const parsed = parseArgs(process.argv.slice(2));
-  if (!parsed.command || parsed.command === "help" || parsed.command === "--help" || parsed.command === "-h") return usage();
+  jsonOutput = parsed.json;
+  if (!parsed.command) return usage("no command given");
+  if (parsed.command === "help" || parsed.command === "--help" || parsed.command === "-h") {
+    const topic = parsed.command === "help" ? parsed.args[0] : undefined;
+    if (topic && !commandHelp(topic)) return usage(`unknown command: ${topic}`);
+    return printHelp(topic);
+  }
+  // `scce <command> --help` is help, not an argument to the command -- but only as the first
+  // argument, so a turn prompt that merely mentions --help later still reaches the brain.
+  if (parsed.args[0] === "--help" || parsed.args[0] === "-h" || parsed.args[0] === "help") {
+    if (!commandHelp(parsed.command)) return usage(`unknown command: ${parsed.command}`);
+    return printHelp(parsed.command);
+  }
+  if (!commandHelp(parsed.command)) return usage(`unknown command: ${parsed.command}`);
+  if (parsed.command === "demo") return printDemo();
+  if (parsed.command === "doctor") {
+    // Doctor is read-only and must work when the brain/database is broken,
+    // so it runs before runtime construction and tolerates a missing config.
+    let target;
+    try {
+      const config = await readScceRuntimeConfig(parsed.configPath);
+      target = { databaseUrl: config.database.url, schema: parsed.schema ?? config.database.schema };
+    } catch { target = undefined; }
+    const report = await doctorBrain({ target, configPath: parsed.configPath });
+    printJson(report);
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
   if (parsed.command === "hygiene") {
     await hygiene(parsed.args);
     return;
@@ -356,7 +387,21 @@ async function main(): Promise<void> {
               artifacts: result.emissionGraph.artifacts.length
             }
           });
-          process.stdout.write(`${result.answer}\n`);
+          const decline = !result.answer.trim() ? declineView(result.withheld) : undefined;
+          if (parsed.json) {
+            printJson({
+              ok: true,
+              answer: result.answer,
+              ...(decline ? { decline } : {}),
+              episodeId: result.episodeId,
+              evidenceCount: result.evidence.length,
+              artifacts: result.emissionGraph.artifacts.map(artifact => ({ path: artifact.path, contentHash: artifact.contentHash })),
+              conversationId: dialogue.conversationId
+            });
+            return;
+          }
+          // A decline is an answer: print it as one, with its typed reason, not as a blank line.
+          process.stdout.write(`${decline ? renderDecline(decline) : result.answer}\n`);
           // The turn asks before it learns; the plan id is what `scce learn pursue <planId>` needs. Data, not prose.
           const motion = result.runtimeMotion && typeof result.runtimeMotion === "object" && !Array.isArray(result.runtimeMotion) ? result.runtimeMotion as Record<string, unknown> : undefined;
           const consent = motion && motion.status === "awaiting_consent" && motion.consent && typeof motion.consent === "object" ? motion.consent as Record<string, unknown> : undefined;
@@ -1497,6 +1542,23 @@ async function db(runtime: ReturnType<typeof createNodeRuntime>, args: string[],
     }
     return usage("scce db indexes [status] | defer --confirm-not-serving");
   }
+  if (sub === "backup" || sub === "restore" || sub === "verify-backup") {
+    const flag = (name: string) => args.find(arg => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+    const target = { databaseUrl: config.database.url, schema: config.database.schema };
+    if (sub === "backup") {
+      const out = flag("--out");
+      if (!out) return usage("scce db backup --out=<brain.dump>");
+      return printJson(await backupBrain({ target, outputPath: out }));
+    }
+    const dump = flag("--dump");
+    if (!dump) return usage(`scce db ${sub} --dump=<brain.dump>`);
+    if (sub === "verify-backup") return printJson(await verifyBrainBackup({ dumpPath: dump }));
+    const confirmDatabase = flag("--confirm-database");
+    if (!confirmDatabase) return usage("scce db restore --dump=<brain.dump> --confirm-database=<name> [--replace-schema]");
+    return printJson(await restoreBrain({
+      dumpPath: dump, target, confirmDatabase, replaceSchema: args.includes("--replace-schema")
+    }));
+  }
   if (sub === "stats") return printJson(await runtime.storage.stats());
   if (sub === "contract") {
     // The declared schema, printable as the SQL it stands for, so an operator can diff the contract against the database.
@@ -1851,13 +1913,17 @@ function parseArgs(argv: string[]): Parsed {
   const args = [...argv];
   let configPath = "scce.config.json";
   let schema: string | undefined;
+  let json = false;
   while (args[0]?.startsWith("--")) {
     const flag = args.shift();
     if (flag === "--config") configPath = args.shift() ?? configPath;
     else if (flag === "--schema") schema = args.shift() ?? schema;
-    else throw new Error(`unknown flag: ${flag}`);
+    else if (flag === "--json") json = true;
+    else if (flag === "--help" || flag === "-h") { args.unshift(flag); break; }
+    else throw new UsageError(`unknown flag: ${flag}`);
   }
   const command = args.shift();
+  if (args[0] === "--json") { json = true; args.shift(); }
   // The same flag after the command means the same thing; requiring it first silently used the default config.
   const rest: string[] = [];
   for (let index = 0; index < args.length; index++) {
@@ -1868,7 +1934,7 @@ function parseArgs(argv: string[]): Parsed {
     if (value?.startsWith("--schema=")) { schema = value.slice("--schema=".length) || schema; continue; }
     if (value !== undefined) rest.push(value);
   }
-  return { configPath, command, args: rest, ...(schema ? { schema } : {}) };
+  return { configPath, json, command, args: rest, ...(schema ? { schema } : {}) };
 }
 
 function parseTurnArgs(args: string[]): { text: string; webRequested: boolean; sessionId?: string; conversationId?: string; targetLanguage?: string; detailProfileId?: string } {
@@ -1955,98 +2021,51 @@ function boundedNumberFlag(arg: string, prefix: string, min: number, max: number
   return value;
 }
 
+/** Set from --json before dispatch; read by usage/help/error rendering. */
+let jsonOutput = false;
+
+class UsageError extends Error {
+  constructor(message: string) { super(message); this.name = "UsageError"; }
+}
+
+/** The investor proof moment, as a checklist: every step is a real command in this repo. */
+function printDemo(): void {
+  const steps = [
+    { step: "init", command: "node tools/init.mjs", proves: "one-command local setup; secrets generated, nothing downloaded" },
+    { step: "serve", command: "docker compose up --build", proves: "postgres + native server + workbench at http://127.0.0.1:3874/workbench/" },
+    { step: "smoke", command: "node tools/docker-smoke.mjs --url http://127.0.0.1:3874", proves: "workbench served, OpenAPI present, mutating routes token-gated, foreign Host refused" },
+    { step: "seed", command: "SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/seed-sample-brain.mjs --apply", proves: "three tiny sources learned through the real ingest API" },
+    { step: "ask", command: "scce turn \"What does the lighthouse keeper do at dawn?\"", proves: "grounded answer from admitted evidence, with trace" },
+    { step: "decline", command: "scce turn \"What is the capital of the Moon?\"", proves: "honest decline as an answer: human message plus typed reason withheld.no_admitted_evidence" },
+    { step: "inspect", command: "open the workbench task: Evidence explorer + Trace explorer", proves: "every claim and frame inspectable; nothing is a black box" }
+  ];
+  if (jsonOutput) { printJson({ ok: true, demo: steps }); return; }
+  process.stdout.write("SCCE proof demo\n\n" + steps.map((entry, index) =>
+    `${index + 1}. ${entry.step}: ${entry.command}\n   proves: ${entry.proves}`).join("\n") + "\n");
+}
+
+function printHelp(topic?: string): void {
+  if (jsonOutput) printJson(helpAsJson(topic));
+  else process.stdout.write(renderHelp(topic));
+}
+
+/**
+ * Usage errors exit 2 and print to stderr; only explicit help exits 0.
+ * Call sites pass the exact expected shape, which stays the first line so
+ * existing operator muscle memory (and log greps) keep working.
+ */
 function usage(error?: string): void {
-  if (error) process.stderr.write(`${error}\n\n`);
-  process.stdout.write([
-    "SCCE v3 CLI",
-    "",
-    "Commands:",
-    "  pnpm scce db status",
-    "  pnpm scce db init",
-    "  pnpm scce db migrate",
-    "  pnpm scce db reset --confirm-local-dev-only",
-    "  pnpm scce db verify",
-    "  pnpm scce db contract [--sql]",
-    "  pnpm scce db stats",
-    "  pnpm scce db consolidate-segmentation <plan.json> [--resume]",
-    "    Requires configured PostgreSQL pool max >=2: one dedicated run-lease session plus ordinary job queries; no automatic pool increase.",
-    "  pnpm scce db compact-unit-metadata [--batch-size=128] [--max-batches=100] [--max-batch-bytes=8388608] [--after-id=<lastCommittedAfterId>]",
-    "  pnpm scce hydrate plan <scce2-fixture-path>",
-    "  pnpm scce hydrate import <scce2-fixture-path> --plan=<planId>",
-    "  pnpm scce hydrate status [--status=<path>]",
-    "  pnpm scce hydrate inspect <scce2-fixture-path> [--kind=<family> --id=<recordId>] [--trace=<traceId>]",
-    "  pnpm scce ingest <path-or-uri>",
-    "  pnpm scce workspace init <path>",
-    "  pnpm scce workspace ingest [path]",
-    "  pnpm scce workspace ask <question>",
-    "  pnpm scce settings show | get <key> | set <key> <value> | edit   (edit is interactive; writes scce.config.json)",
-    "  pnpm scce model list | download <org/name> [--clip] [--dtype=q8] | remove <org/name>",
-    "  pnpm scce sensor run <id>",
-    "  pnpm scce learn pending | confirm <id> | reject <id> | curriculum | pursue <planId>   (self-proposed learning waits for consent; fetched material stays quarantined until you confirm it is true)",
-    "  pnpm scce code --path=<workspace-file> [--attempts=3] [--validation-policy=<json>] <request>   (source-learned, compiler-gated patch loop)",
-    `  pnpm ${WORKSPACE_CODE_USAGE}`,
-    "    Alias: workspace code. Returns an unauthorized, unexecuted plan; it does not edit files or run checks.",
-    "  pnpm scce eval gate <objective.jsonl> [--system=<id>] [--reference=<id>]   (release gate over a sealed run's objective records; exits 1 when the gate fails)",
-    "  pnpm scce ranker init | evaluate | promote | export [file] | import <file> [--replace]",
-    "  pnpm scce project summary [path]",
-    "  pnpm scce project map [path]",
-    "  pnpm scce project symbols [path]",
-    "  pnpm scce project gaps [path]",
-    "  pnpm scce project contradictions [path]",
-    "  pnpm scce project tasks [path]",
-    "  pnpm scce brief [path]",
-    "  pnpm scce patch-plan [path]",
-    "  pnpm scce handoff [path]",
-    "  pnpm scce review [path]",
-    "  pnpm scce ingest wiki <dump-path> --index=<index-path>",
-    "  pnpm scce ingest wiki firehose <dump-path>",
-    "  pnpm scce ingest wiki status [--stop|--clear-stop]",
-    "  pnpm scce codebase ingest <repo-or-folder-path>",
-    "  pnpm scce corpus inspect <path>",
-    "  pnpm scce corpus ingest --dry-run <path>",
-    "  pnpm scce corpus route --fixture <path>",
-    "  pnpm scce corpus train stored --source-system=<wikipedia|gutenberg|dialogue|code> [--after-source-version=ID] [--source-page-size=N] [--start-batch=N] [--max-total-bytes=N] [--max-source-attempts=N] [--batch-bytes=N] [--heap-checkpoint-mb=N] [--min-article-bytes=N] [--max-article-bytes=N]",
-    "  pnpm scce corpus train gutenberg <path>",
-    "  pnpm scce corpus train dialogue <path>   (human-authored .txt or scce.dialogue_transcript.v1 .json sources; owner-private, enable runtime.corpora.registry.dialogue to hydrate it)",
-    "  pnpm scce relation-potential fit [--promote] [--max-edges=N] | status | promote --model-id=<id>",
-    "  pnpm scce self-rewrite propose --target=<goal> [--capability=<id>] [--path=<root>]",
-    "  pnpm scce corpus train oss <path> [--start-file-index=<n>] [--max-files=<n>] [--heap-checkpoint-mb=<n>] [--source-uri-base=<uri>] [--commit=<sha>] [--dependency-manifest=<json> --dependency-manifest-hash=<sha256_hex>]",
-    "  pnpm scce corpus train oss-github <https://github.com/owner/repo> --commit=<40-hex-sha> [limits]",
-    "  pnpm scce repo inspect <path>",
-    "  pnpm scce repo graph <path>",
-    "  pnpm scce repo diagnostics --fixture <path>",
-    "  pnpm scce repo plan --dry-run <path>",
-    "  pnpm scce train <config>",
-    "  pnpm scce turn <prompt> [--detail=brief|normal|detailed|stepwise]",
-    "  pnpm scce inspect last",
-    "  pnpm scce inspect brain",
-    "  pnpm scce inspect brain --import <id>",
-    "  pnpm scce inspect import <id>",
-    "  pnpm scce inspect source <sourceVersionId>",
-    "  pnpm scce inspect evidence <evidenceSpanId>",
-    "  pnpm scce inspect trace <turnId>",
-    "  pnpm scce inspect language",
-    "  pnpm scce inspect graph-priors",
-    "  pnpm scce inspect v2-artifacts <copied-v2-root>",
-    "  pnpm scce inspect stream <path>",
-    "  pnpm scce inspect stream-topic <topic> [--path=<lookup-or-root>]",
-    "  pnpm scce inspect graph-shard <file>",
-    "  pnpm scce inspect topic <topic> [--question=<question>]",
-    "  pnpm scce inspect profile <file>",
-    "  pnpm scce inspect ngram <file>",
-    "  pnpm scce inspect self",
-    "  pnpm scce inspect ingestion",
-    "  pnpm scce inspect codebase",
-    "  pnpm scce hygiene [language-control]",
-    "  pnpm scce scce2 inspect <v2-path> [--summary-only] [--hash-work-extent-mb=<n>|--no-hashes] [--max-depth=<n>] [--max-files=<n>]",
-    "  pnpm scce scce2 import <v2-path> --summary-only",
-    "  pnpm scce scce2 import <v2-path> --heap-checkpoint-mb=<n> --status=<path> --stop-file=<path>",
-    "  pnpm scce replay <episodeId>",
-    "  pnpm scce executive run <typed-goal.json>   (run or resume an explicitly authorized local task DAG)",
-    "  pnpm scce benchmark <config>",
-    "",
-    "Config defaults to scce.config.json. SCCE_DATABASE_URL may override the complete PostgreSQL connection URL; other config values are read from the file."
-  ].join("\n") + "\n");
+  process.exitCode = 2;
+  if (jsonOutput) {
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error ?? "usage error", help: helpAsJson() }, null, 2)}\n`);
+    return;
+  }
+  if (error) {
+    const suggestion = error.startsWith("unknown command: ")
+      ? suggestCommand(error.slice("unknown command: ".length)) : undefined;
+    process.stderr.write(`${error}\n${suggestion ? `Did you mean \`scce ${suggestion}\`?\n` : ""}\n`);
+  }
+  process.stderr.write(renderHelp());
 }
 
 /** Manifest phases with an explicit source-selection receipt must not report successful process completion for a partial run. */
@@ -2067,6 +2086,14 @@ function previewText(value: string, maxChars = 600): string {
 }
 
 main().catch(error => {
-  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  if (error instanceof UsageError) {
+    usage(error.message);
+    return;
+  }
+  if (jsonOutput) {
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }, null, 2)}\n`);
+  } else {
+    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  }
   process.exitCode = 1;
 });

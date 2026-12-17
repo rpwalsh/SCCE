@@ -189,20 +189,33 @@
           "group": "navigation"
         }
       ]
-    }
+    },
+    "chatParticipants": [
+      {
+        "id": "scce.chat",
+        "name": "scce",
+        "fullName": "SCCE",
+        "description": "Ask the local SCCE cognitive engine (loopback server, no cloud model).",
+        "isSticky": true
+      }
+    ]
   },
   "scripts": {
     "build": "tsc -b",
     "test": "vitest run --root ../.. packages/vscode/src/__tests__",
     "test:host": "pnpm package && node ./test/run-extension-host.cjs",
-    "vscode:prepublish": "pnpm build",
-    "package": "node ./scripts/package-extension.cjs",
-    "package:list": "pnpm build && vsce ls --tree"
+    "vscode:prepublish": "tsc -b",
+    "package": "tsc -b && node ./scripts/package-extension.cjs",
+    "package:list": "pnpm build && vsce ls --tree",
+    "package:verify": "node ./scripts/verify-vsix.cjs"
   },
   "devDependencies": {
     "@vscode/test-electron": "^2.5.2",
     "@vscode/vsce": "^3.9.2",
     "@types/vscode": "^1.96.0",
     "tslib": "^2.8.1"
-  }
+  },
+  "activationEvents": [
+    "onChatParticipant:scce.chat"
+  ]
 }

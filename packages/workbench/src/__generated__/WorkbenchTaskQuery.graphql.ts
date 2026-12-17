@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<832d59d2dcaf7930331aaac0a4bd20f3>>
+ * @generated SignedSource<<14384a398c1b3f12d9800bf1affeb51e>>
  * @lightSyntaxTransform
  */
 
@@ -93,7 +93,14 @@ v9 = {
   "name": "detail",
   "storageKey": null
 },
-v10 = [
+v10 = {
+  "alias": null,
+  "args": null,
+  "kind": "ScalarField",
+  "name": "decline",
+  "storageKey": null
+},
+v11 = [
   {
     "kind": "Literal",
     "name": "first",
@@ -173,6 +180,7 @@ return {
               (v8/*:: as any*/),
               (v3/*:: as any*/),
               (v9/*:: as any*/),
+              (v10/*:: as any*/),
               {
                 "alias": null,
                 "args": null,
@@ -216,6 +224,7 @@ return {
                 "storageKey": null
               },
               (v9/*:: as any*/),
+              (v10/*:: as any*/),
               {
                 "alias": null,
                 "args": null,
@@ -279,7 +288,7 @@ return {
           },
           {
             "alias": null,
-            "args": (v10/*:: as any*/),
+            "args": (v11/*:: as any*/),
             "concreteType": "TurnFrameConnection",
             "kind": "LinkedField",
             "name": "frames",
@@ -305,6 +314,15 @@ return {
                       (v8/*:: as any*/),
                       (v5/*:: as any*/),
                       (v4/*:: as any*/),
+                      (v3/*:: as any*/),
+                      (v7/*:: as any*/),
+                      {
+                        "alias": null,
+                        "args": null,
+                        "kind": "ScalarField",
+                        "name": "elapsedMs",
+                        "storageKey": null
+                      },
                       {
                         "alias": null,
                         "args": null,
@@ -355,7 +373,7 @@ return {
           },
           {
             "alias": null,
-            "args": (v10/*:: as any*/),
+            "args": (v11/*:: as any*/),
             "filters": null,
             "handle": "connection",
             "key": "WorkbenchTask_frames",
@@ -368,12 +386,12 @@ return {
     ]
   },
   "params": {
-    "cacheID": "90d78d793a43ce7e7005208172f9e20a",
+    "cacheID": "c59542333a6394b323373204b379aabb",
     "id": null,
     "metadata": {},
     "name": "WorkbenchTaskQuery",
     "operationKind": "query",
-    "text": "query WorkbenchTaskQuery(\n  $id: ID!\n) {\n  turnTask(id: $id) {\n    ...WorkbenchTask_task\n    id\n  }\n}\n\nfragment WorkbenchTask_task on TurnTask {\n  id\n  status\n  latestSequence\n  persistence\n  latestFrame {\n    id\n    phase\n    kind\n    answer\n    error\n    sequence\n    status\n    detail\n    assistantForce\n  }\n  result {\n    id\n    answer\n    error\n    httpStatus\n    episodeId\n    value\n    detail\n    entailment\n    guardFlags {\n      sourceBacked\n    }\n    evidence {\n      id\n      sourceId\n      textPreview\n      provenance\n    }\n  }\n  frames(first: 20) {\n    edges {\n      node {\n        id\n        sequence\n        kind\n        phase\n        __typename\n      }\n      cursor\n    }\n    pageInfo {\n      endCursor\n      hasNextPage\n    }\n  }\n}\n"
+    "text": "query WorkbenchTaskQuery(\n  $id: ID!\n) {\n  turnTask(id: $id) {\n    ...WorkbenchTask_task\n    id\n  }\n}\n\nfragment WorkbenchTask_task on TurnTask {\n  id\n  status\n  latestSequence\n  persistence\n  latestFrame {\n    id\n    phase\n    kind\n    answer\n    error\n    sequence\n    status\n    detail\n    decline\n    assistantForce\n  }\n  result {\n    id\n    answer\n    error\n    httpStatus\n    episodeId\n    value\n    detail\n    decline\n    entailment\n    guardFlags {\n      sourceBacked\n    }\n    evidence {\n      id\n      sourceId\n      textPreview\n      provenance\n    }\n  }\n  frames(first: 20) {\n    edges {\n      node {\n        id\n        sequence\n        kind\n        phase\n        status\n        error\n        elapsedMs\n        __typename\n      }\n      cursor\n    }\n    pageInfo {\n      endCursor\n      hasNextPage\n    }\n  }\n}\n"
   }
 };
 })();

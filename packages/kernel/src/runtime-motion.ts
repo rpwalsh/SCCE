@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { type CandidateField, type CandidateSurface } from "./candidate.js";
-import { candidateCommitmentInventory, candidateCommitmentsLicensed, type CommitmentEvidenceText } from "./candidate-commitment-inventory.js";
+import { prepareCommitmentInventory, candidateCommitmentsLicensed, type CommitmentEvidenceText } from "./candidate-commitment-inventory.js";
 import { candidateCompatibleWithAuthority } from "./request-authority.js";
 import { type DialogueState } from "./dialogue-pragmatics.js";
 import { jsonRecord, kernelNumber, kernelString, kernelStringArray, namedSubjectAnchors, normalizePriorKey, uniqueKernelStrings } from "./kernel-answer-primitives.js";
@@ -776,15 +776,15 @@ function licensedComponents(
   const refusedComponents: string[] = [];
   const refusedUnits: string[] = [];
   const authorityIds = new Set<string>();
+  const prepared = prepareCommitmentInventory({
+    evidenceTexts: licensing.evidenceTexts ?? [],
+    conversationTurns,
+    claimBases: [],
+    slotValues,
+    ...(licensing.closedClass ? { closedClass: licensing.closedClass } : {})
+  });
   for (const component of components) {
-    const inventory = candidateCommitmentInventory({
-      text: component,
-      evidenceTexts: licensing.evidenceTexts ?? [],
-      conversationTurns,
-      claimBases: [],
-      slotValues,
-      ...(licensing.closedClass ? { closedClass: licensing.closedClass } : {})
-    });
+    const inventory = prepared.inventory(component);
     for (const id of inventory.authorityIds) authorityIds.add(id);
     if (candidateCommitmentsLicensed(inventory)) {
       admitted.push(component);

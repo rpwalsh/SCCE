@@ -65,12 +65,76 @@ const SQL_CREATE_TABLE_PATTERN = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\
  * while still matching real code, not a synthetic subset invented for the
  * test.
  */
+const JVM_DECLARATION_PATTERNS: ReadonlyArray<{ kind: SourceSymbolKind; pattern: RegExp }> = [
+  { kind: "class", pattern: /^\s*(?:public\s+|private\s+|protected\s+|internal\s+)?(?:abstract\s+|final\s+|sealed\s+|static\s+)*class\s+(\w+)/ },
+  { kind: "interface", pattern: /^\s*(?:public\s+|private\s+|protected\s+|internal\s+)?interface\s+(\w+)/ },
+  { kind: "type", pattern: /^\s*(?:public\s+|private\s+|protected\s+)?enum\s+(\w+)/ },
+  { kind: "type", pattern: /^\s*(?:public\s+|private\s+|protected\s+)?record\s+(\w+)/ }
+];
+
+const DECLARATION_PATTERNS_BY_EXTENSION: Readonly<Record<string, ReadonlyArray<{ kind: SourceSymbolKind; pattern: RegExp }>>> = {
+  py: [
+    { kind: "class", pattern: /^\s*class\s+(\w+)\s*[:(]/ },
+    { kind: "function", pattern: /^\s*(?:async\s+)?def\s+(\w+)\s*\(/ }
+  ],
+  go: [
+    { kind: "function", pattern: /^func\s+\([^)]*\)\s*(\w+)\s*\(/ },
+    { kind: "function", pattern: /^func\s+(\w+)\s*\(/ },
+    { kind: "type", pattern: /^type\s+(\w+)\s+(?:struct|interface)\b/ },
+    { kind: "type", pattern: /^type\s+(\w+)\s+/ }
+  ],
+  rs: [
+    { kind: "function", pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)/ },
+    { kind: "class", pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+(\w+)/ },
+    { kind: "type", pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:enum|trait|type)\s+(\w+)/ },
+    { kind: "class", pattern: /^\s*impl(?:<[^>]*>)?\s+(?:\w+\s+for\s+)?(\w+)/ }
+  ],
+  java: JVM_DECLARATION_PATTERNS,
+  cs: JVM_DECLARATION_PATTERNS,
+  kt: [
+    { kind: "class", pattern: /^\s*(?:public\s+|private\s+|internal\s+)?(?:data\s+|sealed\s+|abstract\s+|open\s+)?class\s+(\w+)/ },
+    { kind: "interface", pattern: /^\s*(?:public\s+|private\s+|internal\s+)?interface\s+(\w+)/ },
+    { kind: "function", pattern: /^\s*(?:public\s+|private\s+|internal\s+|protected\s+)?(?:suspend\s+)?fun\s+(?:<[^>]*>\s*)?(?:\w+\.)?(\w+)\s*\(/ }
+  ],
+  scala: JVM_DECLARATION_PATTERNS,
+  rb: [
+    { kind: "class", pattern: /^\s*class\s+([A-Z]\w*)/ },
+    { kind: "class", pattern: /^\s*module\s+([A-Z]\w*)/ },
+    { kind: "function", pattern: /^\s*def\s+(?:self\.)?(\w+[?!=]?)/ }
+  ],
+  php: [
+    { kind: "class", pattern: /^\s*(?:abstract\s+|final\s+)?class\s+(\w+)/ },
+    { kind: "interface", pattern: /^\s*interface\s+(\w+)/ },
+    { kind: "function", pattern: /^\s*(?:public\s+|private\s+|protected\s+|static\s+)*function\s+(\w+)\s*\(/ }
+  ]
+};
+
+
+/** Languages the coding spine can localize in, by extension. */
+export function localizationLanguages(): string[] {
+  return ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs", ...Object.keys(DECLARATION_PATTERNS_BY_EXTENSION), "sql"].sort();
+}
+
+function declarationPatternsForPath(path: string): ReadonlyArray<{ kind: SourceSymbolKind; pattern: RegExp }> | undefined {
+  const extension = path.toLocaleLowerCase().split(".").pop() ?? "";
+  if (["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"].includes(extension)) return TS_DECLARATION_PATTERNS;
+  return DECLARATION_PATTERNS_BY_EXTENSION[extension];
+}
+
 export function extractTypeScriptSymbols(path: string, text: string): SourceSymbol[] {
+  return extractDeclarationSymbols(path, text, TS_DECLARATION_PATTERNS);
+}
+
+function extractDeclarationSymbols(
+  path: string,
+  text: string,
+  patterns: ReadonlyArray<{ kind: SourceSymbolKind; pattern: RegExp }>
+): SourceSymbol[] {
   const lines = text.split("\n");
   const symbols: SourceSymbol[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
-    for (const { kind, pattern } of TS_DECLARATION_PATTERNS) {
+    for (const { kind, pattern } of patterns) {
       const match = pattern.exec(line);
       if (!match?.[1]) continue;
       const name = match[1];
@@ -115,9 +179,75 @@ export function extractSqlTableSymbols(path: string, text: string): SourceSymbol
   return symbols;
 }
 
-/** Extracts every symbol this module knows how to find (TS/JS declarations plus embedded SQL DDL) from one file. */
+/** Extracts every symbol this module knows how to find in one file, dispatched by extension, plus embedded SQL DDL. */
 export function extractFileSymbols(path: string, text: string): SourceSymbol[] {
-  return [...extractTypeScriptSymbols(path, text), ...extractSqlTableSymbols(path, text)];
+  const patterns = declarationPatternsForPath(path);
+  const declarations = patterns ? extractDeclarationSymbols(path, text, patterns) : [];
+  return [...declarations, ...extractSqlTableSymbols(path, text)];
+}
+
+/**
+ * Localization measurement (item 52): recall@k and mean reciprocal rank over
+ * labeled cases, computed from the localizer's actual ranking. Expanded
+ * beyond a single hit rate: per-language breakdown, because an aggregate
+ * over mostly-TypeScript cases says nothing about Python or Rust.
+ */
+export interface LocalizationMeasurementCase {
+  issueText: string;
+  symbols: readonly SourceSymbol[];
+  /** Symbol ids a human labeled responsible; a case may have several. */
+  expectedSymbolIds: readonly string[];
+  language: string;
+}
+
+export interface LocalizationMeasurement {
+  cases: number;
+  recallAt1: number;
+  recallAt5: number;
+  recallAt10: number;
+  meanReciprocalRank: number;
+  byLanguage: Record<string, { cases: number; recallAt5: number; meanReciprocalRank: number }>;
+}
+
+export function measureLocalization(
+  cases: readonly LocalizationMeasurementCase[],
+  options: { closedClassWords?: ReadonlySet<string> } = {}
+): LocalizationMeasurement {
+  const scored = cases.map(testCase => {
+    const ranked = localizeIssueToSymbols(testCase.issueText, testCase.symbols, {
+      limit: Math.max(10, testCase.symbols.length),
+      ...(options.closedClassWords ? { closedClassWords: options.closedClassWords } : {})
+    });
+    const expected = new Set(testCase.expectedSymbolIds);
+    const firstHit = ranked.findIndex(candidate => expected.has(candidate.symbol.id));
+    const hitsWithin = (k: number) => ranked.slice(0, k).some(candidate => expected.has(candidate.symbol.id));
+    return {
+      language: testCase.language,
+      at1: hitsWithin(1),
+      at5: hitsWithin(5),
+      at10: hitsWithin(10),
+      reciprocalRank: firstHit >= 0 ? 1 / (firstHit + 1) : 0
+    };
+  });
+  const meanOf = (rows: typeof scored, pick: (row: typeof scored[number]) => number) =>
+    rows.length ? rows.reduce((sum, row) => sum + pick(row), 0) / rows.length : 0;
+  const byLanguage: LocalizationMeasurement["byLanguage"] = {};
+  for (const language of [...new Set(scored.map(row => row.language))].sort()) {
+    const rows = scored.filter(row => row.language === language);
+    byLanguage[language] = {
+      cases: rows.length,
+      recallAt5: meanOf(rows, row => Number(row.at5)),
+      meanReciprocalRank: meanOf(rows, row => row.reciprocalRank)
+    };
+  }
+  return {
+    cases: scored.length,
+    recallAt1: meanOf(scored, row => Number(row.at1)),
+    recallAt5: meanOf(scored, row => Number(row.at5)),
+    recallAt10: meanOf(scored, row => Number(row.at10)),
+    meanReciprocalRank: meanOf(scored, row => row.reciprocalRank),
+    byLanguage
+  };
 }
 
 export function localizeIssueToSymbols(

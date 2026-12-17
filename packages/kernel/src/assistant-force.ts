@@ -155,7 +155,10 @@ export function assistantForceDecision(input: AssistantForceInput): AssistantFor
     // authority is different -- the user asked for invention, invention
     // diverges from the corpus by design, and the proposal path above
     // makes the same distinction.
-    force = "insufficient_support";
+    // Refuted is not unsupported: the evidence was read and it says the
+    // premise is false. Labelling that insufficient_support told callers
+    // the turn knew nothing when it knew the answer was No.
+    force = "premise_contradicted";
     reasonIds.push("assistant_force.contradiction_pressure");
   } else if (creative) {
     force = "creative_answer";
@@ -267,8 +270,8 @@ function proposalForceDecision(input: {
     force = "creative_answer";
     reasonIds.push("assistant_force.proposal.requested_invention");
     if (input.contradicted) reasonIds.push("assistant_force.proposal.contradiction_noted_not_gating_creative");
-  } else if (input.contradicted) {
-    force = "insufficient_support";
+  } else if (input.contradicted && unsupportedClaims.length === 0) {
+    force = "premise_contradicted";
     reasonIds.push("assistant_force.contradiction_pressure");
   } else if (unsupportedClaims.length > 0) {
     force = "insufficient_support";
@@ -424,6 +427,7 @@ function reasonForProposalForce(force: AssistantForceClass): string {
     case "learned_corpus_answer": return "assistant_force.proposal.learned_prior";
     case "conjecture": return "assistant_force.proposal.conjectured";
     case "source_conflict_reported": return "assistant_force.proposal.source_conflict_reported";
+    case "premise_contradicted": return "assistant_force.proposal.premise_contradicted";
     case "realization_unavailable": return "assistant_force.proposal.realization_unavailable";
     case "insufficient_support": return "assistant_force.proposal.unsupported";
   }

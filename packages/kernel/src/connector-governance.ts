@@ -108,6 +108,8 @@ export function createConnectorGovernance(options: { hasher?: Hasher; clock?: Cl
       plan?: CapabilityPlan;
       payload?: JsonValue;
       temporaryOperatorGrant?: boolean;
+      /** An explicit operator approval of this exact call. Distinct from the temporary grant, which never covers commit. */
+      approved?: boolean;
     }): ConnectorAdmission {
       const t = now();
       const risk = connectorRisk(input.config, input.phase, input.payload, input.plan);
@@ -128,7 +130,12 @@ export function createConnectorGovernance(options: { hasher?: Hasher; clock?: Cl
       if (input.quota.lastRequestAt && t - input.quota.lastRequestAt < 60000 / Math.max(1, input.config.limits.requestsPerMinute)) reasons.push("rate limit cooldown active");
       const needsApproval = approvalRequired(input.config, input.phase, risk, input.policy);
       const operatorGrantAllows = Boolean(input.temporaryOperatorGrant && input.config.approval.operatorGrantEligible && input.phase !== "commit" && risk < Math.min(0.78, input.policy.alphaRiskCeiling));
-      const allowed = input.config.enabled && reasons.length === 0 && (!needsApproval || operatorGrantAllows);
+      // Explicit approval is the only thing that can admit a commit-phase
+      // call needing approval. Without this input the model deadlocked:
+      // the grant excludes commit by design and nothing else could satisfy
+      // needsApproval, so an approved mutation was refused forever.
+      const explicitApprovalAllows = input.approved === true;
+      const allowed = input.config.enabled && reasons.length === 0 && (!needsApproval || operatorGrantAllows || explicitApprovalAllows);
       const mode: ConnectorAdmission["mode"] = allowed
         ? "allow"
         : !input.config.enabled
@@ -149,7 +156,7 @@ export function createConnectorGovernance(options: { hasher?: Hasher; clock?: Cl
         connectorId: input.config.id,
         phase: input.phase,
         risk,
-        reasons: reasons.length ? reasons : needsApproval && !operatorGrantAllows ? ["explicit approval required"] : ["admitted"],
+        reasons: reasons.length ? reasons : needsApproval && !operatorGrantAllows && !explicitApprovalAllows ? ["explicit approval required"] : ["admitted"],
         approvalTicket,
         audit: toJsonValue({
           connectorId: input.config.id,
@@ -165,6 +172,7 @@ export function createConnectorGovernance(options: { hasher?: Hasher; clock?: Cl
           temporaryOperatorGrant: input.temporaryOperatorGrant,
           approvalRequired: needsApproval,
           operatorGrantAllows,
+          explicitApprovalAllows,
           mode
         })
       };

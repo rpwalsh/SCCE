@@ -28,7 +28,7 @@ async function fixture(kind: "email" | "network" = "email", failure?: "partial" 
     bindings: [{ path: ["steps", 0, "payload", kind === "network" ? "query" : "subject"], startCodePoint: 3, endCodePoint: 8 }] }] });
   const contentHash = await durable.blobs.put(new TextEncoder().encode(sourceText), "application/json");
   const evidence = [{ id: "evidence.bound", sourceId: "source.bound", sourceVersionId: "version.bound", contentHash, text: sourceText, status: "promoted" }] as unknown as EvidenceSpan[];
-  const patterns = compileCapabilityDemonstrations({ sourceText, owner: { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.bound" }, evidence, hasher, updatedAt: 1 });
+  const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText, owner: { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.bound" }, evidence, hasher, updatedAt: 1 });
   const storage = { blobs: durable.blobs, evidence: { getEvidenceBatch: async () => evidence }, languageMemory: { listLanguagePatterns: async () => patterns } } as unknown as ScceStorage;
   const requestText = "σ «fresh»";
   const binding = (await capabilityBindingForRequest({ storage, requestText }))!;

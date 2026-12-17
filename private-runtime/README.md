@@ -1,85 +1,37 @@
-# private-runtime
+# private-runtime — there isn't one
 
-The engine is public. The accumulated intelligence is not.
+> As of 2026-12-16, revision `5fb7b3e`. This file replaces an earlier
+> version of this README that described a withheld production runtime.
+> That description was fiction, and it is deleted rather than softened.
 
-Everything under this directory is withheld from the public repository. This README is the
-exception, so the boundary is visible rather than implied: a reader can see exactly what a
-production instance mounts here, and that the public source does not depend on it existing.
+There is no private SCCE runtime. Nothing is mounted here, nothing is
+withheld from this repository, and the public source does not fall back
+from a private artifact that exists somewhere else:
 
-## The split
+- **No private calibration.** The values in
+  `packages/kernel/src/calibrations/prod-calibrations.ts` are a copy of the
+  public bootstrap values. "Prod" in that filename is a naming artifact,
+  not a fitted production profile. SCCE is expected to ship calibrated
+  from its own training, and until a fitted calibration is actually
+  produced and recorded with its evidence, the bootstrap values are the
+  values — in every build.
+- **No brain snapshots, checkpoints, or learned state in this repo.** A
+  trained brain lives in the operator's PostgreSQL database. That is
+  ordinary local state, not a withheld component: anyone who runs the
+  training commands produces their own.
+- **No production profile.** There is no configuration that "produces the
+  best measured results" being kept back. Measured results are the dated,
+  revision-bound ones in [COMMERCIAL.md](../COMMERCIAL.md) and the
+  [evaluation index](../docs/README.md#evidence-and-evaluation).
 
-**Public** — enough to inspect the architecture and run it:
+This directory is kept, empty except for this note, so that anyone who
+followed a link to the old description lands on the correction instead of
+a 404. If a genuinely private artifact ever exists, this file must say
+what it is, when it was created, and what evidence supports it — or the
+directory should be removed entirely.
 
-- interfaces, types, graph/hypergraph representations, proof semantics, evidence contracts
-- the persistence interfaces and the PostgreSQL schema
-- PPF/PageRank/PowerWalk implementations, planner and learning-loop architecture
-- the fitting algorithms *and* their source-disjoint holdout acceptance
-- bootstrap defaults, the sealed evaluation harness, tests that prove invariants
-- `tools/no-hidden-model-check.mjs` and the no-hidden-model attestation
-
-**Private** — the result of running the above against a production corpus:
-
-- calibrated turn-requirement models, judge weights, authority-routing coefficients
-- fitted PowerWalk parameters, relation-potential models, promoted alignment artifacts
-- production surface-energy weights, ranker checkpoints, learned constructions
-- learned language-memory state, promotion thresholds, brain snapshots
-- outcome histories used to derive calibration, the failure/tuning corpus
-- the best-performing production runtime profile
-
-## Mount points
-
-```
-private-runtime/
-  brain/               brain snapshots and exports
-  calibration/         fitted calibration models and profiles
-  checkpoints/         ranker and learned-model checkpoints
-  learned-models/      trained artifacts loaded through the public interfaces
-  production-profile/  the configuration that produces the best measured results
-```
-
-## Why the public build still works
-
-The bootstrap-versus-learned boundary already exists in the source and is not added by this
-directory. `turn-requirement-calibration.ts` falls back to `DEFAULT_TURN_REQUIREMENT_MODEL` — an
-uncalibrated bootstrap — whenever no stored model is present or the stored one fails validation,
-and `calibration-spine.ts` builds calibrated models from accumulated observations when they exist.
-The same shape holds elsewhere: load if present, fall back cleanly when absent.
-
-Most learned state is not file-based at all. A brain lives in PostgreSQL (`graph_nodes`,
-`graph_edges`, `language_profiles`, `language_patterns`, `ngram_models`, `model_state`,
-`calibration_observations`), which the public repository has never contained.
-
-A clone can therefore build the workspace, create a PostgreSQL-backed brain, ingest sources,
-construct graph and hypergraph state, run proof and contradiction handling, derive requirement
-fields and authority from bootstrap coefficients, plan, reason, realize surfaces, run the
-evaluation harnesses, and train its own calibration from its own operation.
-
-What it does not inherit is this instance's accumulated calibration, learned state and tuning.
-The public engine is not crippled. It is uncalibrated at birth.
-
-## Open work: the bootstrap table
-
-The private side of this split already has an addressing scheme. Twelve calibration ids route
-through `calibration-spine.ts` today — `candidateMass`, `judgeRequirementWeights`, `proofSupport`,
-`proofContradiction`, `mouthSurfaceFit`, `retrievalHybridRecall` among them — and
-`calibrateRuntimeScore` resolves a fitted model for an id when observations exist, falling back
-when they do not. Two of the twelve currently have observations.
-
-The public side does not yet exist. 4,354 decimal literals sit inline across 153 source files,
-concentrated in `mouth.ts` (108), `language-memory-runtime.ts` (107), `walsh-surface-energy.ts`
-(104), `graph-edge-quality.ts` (88) and `local-evidence-runtime.ts` (83). A handful of house
-values recur across unrelated subsystems — `0.18` 214 times, `0.72` 182, `0.25` 179 — which is the
-signature of hand-tuning rather than measurement, and 239 sites already self-label
-`uncalibrated`, `bootstrap` or `provisional`.
-
-The intended shape is a public bootstrap table giving each of those constants a stable id and a
-declared meaning, so that a fitted value from `private-runtime/calibration/` overrides it by id
-rather than by editing source. Until then every constant is simultaneously the public default and
-the production value, which is the condition this boundary exists to end.
-
-## Note on history
-
-Fitted calibration reports and one localhost credential were removed from git history on
-2026-09-12. Commit count, messages, authorship and dates are preserved; only object identifiers
-changed. History rewriting reduces reachability, it does not prove erasure — anything previously
-published should be treated as disclosed, and credentials rotated regardless.
+What the old README got right, and remains true: learned state is
+PostgreSQL state, bootstrap defaults exist in source, and a clone can
+build, create a brain, ingest, and train its own calibration from its own
+operation. What it got wrong was implying someone else's accumulated
+intelligence exists behind a boundary. It does not.

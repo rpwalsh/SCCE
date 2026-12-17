@@ -131,6 +131,13 @@ export async function publishBrainBuildCheckpoint({ statePath, receiptPath, stat
   const stateTarget = path.resolve(statePath), receiptTarget = path.resolve(receiptPath);
   const stateText = `${JSON.stringify(state)}\n`;
   const receiptText = `${JSON.stringify(receipt, null, 2)}\n`;
+  // Incremental writes (item 18): a checkpoint whose payloads already match
+  // the durable files byte-for-byte needs no journal and no fsyncs. Batches
+  // that made no durable progress hit this path instead of rewriting the
+  // whole (growing) state three times.
+  if (await fileHash(stateTarget) === sha256(stateText) && await fileHash(receiptTarget) === sha256(receiptText)) {
+    return receipt;
+  }
   const journal = {
     schema: PUBLICATION_SCHEMA,
     statePath: stateTarget,

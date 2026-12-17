@@ -16,6 +16,7 @@ const modelModulePath = path.join(repositoryRoot, "packages", "ui", "dist", "wor
 const { renderWorkbench } = await import(pathToFileURL(uiModulePath).href);
 const html = renderWorkbench("", { staticConnector: true });
 const modelModule = await readFile(modelModulePath, "utf8");
+const declineModule = await readFile(path.join(repositoryRoot, "packages", "ui", "dist", "decline.js"), "utf8");
 try {
   await access(path.join(outputDirectory, "functions"));
   throw new Error("Static export refused: the output directory contains Pages Functions.");
@@ -25,6 +26,7 @@ try {
 await mkdir(path.join(outputDirectory, "ui"), { recursive: true });
 await Promise.all([
   writeFile(path.join(outputDirectory, "index.html"), html),
-  writeFile(path.join(outputDirectory, "ui", "workbench-model.js"), modelModule)
+  writeFile(path.join(outputDirectory, "ui", "workbench-model.js"), modelModule),
+  writeFile(path.join(outputDirectory, "ui", "decline.js"), declineModule)
 ]);
 process.stdout.write(`Static Pages workbench written to ${outputDirectory}\n`);

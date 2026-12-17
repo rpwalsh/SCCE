@@ -1,5 +1,7 @@
 # Brain footprint: what the writers persist
 
+> Historical measurement. Figures below are as of the date stated in the text and the schema of that era; they do not describe the current schema (see [REPO_FACTS.md](REPO_FACTS.md) for the generated current version).
+
 Measured 2026-09-22. All numbers are `pg_total_relation_size` on PostgreSQL 16 unless noted.
 
 ## The ratio

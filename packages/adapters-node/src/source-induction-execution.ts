@@ -1,13 +1,14 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { Worker } from "node:worker_threads";
-import { availableParallelism, freemem } from "node:os";
+import { availableParallelism } from "node:os";
 import { getHeapStatistics } from "node:v8";
 import { canonicalJsonByteLength, type CorpusSegmentationWorkerExecution, type SourceInductionBatchExecution,
   type SourceInductionBatchJob, type SourceInductionBatchSession, type SourceInductionBatchIdentity,
   type SourceInductionBatchProduct, type PreparedCorpusSegmentationMeasurement, type VerifiedCorpusSegmentation } from "@scce/kernel";
 import { populationWorkerBundleDigest } from "./population-candidate-worker-contract.js";
 import { createWorkerExecutionLifecycle, validateWorkerExecutionResources, type ExecutionWorker, type WorkerExecutionRecord } from "./worker-execution-lifecycle.js";
+import { assertWorkerCpuCapacity, assertWorkerMemoryHeadroom, availableMemoryBytes } from "./memory-admission.js";
 
 export type SourceInductionWorkerExecution = Omit<CorpusSegmentationWorkerExecution, "totalPgConnections">;
 export interface SourceInductionExecutionReceipt {
@@ -78,10 +79,12 @@ export function createSourceInductionExecution(
   const ensureStarted = (): Promise<void> => startup ??= (async () => {
     input.signal?.throwIfAborted();
     if (closed) throw Error("source induction execution is closed");
-    const cpus = (dependencies.cpus ?? availableParallelism)(), available = (dependencies.freeMemory ?? freemem)();
-    if (!Number.isSafeInteger(cpus) || cpus < 1 || policy.workers > Math.max(1, cpus - 1)) throw Error("source induction workers exceed available CPU capacity");
-    const additionalBytes = policy.workers * (policy.workerHeapMb * 1024 * 1024 + 64 * 1024 * 1024);
-    if (!Number.isSafeInteger(available) || available < additionalBytes) throw Error("source induction workers lack declared physical memory headroom");
+    // MemAvailable, not freemem: page cache is reclaimable, and the resident
+    // coordinator is already excluded from MemAvailable, so only the
+    // additional worker bytes are charged.
+    assertWorkerCpuCapacity({ label: "source induction", workers: policy.workers, cpus: (dependencies.cpus ?? availableParallelism)() });
+    assertWorkerMemoryHeadroom({ label: "source induction", workers: policy.workers, workerHeapMb: policy.workerHeapMb,
+      availableBytes: (dependencies.freeMemory ?? availableMemoryBytes)() });
     bundleDigest = await (dependencies.bundleDigest ?? populationWorkerBundleDigest)();
     input.signal?.throwIfAborted(); if (closed) throw Error("source induction execution is closed");
     lifecycle = createWorkerExecutionLifecycle({ declaration: policy, signal: input.signal,

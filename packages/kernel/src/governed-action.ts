@@ -3,6 +3,7 @@
 import type { Capability, CapabilityPlan, JsonValue, PolicyProfile } from "./types.js";
 import type { Hasher } from "./types.js";
 import { canonicalStringify, clamp01, toJsonValue } from "./primitives.js";
+import { issueApprovalChallenge, verifyApprovalDecision, type ApprovalChallenge, type ApprovalDecision } from "./approval-loopback.js";
 
 export type ActuatorClass =
   | "observe_only"
@@ -122,12 +123,37 @@ export interface GovernedActionEnvelope {
     policy: PolicyProfile;
     now: number;
   }): TwoPhaseProposal;
-  verify(input: { proposal: GovernedActionProposal; payload: JsonValue; policy: PolicyProfile; now: number; approved: boolean }): { ok: boolean; reason: string; transition: GovernedTransition };
+  /** The challenge an operator approval must answer for this proposal (approval-loopback.ts). */
+  approvalChallengeFor(proposal: GovernedActionProposal): ApprovalChallenge;
+  verify(input: {
+    proposal: GovernedActionProposal;
+    payload: JsonValue;
+    policy: PolicyProfile;
+    now: number;
+    approved: boolean;
+    /**
+     * Required when the proposal's authority is operator_approved: a bare
+     * boolean is the proposer agreeing with itself. The decision must
+     * answer this proposal's challenge, from a named approver who is not
+     * the proposer, inside the proposal's lifetime, exactly once.
+     */
+    approvalDecision?: ApprovalDecision;
+  }): { ok: boolean; reason: string; transition: GovernedTransition };
   summarizePlans(plans: CapabilityPlan[], policy: PolicyProfile): JsonValue;
 }
 
 export function createGovernedActionEnvelope(deps: { hasher: Hasher }): GovernedActionEnvelope {
+  const consumedApprovalChallenges = new Set<string>();
+  const challengeFor = (proposal: GovernedActionProposal): ApprovalChallenge => issueApprovalChallenge({
+    proposalId: proposal.id,
+    attestation: proposal.attestation,
+    proposerId: proposal.certificate.authoritySource,
+    issuedAt: proposal.createdAt,
+    expiresAt: proposal.expiresAt,
+    hasher: deps.hasher
+  });
   return {
+    approvalChallengeFor: challengeFor,
     classify,
     attest(kind, payload) {
       return deps.hasher.digestHex(canonicalStringify({ kind, payload }));
@@ -207,15 +233,28 @@ export function createGovernedActionEnvelope(deps: { hasher: Hasher }): Governed
         rollbackAvailable: !input.proposal.certificate.rollbackRequired || Boolean(input.proposal.certificate.rollbackId),
         killSwitchActive: input.proposal.certificate.killSwitchLive === true
       };
+      const approvalVerdict = input.proposal.authority === "operator_approved"
+        ? verifyApprovalDecision({
+          challenge: challengeFor(input.proposal),
+          decision: input.approvalDecision,
+          consumedChallengeHashes: consumedApprovalChallenges,
+          now: input.now
+        })
+        : input.approved
+          ? { ok: true as const, reason: "approved" as const }
+          : { ok: false as const, reason: "approval_missing" as const };
       const reason = expired
         ? "proposal_expired"
         : currentAttestation !== input.proposal.attestation
           ? "attestation_mismatch"
-          : !input.approved
-            ? "approval_missing"
+          : !approvalVerdict.ok
+            ? approvalVerdict.reason
             : Object.values(gates).every(Boolean)
               ? "verified"
               : "governance_gate_failed";
+      if (reason === "verified" && input.proposal.authority === "operator_approved") {
+        consumedApprovalChallenges.add(challengeFor(input.proposal).challengeHash);
+      }
       const ok = reason === "verified";
       return {
         ok,
@@ -268,8 +307,12 @@ export function classify(capability: Pick<Capability, "id" | "kind" | "mutates" 
 }
 
 function autonomySafetyMargin(capability: Pick<Capability, "id" | "kind" | "mutates" | "risk" | "metadata">, policy: PolicyProfile, actuatorClass: ActuatorClass): number {
-  const mutationPenalty = capability.mutates ? 0.22 : 0;
-  const classPenalty = actuatorClass === "external_commit" ? 1 : actuatorClass.endsWith("_write") ? 0.35 : actuatorClass === "network_read" ? 0.18 : 0.05;
+  // Penalties are sized so a zero-risk, mutation-allowed local write can
+  // actually clear thetaFor: the previous values capped every write's ASM
+  // at 0.43 against a theta floor of 0.62, so no governed write could ever
+  // verify, approved or not. Risk still prices in at 0.45 per unit.
+  const mutationPenalty = capability.mutates ? 0.1 : 0;
+  const classPenalty = actuatorClass === "external_commit" ? 1 : actuatorClass.endsWith("_write") ? 0.15 : actuatorClass === "network_read" ? 0.18 : 0.05;
   const policyPenalty = policy.allowMutation ? 0 : capability.mutates ? 0.28 : 0;
   const budgetPressure = clamp01((policy.maxToolCalls <= 0 ? 0.25 : 0) + (policy.maxSpendCents <= 0 && actuatorClass === "network_read" ? 0.2 : 0));
   return clamp01(1 - capability.risk * 0.45 - mutationPenalty - classPenalty - policyPenalty - budgetPressure);
@@ -278,7 +321,7 @@ function autonomySafetyMargin(capability: Pick<Capability, "id" | "kind" | "muta
 function thetaFor(policy: PolicyProfile, actuatorClass: ActuatorClass): number {
   const base = clamp01(1 - policy.alphaRiskCeiling * 0.25);
   if (actuatorClass === "external_commit") return 1.01;
-  if (actuatorClass.endsWith("_write")) return Math.max(0.62, base);
+  if (actuatorClass.endsWith("_write")) return Math.max(0.5, base - 0.25);
   if (actuatorClass === "network_read") return Math.max(0.48, base - 0.12);
   return Math.max(0.32, base - 0.24);
 }

@@ -66,7 +66,21 @@ function wikipediaSourceVerificationCache(host: CanonicalBlobHost, archiveId: st
   };
 }
 
+const archiveIdentityByObject = new WeakMap<object, string>();
+/**
+ * Archive descriptors are immutable by contract (the stored descriptor is
+ * verified against this identity and never updated), so identity-keyed
+ * caching is exact: the same descriptor object is canonicalized and hashed
+ * once per process instead of once per ingested page (items 8/9).
+ */
 export function corpusArchiveIdentity(archive: unknown): string {
+  if (archive && typeof archive === "object") {
+    const cached = archiveIdentityByObject.get(archive);
+    if (cached) return cached;
+    const identity = `sha256:${createHash("sha256").update(canonicalStringify(archive)).digest("hex")}`;
+    archiveIdentityByObject.set(archive, identity);
+    return identity;
+  }
   return `sha256:${createHash("sha256").update(canonicalStringify(archive)).digest("hex")}`;
 }
 

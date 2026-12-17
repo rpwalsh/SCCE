@@ -537,7 +537,21 @@ export const CALIBRATION_SEARCH_SPACE: Readonly<Record<CalibrationKey, Calibrati
   "units.generic_repeated_character_ratio": threshold(0.4, 0.99, [0.6, 0.72, 0.85]),
 
   // --- contradiction pressure
-  "calculus.contradiction_pressure_floor": threshold(0.05, 0.7, [0.1, 0.2, 0.35, 0.5])
+  "calculus.contradiction_pressure_floor": threshold(0.05, 0.7, [0.1, 0.2, 0.35, 0.5]),
+
+  // --- meaning survival / round trip / small-brain decline / debug budget (bootstrap, unfitted)
+  "mouth.meaning_support_floor": threshold(0.05, 0.9, [0.15, 0.3, 0.5, 0.7]),
+  "mouth.meaning_contradiction_ceiling": threshold(0.05, 0.9, [0.2, 0.45, 0.65]),
+  "mouth.excerpt_paraphrase_floor_chars": count(0, 200, [12, 24, 48]),
+  "mouth.verbatim_recitation_floor_chars": count(40, 1000, [80, 160, 320]),
+  "mouth.learned_fact_question_fit_floor": threshold(0.1, 0.9, [0.25, 0.44, 0.6]),
+  "round_trip.atom_match_similarity_floor": threshold(0.1, 0.95, [0.3, 0.5, 0.7]),
+  "decline.small_brain_reference_evidence": count(16, 100000, [256, 1024, 4096, 16384]),
+  "decline.small_brain_floor_scale_min": threshold(0.1, 1, [0.25, 0.45, 0.7, 1]),
+  "decline.small_brain_subject_affinity_floor": threshold(0, 0.95, [0.15, 0.35, 0.55]),
+  "decline.small_brain_question_overlap_floor": threshold(0, 0.95, [0.05, 0.2, 0.4]),
+  "debug.test_feedback_max_runs": count(1, 100, [4, 12, 30]),
+  "debug.test_feedback_max_stagnant_attempts": count(1, 20, [2, 3, 5])
 });
 
 /** Ids a calibrator may search, in a stable order so a run is reproducible. */
