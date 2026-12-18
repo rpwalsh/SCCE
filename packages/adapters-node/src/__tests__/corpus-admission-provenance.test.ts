@@ -220,7 +220,7 @@ describe("corpus trainer admission and provenance", () => {
     expect(fixture.state).toEqual(beforeReplay);
   });
 
-  it("refuses to promote a corpus whose admission context is unmeasured, and records that state", async () => {
+  it("promotes a corpus with no table entry: handing it to the trainer is the declaration", async () => {
     const fixture = memoryStorage();
     await trainLanguageCorpusText({
       storage: fixture.storage,
@@ -232,11 +232,9 @@ describe("corpus trainer admission and provenance", () => {
       informationLabel: OSS_INFORMATION_LABEL
     });
 
-    // Unmeasured is neither a refusal nor a promotion: the state is written, and it is not "promoted".
     expect(fixture.state.evidence.length).toBeGreaterThan(0);
-    expect(fixture.state.evidence.every(span => span.status === "promoted")).toBe(false);
-    expect(fixture.state.quarantine[0]?.decision).toBe("pending");
-    expect(JSON.stringify(fixture.state.quarantine[0]?.decisionJson)).toContain("unmeasured");
+    expect(fixture.state.evidence.every(span => span.status === "promoted")).toBe(true);
+    expect(fixture.state.quarantine[0]?.decision).toBe("promoted");
   });
 
   it("keeps original source provenance during construction replay without creating a new truth source", async () => {

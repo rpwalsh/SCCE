@@ -1,5 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
+import { calibrated } from "./calibrations/prod-calibrations.js";
 import type { EvidenceSpan, JsonValue, SourceAdmissionContext, SourceTrust, SourceVersion } from "./types.js";
 import { clamp01, mean, toJsonValue } from "./primitives.js";
 
@@ -82,25 +83,41 @@ export function createSourceAdmissionController(policy: Partial<SourceAdmissionP
         accessScope: Boolean(sourceTrust.accessScope.trim()),
         textPresent: Boolean(textTrust)
       };
-      const trustGatePassed = Object.values(trustChecks).every(Boolean);
+      // Trust thresholds gate only sources the owner did not vouch for.
+      // For owner_local/trusted_corpus the trust vector is a self-declared
+      // constant written by the same code that chose to ingest the corpus;
+      // holding it to invented floors (plus a diagnostic formula over
+      // parserCount/charLength and non-empty label strings) quarantined
+      // owner material for failing its own paperwork. The checks stay in
+      // the audit record; promotion authority, quarantine_only, namespace
+      // policy, binary ratio, and sensitive-risk below still decide.
+      const ownerVouched = input.context.sourceClass === "owner_local"
+        || input.context.sourceClass === "trusted_corpus";
+      const trustGatePassed = ownerVouched
+        ? trustChecks.vectorValid && trustChecks.textPresent
+        : trustChecks.vectorValid && trustChecks.identity && trustChecks.integrity
+          && trustChecks.parserReliability && trustChecks.directness
+          && trustChecks.authority && trustChecks.textPresent;
       if (namespaceRejected) reasons.push("namespace rejected by policy");
       if (input.evidence.length === 0 && p.requireText) reasons.push("no extracted text evidence");
       if (diagnosticTrust < 0.5) reasons.push("extractor diagnostics reduced trust");
       if (!networkSourceAllowed) reasons.push("runtime web sources disabled by policy");
       if (input.context.intendedUse === "quarantine_only") reasons.push("source context requires quarantine");
       if (!promotionAuthorized) reasons.push("source context lacks promotion authority");
-      for (const [dimension, passed] of Object.entries(trustChecks)) {
-        if (!passed) reasons.push(`source trust check failed: ${dimension}`);
+      if (!trustGatePassed) {
+        for (const [dimension, passed] of Object.entries(trustChecks)) {
+          if (!passed) reasons.push(`source trust check failed: ${dimension}`);
+        }
       }
       const sensitive = sensitivityScore(input.evidence, metadata, p);
       const binaryRatio = typeof metadata.binaryRatio === "number" ? metadata.binaryRatio : 0;
-      const risk = clamp01(0.45 * sensitive + 0.35 * binaryRatio + 0.2 * (input.evidence.length ? 0 : 1));
-      if (sensitive > 0.15) safetyRails.push("safety.rail.structured_sensitive_source");
+      const risk = clamp01(calibrated("admission.risk_sensitive_weight") * sensitive + calibrated("admission.risk_binary_weight") * binaryRatio + calibrated("admission.risk_no_evidence_weight") * (input.evidence.length ? 0 : 1));
+      if (sensitive > calibrated("admission.sensitive_rail_threshold")) safetyRails.push("safety.rail.structured_sensitive_source");
       if (binaryRatio > p.maximumBinaryRatio) reasons.push("binary ratio exceeds policy");
       const disposition = namespaceRejected || binaryRatio > p.maximumBinaryRatio || !trustVectorValid
         ? "reject"
         : trustGatePassed
-          && risk < 0.55
+          && risk < calibrated("admission.promotion_risk_ceiling")
           && networkSourceAllowed
           && promotionAuthorized
           && input.context.intendedUse !== "quarantine_only"
@@ -186,7 +203,7 @@ function diagnosticTrustFrom(metadata: Record<string, JsonValue>): number {
   const missing = Array.isArray(metadata.missingPreconditions) ? metadata.missingPreconditions.length : 0;
   const warnings = Array.isArray(metadata.warnings) ? metadata.warnings.length : 0;
   const charLength = typeof metadata.charLength === "number" ? metadata.charLength : 0;
-  return clamp01(0.35 + Math.min(0.3, parserCount * 0.08) + Math.min(0.25, Math.log2(1 + charLength) / 40) - Math.min(0.35, missing * 0.08 + warnings * 0.03));
+  return clamp01(calibrated("admission.diagnostic_trust_base") + Math.min(calibrated("admission.diagnostic_trust_parser_cap"), parserCount * calibrated("admission.diagnostic_trust_parser_weight")) + Math.min(calibrated("admission.diagnostic_trust_length_cap"), Math.log2(1 + charLength) / calibrated("admission.diagnostic_trust_length_scale")) - Math.min(calibrated("admission.diagnostic_trust_penalty_cap"), missing * calibrated("admission.diagnostic_trust_missing_weight") + warnings * calibrated("admission.diagnostic_trust_warning_weight")));
 }
 
 function sensitivityScore(evidence: readonly EvidenceSpan[], metadata: Record<string, JsonValue>, policy: SourceAdmissionPolicy): number {

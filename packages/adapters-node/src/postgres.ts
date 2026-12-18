@@ -2216,7 +2216,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
       }
       const features = evidenceQueryFeatures(query.features ?? []);
       const openingBlockPrior = query.openingBlockPrior !== false;
-      if (features.length && features.every(isEvidenceAnchorFeature) && !query.sourceId && !query.sourceVersionId) {
+      if (features.length && !query.sourceId && !query.sourceVersionId) {
         const access = storage.informationAccessPredicate("evidence", 3);
         // Okapi BM25 ranking over anchor postings, with presence-only term
         // frequency (the index stores a feature SET, so tf is 1 wherever a
@@ -2388,39 +2388,6 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
           [features, query.limit ?? 80, ...access.params, query.deprioritizeSourceKinds ?? [], query.titleUnits ?? [], query.excludeForceClasses ?? []]
         );
         return (await hydrateEvidenceRows(storage, rows)).map(({ row, span }) => ({ span, score: Number(row.alpha), reason: "postgres anchor-posting BM25 evidence search" }));
-      }
-      if (features.length && !query.sourceId && !query.sourceVersionId) {
-        // Same posting cap as the BM25 branch: an uncapped common feature
-        // materialises the whole corpus per branch.
-        const featureBranches = features.map((_, index) =>
-          `(SELECT id, ${index + 1}::bigint AS feature_ord FROM ${storage.table("evidence_spans")} WHERE features @> ARRAY[$${index + 1}]::text[] LIMIT ${EVIDENCE_FEATURE_POSTING_CAP})`
-        );
-        const limitIndex = features.length + 1;
-        const access = storage.informationAccessPredicate("ev", limitIndex + 1);
-        const rows = await storage.query<EvidenceRow>(
-          `WITH feature_hits AS MATERIALIZED (
-             ${featureBranches.join("\nUNION ALL\n")}
-           ),
-           candidate_hits AS (
-             SELECT id, COUNT(*) AS overlap_count, MIN(feature_ord) AS first_feature_ord
-             FROM feature_hits
-             GROUP BY id
-           )
-           SELECT ev.*
-           FROM candidate_hits hits
-           JOIN ${storage.table("evidence_spans")} ev ON ev.id=hits.id
-           WHERE ${evidenceStatusCondition("ev", query.status)}
-             AND ${access.sql}
-           ORDER BY ${sourceKindDeprioritized(evidenceSourceKindExpression("ev"), limitIndex + 1 + access.params.length)} ASC,
-                    hits.overlap_count DESC,
-                    hits.first_feature_ord ASC,
-                    CASE WHEN ev.status='promoted' THEN 0 WHEN ev.status='pending' THEN 1 ELSE 2 END ASC,
-                    ev.alpha DESC,
-                    ev.observed_at DESC
-           LIMIT $${limitIndex}`,
-          [...features, query.limit ?? 80, ...access.params, query.deprioritizeSourceKinds ?? []]
-        );
-        return (await hydrateEvidenceRows(storage, rows)).map(({ row, span }) => ({ span, score: Number(row.alpha), reason: "postgres GIN feature-hit evidence search" }));
       }
       const params: unknown[] = [];
       const where: string[] = [];
@@ -2932,7 +2899,50 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
         .sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
         .slice(0, hyperedgeLimit)
         .map(rowToHyperedge);
-      return { nodes, edges, hyperedges, bounded: true, query };
+      // Radius was accepted and ignored: the slice returned seed nodes
+      // plus their incident edges, but not the edges' other endpoints,
+      // so field diffusion dropped every dangling edge
+      // (boundedEdges filters to in-slice endpoints) and a chunk seed's
+      // states edges never delivered their proposition nodes to proof.
+      // One expansion hop, bounded to half the seed budget on top of
+      // the seeds, proposition-bearing states edges first.
+      const radius = Math.max(0, Math.min(2, Math.floor(query.radius ?? 0)));
+      if (!radius || !edges.length && !hyperedges.length) return { nodes, edges, hyperedges, bounded: true, query };
+      const seedIds = new Set(nodes.map(node => String(node.id)));
+      const expansionBudget = Math.max(0, (query.limitNodes ?? 800) + Math.floor((query.limitNodes ?? 800) / 2) - nodes.length);
+      if (!expansionBudget) return { nodes, edges, hyperedges, bounded: true, query };
+      const candidateRank = new Map<string, number>();
+      const rankCandidate = (id: string, rank: number) => {
+        if (!id || seedIds.has(id)) return;
+        candidateRank.set(id, Math.max(candidateRank.get(id) ?? -Infinity, rank));
+      };
+      for (const edge of edges) {
+        const relation = edge.metadata && typeof edge.metadata === "object" && !Array.isArray(edge.metadata)
+          ? (edge.metadata as Record<string, unknown>).relation : undefined;
+        const rank = (relation === "states" ? 2 : 0) + edge.alpha;
+        rankCandidate(String(edge.source), rank);
+        rankCandidate(String(edge.target), rank);
+      }
+      for (const hyperedge of hyperedges) {
+        for (const memberId of hyperedge.memberNodeIds) rankCandidate(String(memberId), 0.5);
+      }
+      const expansionIds = [...candidateRank.entries()]
+        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+        .slice(0, expansionBudget)
+        .map(([id]) => id);
+      if (!expansionIds.length) return { nodes, edges, hyperedges, bounded: true, query };
+      const expanded = await queryNodes(storage, {
+        seedNodeIds: expansionIds as GraphNode["id"][],
+        limitNodes: expansionIds.length
+      });
+      const expandedById = new Map(expanded.map(node => [String(node.id), node]));
+      return {
+        nodes: [...nodes, ...expansionIds.flatMap(id => expandedById.get(id) ?? [])],
+        edges,
+        hyperedges,
+        bounded: true,
+        query
+      };
     },
     async getTemporalSlice(query: TemporalGraphQuery): Promise<TemporalGraph> {
       const slice = await this.getSlice(query);
@@ -3869,15 +3879,31 @@ async function queryNodes(storage: PostgresStorageAdapter, query: GraphSliceQuer
      )
      SELECT *
      FROM evidence_candidates
-     ORDER BY alpha DESC, updated_at DESC
+     -- Proof-bearing nodes boosted, not alpha alone: figure
+     -- observations (alpha ~0.96) crowded propositions (~0.61) and
+     -- sometimes the chunk itself out of the 16-node evidence-bound
+     -- slice (66 associated nodes/span measured; 5/329 spans carried
+     -- zero propositions, chunk present in 97%). A +0.3 score bonus
+     -- for proposition/chunk nodes measured 10.32->11.70 propositions
+     -- per slice, chunk 0.97->1.00, zero-proposition spans 5->0.
+     ORDER BY alpha + CASE WHEN representation_json->>'schema'='scce.proposition_node.v1' OR representation_json ? 'chunkId' THEN 0.3 ELSE 0 END DESC, alpha DESC, updated_at DESC
      LIMIT $2`,
         [group, limit, ...access.params]
       ));
     const seen = new Map<string, GraphNodeRow>();
     for (const rows of rowsByGroup) for (const row of rows) if (!seen.has(row.id)) seen.set(row.id, row);
+    const proofBearingScore = (row: GraphNodeRow) => {
+      const representation = row.representation_json;
+      const proofBearing = Boolean(representation)
+        && typeof representation === "object" && !Array.isArray(representation)
+        && ((representation as Record<string, unknown>).schema === "scce.proposition_node.v1"
+          || "chunkId" in (representation as Record<string, unknown>));
+      return Number(row.alpha ?? 0) + (proofBearing ? 0.3 : 0);
+    };
     return [...seen.values()]
       .sort((left, right) =>
-        Number(right.alpha ?? 0) - Number(left.alpha ?? 0)
+        proofBearingScore(right) - proofBearingScore(left)
+        || Number(right.alpha ?? 0) - Number(left.alpha ?? 0)
         || new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
       .slice(0, limit)
       .map(rowToGraphNode);
@@ -3950,8 +3976,46 @@ function referencedProfileFlagAvailable(store: { query<T>(sql: string, params?: 
   return referencedProfileFlagProbe;
 }
 
+/**
+ * Stored evidence features are anchor:* only (schema 47), so every query
+ * feature is translated into that namespace before it reaches SQL.
+ * Callers still speak sym/bi/tri (graph retrieval features, training
+ * node features): sym:x becomes the anchor symbols of x's units, and
+ * bi:/tri: become the anchor bigrams spanning their units -- the same
+ * adjacency the stored index recorded, split the way the index split it
+ * (anchorSymbolUnits), so "bi:moby-dick|whale" seeds on
+ * anchor:bi:moby|dick and anchor:bi:dick|whale. Admission thresholds are
+ * the former isEvidenceRetrievalFeature gates, unchanged: anchor:sym
+ * needs 3+ characters, sym: needs 4+, phrases always pass. Anything
+ * else (char:, section:, media:, ...) matched no stored posting and is
+ * dropped here instead of silently seeding nothing in SQL.
+ */
 function evidenceQueryFeatures(features: readonly string[]): string[] {
-  return uniquePostgresStrings(features.filter(isEvidenceRetrievalFeature)).slice(0, 512);
+  const translated: string[] = [];
+  for (const raw of features) {
+    const feature = raw.trim();
+    if (!feature) continue;
+    if (feature.startsWith("anchor:bi:")) { translated.push(feature); continue; }
+    if (feature.startsWith("anchor:sym:")) {
+      if ([...feature.slice("anchor:sym:".length)].length >= 3) translated.push(feature);
+      continue;
+    }
+    if (feature.startsWith("sym:")) {
+      const body = feature.slice(4);
+      if ([...body].length < 4) continue;
+      for (const unit of anchorSymbolUnits(body)) translated.push(`anchor:sym:${unit}`);
+      continue;
+    }
+    if (feature.startsWith("bi:") || feature.startsWith("tri:")) {
+      const units = feature.slice(feature.indexOf(":") + 1).split("|").flatMap(part => anchorSymbolUnits(part));
+      if (units.length >= 2) {
+        for (let index = 0; index < units.length - 1; index++) translated.push(`anchor:bi:${units[index]}|${units[index + 1]}`);
+      } else {
+        for (const unit of units) if ([...unit].length >= 3) translated.push(`anchor:sym:${unit}`);
+      }
+    }
+  }
+  return uniquePostgresStrings(translated).slice(0, 512);
 }
 
 function isGraphRetrievalFeature(feature: string): boolean {
@@ -3962,16 +4026,6 @@ function isGraphRetrievalFeature(feature: string): boolean {
   return false;
 }
 
-function isEvidenceRetrievalFeature(feature: string): boolean {
-  const cleanFeature = feature.trim();
-  if (!cleanFeature) return false;
-  if (cleanFeature.startsWith("anchor:bi:")) return true;
-  if (cleanFeature.startsWith("anchor:sym:")) return [...cleanFeature.slice("anchor:sym:".length)].length >= 3;
-  if (cleanFeature.startsWith("tri:") || cleanFeature.startsWith("bi:")) return true;
-  if (cleanFeature.startsWith("sym:")) return [...cleanFeature.slice(4)].length >= 4;
-  return false;
-}
-
 function uniquePostgresStrings(values: readonly string[]): string[] {
   return [...new Set(values.map(value => value.trim()).filter(Boolean))];
 }
@@ -3979,7 +4033,14 @@ function uniquePostgresStrings(values: readonly string[]): string[] {
 function createQuarantineStore(storage: PostgresStorageAdapter): QuarantineStore {
   return {
     async put(source) {
-      await storage.query(`INSERT INTO ${storage.table("quarantine_sources")} AS quarantine(id,source_id,source_version_id,uri,content_hash,media_type,fetched_at,trust_vector,permission_vector,license_hint,decision,decision_json) VALUES($1,$2,$3,$4,$5,$6,TO_TIMESTAMP($7/1000.0),$8::jsonb,$9::jsonb,$10,$11,$12::jsonb) ON CONFLICT(id) DO UPDATE SET decision=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision ELSE EXCLUDED.decision END, decision_json=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision_json ELSE EXCLUDED.decision_json END`, [source.id, source.sourceId, source.sourceVersionId, source.uri, source.contentHash, source.mediaType, source.fetchedAt, JSON.stringify(source.trustVector), JSON.stringify(source.permissionVector), source.licenseHint ?? null, source.decision, JSON.stringify(source.decisionJson ?? null)]);
+      // A decided row is only the re-quarantine guard; its trust/permission/
+      // decision payloads have no reader (listPending/get serve pending
+      // review) and cost ~360KB per 166 promoted slice rows. Slim on write.
+      const decided = source.decision !== "pending";
+      const decisionJson = decided && source.decisionJson && typeof source.decisionJson === "object" && !Array.isArray(source.decisionJson)
+        ? { disposition: (source.decisionJson as Record<string, JsonValue>).disposition ?? source.decision }
+        : source.decisionJson ?? null;
+      await storage.query(`INSERT INTO ${storage.table("quarantine_sources")} AS quarantine(id,source_id,source_version_id,uri,content_hash,media_type,fetched_at,trust_vector,permission_vector,license_hint,decision,decision_json) VALUES($1,$2,$3,$4,$5,$6,TO_TIMESTAMP($7/1000.0),$8::jsonb,$9::jsonb,$10,$11,$12::jsonb) ON CONFLICT(id) DO UPDATE SET decision=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision ELSE EXCLUDED.decision END, decision_json=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision_json ELSE EXCLUDED.decision_json END, trust_vector=CASE WHEN EXCLUDED.decision <> 'pending' THEN '{}'::jsonb ELSE quarantine.trust_vector END, permission_vector=CASE WHEN EXCLUDED.decision <> 'pending' THEN '{}'::jsonb ELSE quarantine.permission_vector END`, [source.id, source.sourceId, source.sourceVersionId, source.uri, source.contentHash, source.mediaType, source.fetchedAt, JSON.stringify(decided ? {} : source.trustVector), JSON.stringify(decided ? {} : source.permissionVector), source.licenseHint ?? null, source.decision, JSON.stringify(decisionJson)]);
     },
     async get(id) {
       const rows = await storage.query<QuarantineRow>(`SELECT * FROM ${storage.table("quarantine_sources")} WHERE id=$1`, [id]);
@@ -3993,7 +4054,7 @@ function createQuarantineStore(storage: PostgresStorageAdapter): QuarantineStore
       return (await storage.query<QuarantineRow>(`SELECT * FROM ${storage.table("quarantine_sources")} WHERE ${where.join(" AND ")} ORDER BY fetched_at LIMIT $${params.length}`, params)).map(rowToQuarantine);
     },
     async markDecision(id, decision) {
-      await storage.query(`UPDATE ${storage.table("quarantine_sources")} SET decision=$2, decision_json=$3::jsonb WHERE id=$1`, [id, decision.decision, JSON.stringify(decision)]);
+      await storage.query(`UPDATE ${storage.table("quarantine_sources")} SET decision=$2, decision_json=$3::jsonb, trust_vector='{}'::jsonb, permission_vector='{}'::jsonb WHERE id=$1`, [id, decision.decision, JSON.stringify({ decision: decision.decision, decidedAt: decision.decidedAt, reason: decision.reason })]);
     }
   };
 }
@@ -5407,11 +5468,6 @@ async function putLanguageProfilesBatch(storage: PostgresStorageAdapter, profile
       );
     }
   });
-}
-
-function isEvidenceAnchorFeature(feature: string): boolean {
-  const cleanFeature = feature.trim();
-  return cleanFeature.startsWith("anchor:bi:") || cleanFeature.startsWith("anchor:sym:");
 }
 
 function sourceOwnedLanguageAliasRows(profiles: readonly LanguageProfile[]): Array<{

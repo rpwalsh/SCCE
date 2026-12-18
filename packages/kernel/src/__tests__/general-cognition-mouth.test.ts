@@ -28,29 +28,31 @@ describe("general-cognition Mouth surface objective", () => {
     }, context);
 
     const byId = new Map(result.components.map(component => [component.id, component]));
+    // Neutral composition: every component weighs 1 (sign-only coefficients).
     const expected =
-      0.22 * raw(byId, "surface.general.meaning_preservation") +
-      0.16 * raw(byId, "surface.general.requirement_coverage") +
-      0.13 * raw(byId, "surface.general.coherence") +
-      0.12 * raw(byId, "surface.general.learned_language_fit") +
-      0.10 * raw(byId, "surface.general.directness") +
-      0.09 * raw(byId, "surface.general.structure") +
-      0.07 * raw(byId, "surface.general.style_fit") +
-      0.06 * raw(byId, "surface.general.surface_novelty") +
-      0.05 * raw(byId, "surface.general.rhythm") -
-      0.24 * raw(byId, "surface.general.repetition") -
-      0.28 * raw(byId, "surface.general.contradiction_leak") -
-      0.32 * raw(byId, "surface.general.telemetry_leak") -
-      0.70 * raw(byId, "surface.general.fake_factual_authority");
+      raw(byId, "surface.general.meaning_preservation") +
+      raw(byId, "surface.general.requirement_coverage") +
+      raw(byId, "surface.general.coherence") +
+      raw(byId, "surface.general.learned_language_fit") +
+      raw(byId, "surface.general.directness") +
+      raw(byId, "surface.general.structure") +
+      raw(byId, "surface.general.style_fit") +
+      raw(byId, "surface.general.surface_novelty") +
+      raw(byId, "surface.general.rhythm") -
+      raw(byId, "surface.general.repetition") -
+      raw(byId, "surface.general.contradiction_leak") -
+      raw(byId, "surface.general.telemetry_leak") -
+      raw(byId, "surface.general.fake_factual_authority") -
+      raw(byId, "surface.general.learned_prior_citation_risk");
     const contributionTotal = result.components.reduce((total, component) => total + (component.polarity === "support" ? component.contribution : -component.contribution), 0);
 
     expect(result.valid).toBe(true);
     expect(result.surfaceScore).toBeCloseTo(contributionTotal, 8);
     expect(result.surfaceScore).toBeCloseTo(expected, 7);
     expect(result.energy).toBeCloseTo(-contributionTotal, 8);
-    expect(GENERAL_COGNITION_SURFACE_BOOTSTRAP.coefficients.fakeFactualAuthority).toBe(-0.70);
+    expect(GENERAL_COGNITION_SURFACE_BOOTSTRAP.coefficients.fakeFactualAuthority).toBe(-1);
     expect(JSON.stringify(result.trace)).toContain("surface.general_cognition.bootstrap.v1");
-    expect(JSON.stringify(result.trace)).toContain("surface-general-cognition.bootstrap.2026-07-12.v1");
+    expect(JSON.stringify(result.trace)).toContain("surface-general-cognition.neutral.v2");
   });
 
   it("hard-rejects telemetry and unsupported externally factual authority", () => {

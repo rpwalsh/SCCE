@@ -73,7 +73,7 @@ export function createEvidenceExtractor(deps: { idFactory: IdFactory; hasher: Ha
         const chunkId = deps.idFactory.chunkId({ sourceVersionId: input.sourceVersionId, byteStart: chunk.byteStart, byteEnd: chunk.byteEnd, chunkHash: contentHash });
         const evidenceId = deps.idFactory.evidenceId({ sourceVersionId: input.sourceVersionId, byteStart: chunk.byteStart, byteEnd: chunk.byteEnd, spanHash: contentHash });
         const structural = sectionForChunk(sections, chunk);
-        const features = evidenceFeatures(chunk.text, structural, index);
+        const features = evidenceFeatureSet(chunk.text);
         const alpha = evidenceAlpha({ features, structuralConfidence, chunk, lexicalEntropy, mediaType: input.mediaType });
         return {
           id: evidenceId,
@@ -87,7 +87,7 @@ export function createEvidenceExtractor(deps: { idFactory: IdFactory; hasher: Ha
           charStart: chunk.charStart,
           charEnd: chunk.charEnd,
           text: chunk.text,
-          textPreview: compactPreview(chunk.text),
+          textPreview: compactEvidencePreview(chunk.text),
           languageHints: {
             profileId: input.languageProfile.id,
             scripts: input.languageProfile.scripts.slice(0, 6),
@@ -335,19 +335,25 @@ function sectionForChunk(sections: SectionBoundary[], chunk: ChunkBoundary): Sec
 }
 
 /**
- * Anchor features ARE the retrieval index (`isEvidenceRetrievalFeature`
- * accepts only `anchor:*`), so this budget decides what is findable at all.
+ * Anchor features ARE the retrieval index, so this budget decides what is
+ * findable at all. They are also the ONLY features stored on
+ * evidence_spans (schema 47): the base sym/bi/tri/char set is a pure
+ * function of the span text, which hydration already reconstructs exactly
+ * from the canonical source body, so storing it paid heap + GIN postings
+ * (42,012 of 221,605 postings, ~2.3MB of the 10.5MB features GIN on the
+ * 166-article slice) for data every reader can recompute. The former
+ * structural features (span-index/span-mod/section/section-depth/density)
+ * had no reader at all -- section identity lives in scriptHints and
+ * provenance -- and are deleted, not stored or recomputed.
  */
-const EVIDENCE_ANCHOR_FEATURE_LIMIT = 3072;
+export const EVIDENCE_ANCHOR_FEATURE_LIMIT = 3072;
 const EVIDENCE_FEATURE_LIMIT = 4096;
+const EVIDENCE_BASE_FEATURE_LIMIT = 900;
 
-function evidenceFeatures(text: string, section: SectionBoundary | undefined, index: number): string[] {
+/** The in-memory feature set: anchors first (retrieval value), then the recomputable base set. */
+export function evidenceFeatureSet(text: string): string[] {
   const anchors = anchorFeatureSet(text, EVIDENCE_ANCHOR_FEATURE_LIMIT);
-  const base = featureSet(text, 900);
-  const structural = [`span-index:${Math.floor(index / 4)}`, `span-mod:${index % 4}`];
-  if (section) structural.push(`section:${section.title.toLowerCase()}`, `section-depth:${section.depth}`);
-  const density = symbolizeData(text).length / Math.max(1, [...text].length);
-  structural.push(`density:${Math.round(density * 100)}`);
+  const base = featureSet(text, EVIDENCE_BASE_FEATURE_LIMIT);
   // Ordered by retrieval value, then truncated -- never sorted first.
   //
   // The previous `.sort().slice(0, 1100)` truncated ALPHABETICALLY, which
@@ -361,7 +367,7 @@ function evidenceFeatures(text: string, section: SectionBoundary | undefined, in
   // the cap then decided how many of them survived by accident.
   const ordered: string[] = [];
   const seen = new Set<string>();
-  for (const group of [anchors, structural, base]) {
+  for (const group of [anchors, base]) {
     for (const feature of group) {
       if (seen.has(feature)) continue;
       seen.add(feature);
@@ -369,6 +375,74 @@ function evidenceFeatures(text: string, section: SectionBoundary | undefined, in
     }
   }
   return ordered.slice(0, EVIDENCE_FEATURE_LIMIT);
+}
+
+/** The base (non-anchor) features, recomputed from exact span text on hydration and in graphbuild. */
+export function evidenceBaseFeatures(text: string): string[] {
+  return featureSet(text, EVIDENCE_BASE_FEATURE_LIMIT);
+}
+
+export function isStoredEvidenceFeature(feature: string): boolean {
+  return feature.startsWith("anchor:bi:") || feature.startsWith("anchor:sym:");
+}
+
+/**
+ * The stored projection of a span's features: anchor:* only, order and
+ * duplicates collapsed. Carried sym:/bi: features convert to their anchor
+ * spelling instead of being dropped: most duplicate an anchor already
+ * present and collapse, but title/identity features stamped by ingestion
+ * lanes exist only in that spelling, and converting them keeps the span
+ * findable by its source title. (Measured alternative -- stamping title
+ * features directly as anchors and recomputing graphbuild chunk features
+ * from text -- grew graph_nodes by ~4MB on the slice, more than the
+ * ~0.5MB of evidence GIN the conversion costs.) A span whose producer
+ * supplied features but no anchors or convertible features derives its
+ * anchors from its text rather than becoming unsearchable; a span with
+ * no features at all stays featureless on purpose (annotation and
+ * engineering spans).
+ */
+export function storedEvidenceFeatures(features: readonly string[], text: string): string[] {
+  const anchors: string[] = [];
+  const seen = new Set<string>();
+  for (const feature of features) {
+    const stored = isStoredEvidenceFeature(feature) ? feature
+      : feature.startsWith("sym:") || feature.startsWith("bi:") ? `anchor:${feature}`
+      : undefined;
+    if (!stored || seen.has(stored)) continue;
+    seen.add(stored);
+    anchors.push(stored);
+  }
+  if (anchors.length || !features.length) return anchors;
+  const derived = anchorFeatureSet(text, EVIDENCE_ANCHOR_FEATURE_LIMIT);
+  return derived.length ? derived : [...new Set(features)];
+}
+
+/**
+ * Rebuild the in-memory set from the stored anchors plus the base set
+ * recomputed from the exact text. Legacy rows that still carry base or
+ * structural features keep them (deduplicated); the schema-47 migration
+ * strips them from storage. A featureless stored span stays featureless.
+ */
+export function hydratedEvidenceFeatures(stored: readonly string[], text: string): string[] {
+  if (!stored.length) return [];
+  // Storage converts carried sym:/bi: to anchor spelling; the conversions
+  // whose units are not clean anchor units (punctuation-bearing tokens)
+  // match no query translation and duplicate the base set recomputed
+  // below, so they do not re-enter the in-memory set. Clean conversions
+  // are title/identity anchors and stay.
+  const cleanAnchor = (feature: string): boolean => {
+    const body = feature.startsWith("anchor:sym:") ? feature.slice("anchor:sym:".length)
+      : feature.startsWith("anchor:bi:") ? feature.slice("anchor:bi:".length) : undefined;
+    return body === undefined || body.split("|").every(unit => /^[\p{Letter}\p{Number}\p{Mark}]+$/u.test(unit));
+  };
+  const ordered = [...new Set(stored.filter(cleanAnchor))];
+  const seen = new Set(ordered);
+  for (const feature of evidenceBaseFeatures(text)) {
+    if (seen.has(feature)) continue;
+    seen.add(feature);
+    ordered.push(feature);
+  }
+  return ordered;
 }
 
 function evidenceAlpha(input: { features: string[]; structuralConfidence: number; chunk: ChunkBoundary; lexicalEntropy: number; mediaType: string }): number {
@@ -405,7 +479,12 @@ function extractorName(mediaType: string): string {
   return "unicode-text";
 }
 
-function compactPreview(text: string): string {
+/**
+ * The canonical preview: a pure function of the span text. Storage keeps
+ * it only when a producer supplied a different preview; the canonical
+ * value is stored blank and recomputed on hydration (208KB on the slice).
+ */
+export function compactEvidencePreview(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 700);
 }
 

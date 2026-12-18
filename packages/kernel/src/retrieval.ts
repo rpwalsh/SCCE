@@ -161,16 +161,31 @@ export function hybridRecall(input: { query: string; evidence?: readonly Evidenc
     maximum: Math.max(128, Math.min(1_024, limit * 8))
   });
   const recall: HybridRecallResult[] = [];
-  for (const evidenceId of candidateIds) {
+  // Reciprocal Rank Fusion (Cormack et al. 2009, k=60) over the four signal
+  // rankings, replacing the invented 0.38/0.24/0.22/0.16 linear blend of
+  // incommensurate scales (unbounded BM25, cosine, graph mass, alpha).
+  // RRF needs no fitted weights and is invariant to each signal's scale;
+  // a signal contributes only for documents it actually ranks above zero.
+  // Normalized by the maximum attainable sum so rawScore stays in [0, 1]
+  // for the calibration spine.
+  const signalRows = candidateIds.flatMap(evidenceId => {
     const doc = index.documentsById.get(evidenceId);
-    if (!doc) continue;
-    const bm25Score = bm25(querySymbols, doc, index);
-    const vectorScore = cosine(queryVector, doc.vector);
+    if (!doc) return [];
     const graphSignal = graphSignals.get(doc.evidenceId);
-    const graphScore = graphSignal?.mass ?? 0;
-    const alphaScore = doc.alpha * (doc.status === "promoted" ? 1 : 0.45);
+    return [{
+      doc,
+      graphSignal,
+      bm25Score: bm25(querySymbols, doc, index),
+      vectorScore: cosine(queryVector, doc.vector),
+      graphScore: graphSignal?.mass ?? 0,
+      alphaScore: doc.alpha
+    }];
+  });
+  const fused = reciprocalRankFusion(signalRows.map(row => [row.bm25Score, row.vectorScore, row.graphScore, row.alphaScore]));
+  for (const [rowIndex, row] of signalRows.entries()) {
+    const { doc, graphSignal, bm25Score, vectorScore, graphScore, alphaScore } = row;
     const evidenceRole = classifyEvidenceRole({ bm25Score, vectorScore, graphScore, alphaScore, doc, graphSignal });
-    const rawScore = clamp01(0.38 * bm25Score + 0.24 * vectorScore + 0.22 * graphScore + 0.16 * alphaScore);
+    const rawScore = fused[rowIndex] ?? 0;
     const calibrated = calibrateRuntimeScore({
       raw: rawScore,
       calibrationId: CALIBRATION_IDS.retrievalHybridRecall,
@@ -183,9 +198,11 @@ export function hybridRecall(input: { query: string; evidence?: readonly Evidenc
     const score = calibrated.value;
     const scoreTrace: ScoreTrace[] = [
       featureScore({
-        value: bm25Score,
+        // Trace value is the monotonic squash x/(1+x) of the raw score,
+        // which itself is unbounded; ranking/fusion use the raw value.
+        value: bm25Score / (1 + bm25Score),
         range: [0, 1],
-        meaning: "bm25 lexical feature",
+        meaning: "bm25 lexical feature (squashed raw Okapi score)",
         inputs: ["bm25"],
         provenance: ["retrieval.ts:hybridRecall"]
       }),
@@ -206,19 +223,12 @@ export function hybridRecall(input: { query: string; evidence?: readonly Evidenc
       provisionalHeuristicScore({
         value: rawScore,
         range: [0, 1],
-        meaning: "hybrid recall blend",
+        meaning: "hybrid recall reciprocal-rank fusion",
         inputs: ["bm25", "vector", "graph", "alpha"],
         provenance: ["retrieval.ts:hybridRecall"],
         failureModes: ["domain_shift", "embedding_mismatch", "graph_sparsity"]
       }),
-      ...(calibrated.scoreTrace ? [calibrated.scoreTrace] : []),
-      featureScore({
-        value: roleConfidence(evidenceRole),
-        range: [0, 1],
-        meaning: "retrieval evidence role confidence",
-        inputs: ["bm25", "vector", "graph", "alpha", "evidence-metadata"],
-        provenance: ["retrieval.ts:classifyEvidenceRole"]
-      })
+      ...(calibrated.scoreTrace ? [calibrated.scoreTrace] : [])
     ];
     insertRecall(recall, {
       evidenceId: doc.evidenceId,
@@ -269,6 +279,24 @@ function queryExpansionFromKneserNey(input: { query: string; profile: JsonValue;
   return continuation.filter(symbol => !base.has(symbol) && symbol !== "<unk>" && symbol !== "</s>").slice(0, input.limit ?? 24);
 }
 
+/** Normalized RRF: sum over signals of 1/(60+rank), scaled to [0,1] by the all-signals-rank-1 maximum. */
+export function reciprocalRankFusion(signals: readonly (readonly number[])[]): number[] {
+  const k = 60;
+  const signalCount = signals[0]?.length ?? 0;
+  const fused = signals.map(() => 0);
+  for (let signal = 0; signal < signalCount; signal++) {
+    const ranked = signals
+      .map((row, index) => ({ index, value: row[signal] ?? 0 }))
+      .filter(row => row.value > 0)
+      .sort((left, right) => right.value - left.value || left.index - right.index);
+    ranked.forEach((row, position) => {
+      fused[row.index] = (fused[row.index] ?? 0) + 1 / (k + position + 1);
+    });
+  }
+  const maximum = signalCount / (k + 1);
+  return maximum > 0 ? fused.map(value => clamp01(value / maximum)) : fused;
+}
+
 function bm25(querySymbols: readonly string[], doc: IndexedDocument, index: CorpusIndex): number {
   const k1 = 1.2;
   const b = 0.75;
@@ -283,7 +311,11 @@ function bm25(querySymbols: readonly string[], doc: IndexedDocument, index: Corp
     const denom = f + k1 * (1 - b + b * doc.length / Math.max(1, index.avgLength));
     score += idf * ((f * (k1 + 1)) / denom);
   }
-  return clamp01(score / Math.max(1, querySymbols.length));
+  // Raw Okapi BM25 (k1=1.2, b=0.75, Robertson idf above). The previous
+  // clamp01(score/queryLength) saturated every strong match at 1 and
+  // destroyed the ordering BM25 exists to provide; fusion below consumes
+  // ranks, so no [0,1] squash is needed here.
+  return score;
 }
 
 interface GraphEvidenceSignal {
@@ -419,7 +451,10 @@ function cosine(a: readonly number[], b: readonly number[]): number {
     aa += x * x;
     bb += y * y;
   }
-  return aa > 0 && bb > 0 ? clamp01((dot / Math.sqrt(aa * bb) + 1) / 2) : 0;
+  // True cosine floored at 0. The previous (cos+1)/2 remap gave unrelated
+  // documents a 0.5 "similarity" floor that fed the blend as if it were
+  // evidence.
+  return aa > 0 && bb > 0 ? clamp01(dot / Math.sqrt(aa * bb)) : 0;
 }
 
 function classifyEvidenceRole(input: { bm25Score: number; vectorScore: number; graphScore: number; alphaScore: number; doc: IndexedDocument; graphSignal?: GraphEvidenceSignal }): HybridRecallResult["evidenceRole"] {
@@ -502,12 +537,3 @@ function isRetrievalRole(value: string): value is RetrievalRole {
     value === "test_evidence";
 }
 
-function roleConfidence(role: RetrievalRole): number {
-  if (role === "support") return 1;
-  if (role === "definition") return 0.82;
-  if (role === "code_symbol" || role === "test_evidence") return 0.78;
-  if (role === "example") return 0.72;
-  if (role === "contradiction") return 0.68;
-  if (role === "counterexample") return 0.6;
-  return 0.42;
-}

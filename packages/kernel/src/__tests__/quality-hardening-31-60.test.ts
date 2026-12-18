@@ -441,7 +441,8 @@ describe("turn-requirement fitted shipping path (50)", () => {
       }
     });
     expect(model.intercepts.noveltyDemand).toBe(DEFAULT_TURN_REQUIREMENT_MODEL.intercepts.noveltyDemand);
-    expect(model.intercepts.inferentialDepth).toBe(6);
+    // Stored intercepts are dropped (never fitted): neutral 0, not the clamped stored 99.
+    expect(model.intercepts.inferentialDepth).toBe(0);
     expect(turnRequirementModelWeightCount(model)).toBe(2);
     expect(model.reliability).toBe("calibrated");
   });

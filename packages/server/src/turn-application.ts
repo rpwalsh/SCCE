@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { JsonValue, RequestedAuthority } from "@scce/kernel";
 import type { WorkspaceActionContext } from "@scce/adapters-node";
 import { isTurnTaskApprovalWait, TurnTaskRegistry, type TurnTaskSnapshot } from "./turn-task-registry.js";
-import { declineViewFromDetail } from "./decline.js";
+import { declineViewFromDetail } from "@scce/kernel";
 
 export interface ApplicationTurnInput {
   text: string;

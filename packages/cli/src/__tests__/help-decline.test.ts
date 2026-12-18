@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CLI_COMMANDS, commandHelp, helpAsJson, renderHelp, suggestCommand } from "../help.js";
-import { declineView, renderDecline } from "../decline.js";
+import { declineView, renderDecline } from "@scce/kernel";
 
 describe("CLI grouped and per-command help (items 68-70)", () => {
   it("renders grouped help with every command", () => {

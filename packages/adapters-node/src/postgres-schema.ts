@@ -362,6 +362,56 @@ function propositionMetadataDietStatements(q: string): string[] {
   $scce_proposition_metadata_diet$`];
 }
 
+/**
+ * Schema 47 stores evidence features anchor-only. The base sym/bi/tri/char
+ * set and the structural span/section/density features are deleted from
+ * storage: base recomputes from the exact span text on hydration, and the
+ * structural set had no reader. Measured on the 166-article slice:
+ * 42,012 of 221,605 postings and ~2.3MB of the 10.5MB features GIN were
+ * non-anchor. Writers already emit anchor-only; this run-once strip
+ * reclaims populated brains. Title sym/bi/tri stamped by older wiki
+ * ingest are converted to their anchor spelling rather than dropped, so
+ * title findability survives the strip. Table rewrite leaves bloat;
+ * VACUUM FULL reclaims.
+ *
+ * Hashed-integer feature encoding was measured and rejected for now:
+ * 84,504 distinct anchor features on the slice, so a bigint[] GIN could
+ * roughly halve the remaining ~8.2MB index, but it makes every posting
+ * opaque to inspection, needs a dictionary or accepts hash collisions
+ * as false postings at corpus scale, and touches every reader, writer
+ * and the title-subject SQL. Revisit if the anchor GIN itself becomes
+ * the dominant table cost.
+ */
+function evidenceAnchorOnlyFeatureStatements(q: string): string[] {
+  return [`DO $scce_evidence_anchor_only_features$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM ${q}.storage_meta WHERE key='evidence_anchor_only_features') THEN
+      UPDATE ${q}.evidence_spans evidence
+      SET features = ARRAY(
+        SELECT feature FROM (
+          SELECT feature, MIN(ord) AS first_ord FROM (
+            SELECT feature, ord FROM unnest(evidence.features) WITH ORDINALITY AS item(feature, ord)
+            WHERE feature LIKE 'anchor:bi:%' OR feature LIKE 'anchor:sym:%'
+            UNION ALL
+            SELECT 'anchor:' || feature, ord FROM unnest(evidence.features) WITH ORDINALITY AS item(feature, ord)
+            WHERE feature LIKE 'sym:%' OR feature LIKE 'bi:%'
+          ) kept(feature, ord)
+          GROUP BY feature
+        ) ordered
+        ORDER BY first_ord
+      )
+      WHERE EXISTS (
+        SELECT 1 FROM unnest(evidence.features) AS feature
+        WHERE feature NOT LIKE 'anchor:bi:%' AND feature NOT LIKE 'anchor:sym:%'
+      );
+      INSERT INTO ${q}.storage_meta(key,value_json,updated_at)
+      VALUES('evidence_anchor_only_features','{"schema":"scce.evidence_anchor_only_features.v1"}'::jsonb,NOW())
+      ON CONFLICT(key) DO NOTHING;
+    END IF;
+  END
+  $scce_evidence_anchor_only_features$`];
+}
+
 function informationLabelMigrationStatements(
   q: string,
   informationAccess?: InformationAccessContext
@@ -777,6 +827,7 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     ...graphEvidenceInternStatements(q),
     ...graphEdgeInternStatements(q),
     ...propositionMetadataDietStatements(q),
+    ...evidenceAnchorOnlyFeatureStatements(q),
     ngramModelContinuationBackfillStatement(q),
     ...canonicalLanguageUnitSchemaStatements(q),
     `CREATE TABLE IF NOT EXISTS ${q}.scce2_import_ledger (id TEXT PRIMARY KEY, import_run_id TEXT NOT NULL, brain_version TEXT NOT NULL, root_path TEXT NOT NULL, section_id TEXT NOT NULL, section_kind TEXT NOT NULL, force_class TEXT NOT NULL, source_path TEXT, file_hash TEXT, shard_hash TEXT, source_version_id TEXT, evidence_ids TEXT[] NOT NULL, node_ids TEXT[] NOT NULL, row_counts_json JSONB NOT NULL, warnings TEXT[] NOT NULL, metadata_json JSONB NOT NULL, imported_at TIMESTAMPTZ NOT NULL, UNIQUE(import_run_id, section_id))`,
@@ -983,7 +1034,10 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     slimGraphIndexStatement(q, "edges_source_rank", "graph_edges", "source_key, alpha DESC, updated_at DESC"),
     slimGraphIndexStatement(q, "edges_target_rank", "graph_edges", "target_key, alpha DESC, updated_at DESC"),
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_hyperedges_members ON ${q}.graph_hyperedges USING GIN(member_node_ids)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_hyperedges_provenance ON ${q}.graph_hyperedges USING GIN(provenance_refs)`,
+    // provenance_refs duplicates the kind-3 evidence associations and no
+    // query overlaps it (readers use the returned column in memory), so
+    // its GIN indexed a duplicate. Drop, do not recreate.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_hyperedges_provenance`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_proofs_evidence ON ${q}.semantic_proofs USING GIN(evidence_ids)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_quarantine_decision ON ${q}.quarantine_sources(decision,fetched_at)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_relation_observations_seed ON ${q}.relation_observations(relation_seed_id,channel)`,
@@ -1032,7 +1086,14 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_surface_rank`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_normalized_surface_hash_rank ON ${q}.semantic_frames(normalized_surface_hash,alpha DESC,created_at DESC,id ASC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_embedding ON ${q}.semantic_frames USING ivfflat (embedding vector_cosine_ops) WITH (lists = 64)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_visual_embedding ON ${q}.evidence_spans USING ivfflat (visual_embedding vector_cosine_ops) WITH (lists = 32)`,
+    // Visual search is wired (config-gated CLIP embedder writes
+    // visual_embedding/visual_regions, runtime retrieval searches them),
+    // but the ivfflat index is not: it preallocates its lists (352KB on a
+    // slice with zero non-null embeddings) and only pays once a brain
+    // holds enough embedded spans for approximate search to beat an exact
+    // scan -- which also has better recall. Columns and search stay; the
+    // index goes until a populated visual corpus justifies it.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_evidence_visual_embedding`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_translation_pair ON ${q}.translation_alignments(source_language,target_language,updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_scce2_import_run ON ${q}.scce2_import_ledger(import_run_id,imported_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_scce2_import_force ON ${q}.scce2_import_ledger(force_class,imported_at DESC)`,

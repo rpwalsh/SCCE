@@ -398,7 +398,7 @@ export function createLanguageAcquisitionEngine(options: { idFactory: IdFactory 
       const ngrams = count(charNgrams(chars.join("").toLowerCase(), 3));
       // Order 6 over 10k symbols is identical to order 4 and costs more: no 6-gram context recurs even in the
       // whole prose corpus (tools/prose-order-calibration).
-      const kneserNey = trainKneserNey(symbols, { order: 4, discount: 0.75, vocabularyLimit: 12000 });
+      const kneserNey = trainKneserNey(symbols, { order: 4, vocabularyLimit: 12000 });
       const ngramProfile = prose.analyze(input.text);
       const values = [...ngrams.values()];
       const direction = directionFrom(chars);

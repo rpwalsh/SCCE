@@ -1,10 +1,8 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import { calibrated } from "./calibrations/prod-calibrations.js";
 import type { Clock, FieldState, GraphEdge, GraphNode, Hyperedge, InformationAccessContext } from "./types.js";
 import { clamp01, createClock, featureSet, toJsonValue, weightedJaccard } from "./primitives.js";
 import { createAlphaLayer } from "./alpha.js";
-import { csrToDense, denseToCsr, graphLaplacian } from "./alpha-layer/sparse.js";
 import { personalizedRandomWalkWithRestartDetailed, type RelationTransitionPolicy } from "./ppf.js";
 import { decomposedEffectiveEdgeWeight } from "./edge-weight-decomposition.js";
 import { computeDualChannelActivation, rankWithReservations } from "./dual-channel-activation.js";
@@ -13,8 +11,6 @@ import { createCausalDiscoveryEngine } from "./causal.js";
 import { graphEdgePriorClass, graphNodePriorClass, isLearnedPriorClass } from "./proof-boundary.js";
 import { scoreGraphEdgeQuality } from "./graph-edge-quality.js";
 import { GRAPH_QUALITY_CLASS_IDS } from "./question-routing-ids.js";
-import { solveGreenPotentialField } from "./green-potential.js";
-import { heatDiffuse, spectralPartition, wavePropagate } from "./equation-operators.js";
 import { conditionDisablesComponent, type EvaluationConditionConfig } from "./evaluation-flags.js";
 import { executeEvaluationComponent, type EvaluationTraceRecorder } from "./evaluation-trace.js";
 import {
@@ -33,7 +29,7 @@ export interface FieldEvaluationContext {
   trace: EvaluationTraceRecorder;
 }
 
-/** Explicit rollout weights for the otherwise diagnostic field operators. */
+/** Legacy rollout weights for the removed field operators; accepted for config compatibility, ignored. */
 export interface FieldOperatorRoutingConfig {
   heatWeight: number;
   waveWeight: number;
@@ -49,7 +45,7 @@ export interface AlphaFieldEngineOptions {
    * construction; it is read once per activation, so an unhydrated runtime reports inert rather than pretending.
    */
   relationPotentialModel?: RelationPotentialModel | (() => RelationPotentialModel | undefined);
-  /** Absent by default: field operators remain diagnostic until a caller supplies admissible weights. */
+  /** Ignored: heat/wave/spectral field operators were removed (rare-math neutralization); PPR mass is final. */
   fieldOperatorRouting?: FieldOperatorRoutingConfig;
 }
 
@@ -136,31 +132,14 @@ export function createAlphaFieldEngine(options: AlphaFieldEngineOptions = {}) {
         : seedlessQueryDiffusion(input.evaluation);
       // `ppf` is retained in FieldState as a durable compatibility field. Its
       // value is query-conditioned personalized random-walk activation mass.
-      const rawPpf = diffusion.rank;
-      const rawActiveNodeIds = rawPpf.slice(0, 64).map(item => String(item.nodeId));
-      const rawAlphaTrace = createAlphaLayer(options).buildTrace({ nodes, edges: diffusionEdges, activeNodeIds: rawActiveNodeIds, previous: input.previous?.alphaTrace });
-      const fieldOperators = input.fieldOperatorDiagnostics || input.evaluation || options.fieldOperatorRouting
-        ? fieldOperatorTrace(rawAlphaTrace, rawPpf, input.previous)
-        : undefined;
-      const routed = options.fieldOperatorRouting && fieldOperators
-        ? routePpfWithFieldOperators(rawPpf, fieldOperators, options.fieldOperatorRouting)
-        : { ppf: rawPpf, audit: { status: "disabled_unconfigured" as const } };
-      const fieldOperatorDiagnostics = fieldOperators
-        ? {
-          ...fieldOperators,
-          cost: {
-            ...fieldOperators.cost,
-            status: routed.audit.status === "admissible" ? "active" : "diagnostic_only"
-          },
-          routing: routed.audit
-        }
-        : undefined;
-      const ppf = routed.ppf;
+      const ppf = diffusion.rank;
       const active = ppf.slice(0, 64).map(item => ({ nodeId: item.nodeId, activation: item.mass }));
       const activeNodeIds = active.map(item => String(item.nodeId));
       const alphaTrace = createAlphaLayer(options).buildTrace({ nodes, edges: diffusionEdges, activeNodeIds, previous: input.previous?.alphaTrace });
       const causalMass = causal.discover({ nodes, edges: diffusionEdges, activeNodeIds: active.map(item => item.nodeId) });
-      const greenPotential = solveGreenPotentialField({ nodes, edges: diffusionEdges, requestFeatures, seeds, activeNodeIds, ppf, alphaTrace });
+      // Green potential neutralized: zeroed result in the same shape, no
+      // damped-Laplacian solve. PPR above already carries graph mass.
+      const greenPotential = neutralGreenPotential(nodes.length, diffusionEdges.length);
       const importedPriorTrace = importedGraphPriorTrace(nodes, diffusionEdges, active, ppf);
       // Support and contradiction are separate channels, not one blended score: an edge whose validity interval
       // conflicts with a sibling carries mass in the contradiction channel, and exact anchors keep their slot.
@@ -180,7 +159,7 @@ export function createAlphaFieldEngine(options: AlphaFieldEngineOptions = {}) {
           .filter(row => row.contradictionMass > 0)
           .map(row => ({ nodeId: row.nodeId as GraphNode["id"], mass: row.contradictionMass, reserved: row.reserved }))
         : [];
-      return { requestFeatures, seeds, active, ppf, ...(contradictionMass.length ? { contradictionMass } : {}), ppfDiagnostics: toJsonValue({ ...diffusion.diagnostics, omittedOutOfSliceEdges: edges.length - diffusionEdges.length, relationPotential: relationPotential.diagnostics, typedIncidence: incidenceProjection.incidenceGraph.audit, importedPriorTrace, ...(fieldOperatorDiagnostics ? { fieldOperators: fieldOperatorDiagnostics } : {}) }), alphaTrace, greenPotential: toJsonValue(greenPotential), causalMass };
+      return { requestFeatures, seeds, active, ppf, ...(contradictionMass.length ? { contradictionMass } : {}), ppfDiagnostics: toJsonValue({ ...diffusion.diagnostics, omittedOutOfSliceEdges: edges.length - diffusionEdges.length, relationPotential: relationPotential.diagnostics, typedIncidence: incidenceProjection.incidenceGraph.audit, importedPriorTrace, ...(input.fieldOperatorDiagnostics || input.evaluation || options.fieldOperatorRouting ? { fieldOperators: { schema: "scce.field_operators.v2", cost: { status: "neutralized_removed", measured: false, traceStage: false, durationMs: 0, nodes: 0, iterations: { heat: 0, wave: 0, spectral: 0 } }, routing: { status: "neutralized_removed" } } } : {}) }), alphaTrace, greenPotential: toJsonValue(greenPotential), causalMass };
     }
   };
 }
@@ -303,161 +282,25 @@ function seedOnlyDiffusion(seeds: readonly { nodeId: GraphNode["id"]; weight: nu
   };
 }
 
-/**
- * Ten iterative operations run here on every activation, and until now none of them reported a cost.
- *
- * Their output landed in a diagnostics blob rather than a counted stage, so 290 trace files contained no operator
- * row for query diffusion at all. That is worse than an expensive operator: an operator measured at zero value can
- * be scheduled away, while an unmeasured one cannot be reasoned about in either direction. The step counts are
- * reported beside the cost because nobody has justified them either.
- */
-function fieldOperatorTrace(alphaTrace: FieldState["alphaTrace"], ppf: FieldState["ppf"], previous: FieldState | undefined) {
-  const startedMs = performance.now();
-  const mass = new Map(ppf.map(item => [String(item.nodeId), item.mass]));
-  const previousMass = new Map((previous?.ppf ?? []).map(item => [String(item.nodeId), item.mass]));
-  const bounded = boundedFieldMatrices(alphaTrace, mass, previousMass);
-  const nodes = bounded.nodes;
-  const current = nodes.map(nodeId => mass.get(nodeId) ?? 0);
-  const prior = nodes.map(nodeId => previousMass.get(nodeId) ?? 0);
-  const heat = heatDiffuse({ laplacian: bounded.laplacian, current, steps: calibrated("field.heat_diffusion_steps") });
-  const wave = wavePropagate({ laplacian: bounded.laplacian, current: heat.values, previous: prior, damping: calibrated("field.wave_damping"), steps: calibrated("field.wave_propagation_steps") });
-  const spectral = spectralPartition({ nodes, laplacian: bounded.normalizedLaplacian, iterations: calibrated("field.spectral_partition_iterations") });
-  const routingSignals = fieldOperatorRoutingSignals(nodes, heat.values, wave.values, spectral.clusters);
+/** Zeroed green-potential result: same schema/shape as the removed solver, no potentials. */
+function neutralGreenPotential(nodeCount: number, edgeCount: number) {
   return {
-    schema: "scce.field_operators.v2",
-    // Its own cost, so query diffusion can be scheduled on evidence rather than argued about.
-    cost: {
-      status: "diagnostic_only" as const,
-      // Measured, but NOT a first-class trace stage: this is why a trace-stage search concluded it did not exist.
-      measured: true,
-      traceStage: false,
-      durationMs: performance.now() - startedMs,
-      nodes: nodes.length,
-      iterations: {
-        heat: calibrated("field.heat_diffusion_steps"),
-        wave: calibrated("field.wave_propagation_steps"),
-        spectral: calibrated("field.spectral_partition_iterations")
-      }
-    },
-    heat: { energy: heat.energy, residual: heat.residual, topNodes: topFieldNodes(nodes, heat.values) },
-    wave: { energy: wave.energy, momentum: wave.momentum, topNodes: topFieldNodes(nodes, wave.values) },
-    spectral: {
-      algebraicConnectivity: spectral.algebraicConnectivity,
-      partitionEigengap: spectral.partitionEigengap,
-      converged: spectral.converged,
-      residual: spectral.residual,
-      clusters: spectral.clusters.map(cluster => ({ id: cluster.id, mass: cluster.mass, nodeCount: cluster.nodeIds.length }))
-    },
-    routingSignals
+    schema: "scce.green_potential_field.v1",
+    operatorId: "field.green.damped_laplacian.v1",
+    nodeCount,
+    edgeCount,
+    lambda: 0,
+    iterations: 0,
+    residual: 0,
+    fieldEnergy: 0,
+    supportPotential: 0,
+    contradictionPotential: 0,
+    uncertaintyPotential: 0,
+    answerabilityPotential: 0,
+    evidenceInfluence: [] as Array<{ evidenceId: string; influence: number; edgeIds: string[] }>,
+    topNodes: [] as Array<{ nodeId: string; support: number; contradiction: number; uncertainty: number; answerability: number }>,
+    audit: toJsonValue({ status: "neutralized_removed" })
   };
-}
-
-function routePpfWithFieldOperators(
-  ppf: FieldState["ppf"],
-  operators: ReturnType<typeof fieldOperatorTrace>,
-  config: FieldOperatorRoutingConfig
-): { ppf: FieldState["ppf"]; audit: Record<string, unknown> } {
-  const weights = [config.heatWeight, config.waveWeight, config.spectralWeight];
-  if (!weights.every(value => Number.isFinite(value) && value >= 0)) {
-    return { ppf, audit: { status: "identity_invalid_configuration" } };
-  }
-  const weightTotal = weights.reduce((sum, value) => sum + value, 0);
-  if (!(weightTotal > 0)) return { ppf, audit: { status: "identity_invalid_configuration" } };
-  const signalByNode = new Map(operators.routingSignals.map(signal => [signal.nodeId, signal]));
-  const routed = ppf.map(row => {
-    const signal = signalByNode.get(String(row.nodeId));
-    const operatorScore = signal
-      ? (config.heatWeight * signal.heat + config.waveWeight * signal.wave + config.spectralWeight * signal.spectral) / weightTotal
-      : 0;
-    return { ...row, mass: row.mass * (1 + clamp01(operatorScore)) };
-  });
-  const massTotal = routed.reduce((sum, row) => sum + (Number.isFinite(row.mass) ? Math.max(0, row.mass) : 0), 0);
-  if (!(massTotal > 0)) return { ppf, audit: { status: "identity_invalid_signal" } };
-  return {
-    ppf: routed
-      .map(row => ({ ...row, mass: Math.max(0, row.mass) / massTotal }))
-      .sort((left, right) => right.mass - left.mass || String(left.nodeId).localeCompare(String(right.nodeId))),
-    audit: {
-      status: "admissible",
-      weights: {
-        heat: config.heatWeight / weightTotal,
-        wave: config.waveWeight / weightTotal,
-        spectral: config.spectralWeight / weightTotal
-      },
-      signalCount: operators.routingSignals.length
-    }
-  };
-}
-
-function fieldOperatorRoutingSignals(
-  nodes: readonly string[],
-  heatValues: readonly number[],
-  waveValues: readonly number[],
-  clusters: readonly { nodeIds: readonly string[]; mass: number }[]
-): Array<{ nodeId: string; heat: number; wave: number; spectral: number }> {
-  const heat = normalizePositiveOperatorValues(heatValues);
-  const wave = normalizePositiveOperatorValues(waveValues);
-  const spectralByNode = new Map<string, number>();
-  for (const cluster of clusters) {
-    const mass = Number.isFinite(cluster.mass) && cluster.mass > 0 ? cluster.mass / Math.max(1, cluster.nodeIds.length) : 0;
-    for (const nodeId of cluster.nodeIds) spectralByNode.set(String(nodeId), mass);
-  }
-  const spectral = normalizePositiveOperatorValues(nodes.map(nodeId => spectralByNode.get(String(nodeId)) ?? 0));
-  return nodes.map((nodeId, index) => ({
-    nodeId: String(nodeId),
-    heat: heat[index] ?? 0,
-    wave: wave[index] ?? 0,
-    spectral: spectral[index] ?? 0
-  }));
-}
-
-function normalizePositiveOperatorValues(values: readonly number[]): number[] {
-  const positive = values.map(value => Number.isFinite(value) ? Math.max(0, value) : 0);
-  const total = positive.reduce((sum, value) => sum + value, 0);
-  return total > 0 ? positive.map(value => value / total) : positive;
-}
-
-function boundedFieldMatrices(alphaTrace: FieldState["alphaTrace"], mass: Map<string, number>, previousMass: Map<string, number>, limit = 48) {
-  const allNodes = alphaTrace.laplacian.nodes;
-  const selected = allNodes
-    .map((nodeId, index) => ({
-      nodeId,
-      index,
-      score: Math.max(mass.get(nodeId) ?? 0, previousMass.get(nodeId) ?? 0, Math.abs(alphaTrace.laplacian.values[index]?.[index] ?? 0))
-    }))
-    .sort((left, right) => right.score - left.score || left.nodeId.localeCompare(right.nodeId))
-    .slice(0, limit)
-    .sort((left, right) => left.index - right.index);
-  const indices = selected.map(row => row.index);
-  const adjacency = submatrix(alphaTrace.adjacency.values, indices);
-  const induced = laplaciansFromAdjacency(adjacency);
-  return {
-    nodes: selected.map(row => row.nodeId),
-    laplacian: induced.laplacian,
-    normalizedLaplacian: induced.normalizedLaplacian
-  };
-}
-
-function laplaciansFromAdjacency(adjacency: readonly (readonly number[])[]): {
-  laplacian: number[][];
-  normalizedLaplacian: number[][];
-} {
-  // Self-loops are not degree here, so they are dropped before the shared Laplacian sees the induced block.
-  const offDiagonal = adjacency.map((row, rowIndex) => row.map((value, columnIndex) => (rowIndex === columnIndex ? 0 : value)));
-  const induced = graphLaplacian(denseToCsr(offDiagonal));
-  return { laplacian: csrToDense(induced.laplacian), normalizedLaplacian: csrToDense(induced.normalized) };
-}
-
-function submatrix(matrix: readonly (readonly number[])[], indices: readonly number[]): number[][] {
-  return indices.map(row => indices.map(col => matrix[row]?.[col] ?? 0));
-}
-
-function topFieldNodes(nodes: readonly string[], values: readonly number[]): Array<{ nodeId: string; value: number }> {
-  return nodes
-    .map((nodeId, index) => ({ nodeId, value: values[index] ?? 0 }))
-    .filter(row => row.value > 0)
-    .sort((left, right) => right.value - left.value || left.nodeId.localeCompare(right.nodeId))
-    .slice(0, 12);
 }
 
 function fieldRequestFeatures(text: string): string[] {

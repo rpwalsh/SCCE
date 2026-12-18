@@ -61,6 +61,17 @@ describe("runtime coherence governor", () => {
     expect(decision.failedDimensionIds).toContain(RUNTIME_COHERENCE_DIMENSION_IDS.mouthSurface);
   });
 
+  it("does not let ceremonial runtime readiness veto or demote an answer", () => {
+    const decision = decideRuntimeCoherence({
+      ...baseInput(),
+      readiness: { ready: false, missing: ["safety decision", "field state", "validation graph"], warnings: [], risk: 0.9, audit: {} }
+    });
+    expect(decision.failedDimensionIds).toContain(RUNTIME_COHERENCE_DIMENSION_IDS.runtimeReadiness);
+    expect(decision.emitAllowed).toBe(true);
+    expect(decision.demotionRequired).toBe(false);
+    expect(decision.assistantForceAfter).toBe("source_grounded_answer");
+  });
+
   it("does not block on thin/absent evidence alone -- only a real surface-validity failure sets mouthSurfaceValid false", () => {
     const decision = decideRuntimeCoherence({
       ...baseInput({ evidence: [] }),

@@ -64,5 +64,8 @@ describe("a wikipedia span carries the page's identity, not its structure", () =
       expect(provenance.metadata).not.toHaveProperty(key);
     }
     expect(stamped!.status).toBe("promoted");
+    // Title identity heads the carried feature set; storage converts it
+    // to anchor:sym:fixture in the anchor index (schema 47).
+    expect(stamped!.features).toContain("sym:fixture");
   });
 });

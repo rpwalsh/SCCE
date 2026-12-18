@@ -1,5 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
+import { calibrated } from "./calibrations/prod-calibrations.js";
 import type { AlphaFactors, AlphaNormalizationDiagnostics, AlphaRelation, AlphaRelationState, AlphaTrace, GraphEdge, GraphNode } from "./types.js";
 import { clamp01, mean } from "./primitives.js";
 import { laplacian } from "./math.js";
@@ -97,7 +98,7 @@ function empiricalNormalization(sample: readonly number[]): AlphaNormalization {
   const sampleDiagnostics = summarizeSortedSample(sorted);
   if (uniqueCount === 1) {
     const value = sorted[0] ?? 0;
-    const thresholds = degenerateThresholds(value);
+    const thresholds = anchorThresholds(value);
     return {
       alpha: thresholds.visible,
       thresholds,
@@ -136,22 +137,19 @@ function configuredNormalization(alpha: number, sample: readonly number[]): Alph
   if (!Number.isFinite(alpha) || alpha <= 0 || alpha >= 1) {
     throw new RangeError("alpha must be a finite number strictly between 0 and 1");
   }
-  const thresholds: AlphaThresholds = {
-    virtual: alpha * alpha,
-    visible: alpha,
-    bonded: Math.sqrt(alpha),
-    structural: 1 - alpha * alpha
-  };
-  if (!strictlyOrderedThresholds(thresholds)) {
-    throw new RangeError("configured alpha must produce finite, strictly ordered thresholds: 0 < alpha^2 < alpha < sqrt(alpha) < 1 - alpha^2 <= 1");
-  }
+  // Anchor interpolation, shared with the degenerate-sample path: virtual is
+  // the midpoint of [0, alpha], bonded/structural split [alpha, 1] at its
+  // midpoint and three-quarter point. The previous alpha^2 / sqrt(alpha) /
+  // 1-alpha^2 transform had no derivation and rejected every alpha above
+  // ~0.38, where sqrt(alpha) overtakes 1-alpha^2.
+  const thresholds = anchorThresholds(alpha);
   return {
     alpha,
     thresholds,
     diagnostics: {
       schema: "scce.alpha_normalization.v1",
       mode: "configured",
-      method: "configured_legacy_threshold_transform",
+      method: "configured_anchor_interpolation",
       configuredAlpha: alpha,
       quantileProbabilities: null,
       sample: summarizeSortedSample(sample.map(clamp01).sort((left, right) => left - right))
@@ -174,7 +172,7 @@ function emptySampleNormalization(): AlphaNormalization {
   };
 }
 
-function degenerateThresholds(value: number): AlphaThresholds {
+function anchorThresholds(value: number): AlphaThresholds {
   const x = clamp01(value);
   if (x === 0) return { virtual: 0, visible: 0, bonded: 0, structural: 0 };
   return {
@@ -205,18 +203,6 @@ function summarizeSortedSample(sorted: readonly number[]): AlphaNormalizationDia
     median: sorted.length === 0 ? null : quantileType7(sorted, 0.5),
     maximum: sorted[sorted.length - 1] ?? null
   };
-}
-
-function strictlyOrderedThresholds(thresholds: AlphaThresholds): boolean {
-  return Number.isFinite(thresholds.virtual) &&
-    Number.isFinite(thresholds.visible) &&
-    Number.isFinite(thresholds.bonded) &&
-    Number.isFinite(thresholds.structural) &&
-    thresholds.virtual > 0 &&
-    thresholds.virtual < thresholds.visible &&
-    thresholds.visible < thresholds.bonded &&
-    thresholds.bonded < thresholds.structural &&
-    thresholds.structural <= 1;
 }
 
 function classifyRelation(strength: number, thresholds: AlphaThresholds): AlphaRelationState {
@@ -252,7 +238,7 @@ function edgeFactors(edge: GraphEdge, now: number): AlphaFactors {
   const ageMs = Math.max(0, now - edge.updatedAt);
   const temporal = evaluateGraphTemporalScope(edge.temporalScope, now);
   const temporalFit = temporal.fit * (temporal.status === "valid"
-    ? Math.exp(-ageMs / (1000 * 60 * 60 * 24 * 90))
+    ? Math.exp(-ageMs / (1000 * 60 * 60 * 24 * calibrated("alpha.temporal_decay_days")))
     : 1);
   const metadata = edge.metadata as { contradiction?: unknown; modalityAgreement?: unknown; utility?: unknown };
   const contradictionPenalty = finiteFactor(metadata.contradiction, 0);
@@ -263,7 +249,10 @@ function edgeFactors(edge: GraphEdge, now: number): AlphaFactors {
     provenance: clamp01(edge.alpha),
     temporalFit,
     modalityAgreement: finiteFactor(metadata.modalityAgreement, 1),
-    recurrence: clamp01(Math.log2(2 + edge.evidenceIds.length) / 4),
+    // Laplace-smoothed evidence share: 0.5 (neutral) with no evidence,
+    // rising toward 1 without the old log2(2+n)/4 saturation at n>=14
+    // and its 0.25 floor for evidence-free edges.
+    recurrence: (edge.evidenceIds.length + 1) / (edge.evidenceIds.length + 2),
     // Missing utility evidence is neutral, not a second use of edge.alpha.
     utility: finiteFactor(metadata.utility, 1),
     contradictionPenalty
@@ -293,5 +282,10 @@ function bondedLeakageFrom(relations: AlphaRelation[]): number {
   const bonded = relations.filter(relation => relation.bonded);
   if (relations.length === 0) return 0;
   const external = relations.filter(relation => !relation.bonded && relation.visible);
-  return clamp01(external.reduce((sum, relation) => sum + relation.strength, 0) / Math.max(1e-9, bonded.reduce((sum, relation) => sum + relation.strength, 0) + 1));
+  const externalMass = external.reduce((sum, relation) => sum + relation.strength, 0);
+  const bondedMass = bonded.reduce((sum, relation) => sum + relation.strength, 0);
+  // Share of visible strength that is not bonded, in [0, 1]. The previous
+  // external/(bonded+1) mixed a dimensionless mass with a bare +1, so the
+  // same leakage fraction scored differently at different graph sizes.
+  return externalMass + bondedMass > 0 ? externalMass / (externalMass + bondedMass) : 0;
 }

@@ -126,10 +126,16 @@ export function decideRuntimeCoherence(input: RuntimeCoherenceInput): RuntimeCoh
   }
   const instabilityMass = clamp01(pressures.length ? mean(pressures) + Math.max(...pressures) * 0.35 : 0);
   const coherenceMass = clamp01(1 - instabilityMass);
-  const emitAllowed = !failedDimensionIds.includes(RUNTIME_COHERENCE_DIMENSION_IDS.mouthSurface) && readinessPressure < 0.82;
+  // Runtime readiness is ceremonial DAG bookkeeping (which stage objects
+  // were handed to the orchestrator), not evidence about this answer: it
+  // stays in the audit/pressure record but cannot veto emission or demote
+  // force. Only a mouth surface that failed its hard quality gate blocks.
+  const emitAllowed = !failedDimensionIds.includes(RUNTIME_COHERENCE_DIMENSION_IDS.mouthSurface);
   const demotionRequired =
     !emitAllowed ||
-    failedDimensionIds.some(id => id !== RUNTIME_COHERENCE_DIMENSION_IDS.discourseObject && id !== RUNTIME_COHERENCE_DIMENSION_IDS.mouthSurface);
+    failedDimensionIds.some(id => id !== RUNTIME_COHERENCE_DIMENSION_IDS.discourseObject
+      && id !== RUNTIME_COHERENCE_DIMENSION_IDS.mouthSurface
+      && id !== RUNTIME_COHERENCE_DIMENSION_IDS.runtimeReadiness);
   const assistantForceAfter = applyRuntimeCoherenceToAssistantForce({
     current: input.assistantForce,
     emitAllowed,

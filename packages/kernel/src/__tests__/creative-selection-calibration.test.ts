@@ -22,6 +22,7 @@ import {
 } from "../dialogue-learning.js";
 import { realizeDialogueResponse, type DialogueAnswerGraphLike } from "../dialogue-pragmatics.js";
 import { createJudge } from "../judge.js";
+import { deriveTurnRequirementField } from "../turn-requirements.js";
 import { createInventionConstruct, type InventionConstruct } from "../prediction.js";
 import { toJsonValue } from "../primitives.js";
 import {
@@ -91,11 +92,12 @@ describe("creative candidate selection and preference calibration", () => {
     const decision = createJudge().select({
       field,
       policy: judgePolicy(),
-      requestedAuthority: "creative"
+      requestedAuthority: "creative",
+      requirementField: deriveTurnRequirementField({ requestText: "Create a bounded graph transform subject to the active constraints." })
     });
     expect(decision.selected.kind).toBe("creative-candidate");
     expect(decision.selected.force).toBe("invented");
-    expect(decision.scores.find(row => row.candidateId === decision.selected.id)?.reasons).toContain("creative-authority-fit");
+    expect(decision.scores.find(row => row.candidateId === decision.selected.id)?.reasons.some(reason => reason.startsWith("requirement-quality="))).toBe(true);
   });
 
   it("keeps explicit creative and translation authority ahead of direct evidence; contradiction no longer gates requested invention", () => {
@@ -127,11 +129,13 @@ describe("creative candidate selection and preference calibration", () => {
       epistemicForce: "invented",
       contradiction: 0.9
     }).force).toBe("creative_answer");
+    // Non-creative contradiction is refutation, not mere lack of support:
+    // the evidence was read and says the premise is false.
     expect(assistantForceDecision({
       requestedAuthority: "factual",
       epistemicForce: "invented",
       contradiction: 0.9
-    }).force).toBe("insufficient_support");
+    }).force).toBe("premise_contradicted");
   });
 
   it("fits persisted accepted/rejected pairs with logistic preference loss and changes ranking", () => {
@@ -291,12 +295,14 @@ describe("creative candidate selection and preference calibration", () => {
     const coldDecision = createJudge().select({
       field: cold,
       policy: judgePolicy(),
-      requestedAuthority: "creative"
+      requestedAuthority: "creative",
+      requirementField: deriveTurnRequirementField({ requestText: "Create a bounded graph transform subject to the active constraints." })
     });
     const warmDecision = createJudge().select({
       field: warm,
       policy: judgePolicy(),
-      requestedAuthority: "creative"
+      requestedAuthority: "creative",
+      requirementField: deriveTurnRequirementField({ requestText: "Create a bounded graph transform subject to the active constraints." })
     });
     // A fresh candidate set keeps new candidate ids but preserves the typed
     // structural ids. The durable preference must therefore change the

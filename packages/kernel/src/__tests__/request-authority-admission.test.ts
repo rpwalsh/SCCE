@@ -61,7 +61,8 @@ describe("requested-authority candidate admission", () => {
       ]
     });
 
-    expect(field.noveltyDemand).toBeCloseTo(0.1978, 3);
+    // Cancelling contributions return the dimension to its neutral reading (0.5; was sigmoid(-1.4)=0.19782).
+    expect(field.noveltyDemand).toBeCloseTo(0.5, 3);
     expect(field.contributedDimensions).toContain("noveltyDemand");
     expect(projectRequestAuthority({ requirementField: field }).trace).toMatchObject({
       authoritySignalPresent: true,

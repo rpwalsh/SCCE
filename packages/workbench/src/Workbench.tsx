@@ -25,7 +25,7 @@ import type { WorkspaceActionContextInput } from "./__generated__/WorkbenchStart
 import { WorkbenchTurnController, pendingCapabilityApproval, type PendingCapabilityApproval } from "./turn-controller";
 import { createRelayTurnController } from "./relay-turn-controller";
 import { command } from "./relay-command";
-import { declineView } from "./decline";
+import { declineView } from "@scce/kernel/dist/decline.js";
 import { filterEvidence, filterFrames, provenanceLines, summarizePhases } from "./trace-explorer";
 
 export const runtimeQuery = graphql`query WorkbenchRuntimeQuery { runtime { protocolVersion generation phase ready } }`;
@@ -367,7 +367,7 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
   const phases = summarizePhases(frames);
   // A decline is the answer, rendered in place of the empty answer -- not as an error banner.
   const decline = !data.result?.answer && !data.latestFrame?.answer
-    ? declineView(data.result?.decline ?? data.latestFrame?.decline, data.result?.detail ?? data.latestFrame?.detail)
+    ? declineView(data.result?.decline ?? data.latestFrame?.decline, data.result?.detail ?? data.latestFrame?.detail, { "withheld.no_admitted_evidence": "Teach me a source on this topic in Sources / Learning, or rephrase using terms from material I have already learned." })
     : undefined;
   const outcome = taskOutcome(data.result?.value);
   const pending = data.result?.httpStatus === 202 && (data.latestFrame?.phase === "application.turn.awaiting_approval" || data.latestFrame?.kind === "result")

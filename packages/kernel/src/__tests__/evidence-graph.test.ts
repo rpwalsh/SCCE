@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
-import { createEvidenceExtractor } from "../evidence.js";
+import { createEvidenceExtractor, evidenceFeatureSet, hydratedEvidenceFeatures, storedEvidenceFeatures } from "../evidence.js";
 import { createSourceGraphBuilder } from "../graphbuild.js";
 import { createClock, createHasher } from "../primitives.js";
 import { createIdFactory } from "../ids.js";
@@ -122,5 +122,45 @@ describe("evidence extraction and graph build", () => {
       const sectionText = codePoints.slice(section.charStart, section.charEnd).join("");
       expect(bytes.subarray(section.byteStart, section.byteEnd).toString("utf8")).toBe(sectionText);
     }
+  });
+
+  it("stores anchor-only features and recomputes the base set on hydration", () => {
+    const text = "Ada Lovelace was born in London. She worked on the Analytical Engine with Charles Babbage.";
+    const features = evidenceFeatureSet(text);
+    // No dead structural features are produced at all.
+    expect(features.some(feature => /^(span-index|span-mod|section|section-depth|density):/u.test(feature))).toBe(false);
+    const stored = storedEvidenceFeatures(features, text);
+    expect(stored.length).toBeGreaterThan(0);
+    expect(stored.every(feature => feature.startsWith("anchor:"))).toBe(true);
+    expect(stored).toContain("anchor:bi:ada|lovelace");
+    // Hydration rebuilds the exact in-memory set from stored anchors + text.
+    expect(hydratedEvidenceFeatures(stored, text)).toEqual(features);
+    // A deliberately featureless span stays featureless; a legacy base-only
+    // span derives anchors instead of becoming unsearchable.
+    expect(storedEvidenceFeatures([], text)).toEqual([]);
+    expect(hydratedEvidenceFeatures([], text)).toEqual([]);
+    expect(storedEvidenceFeatures(["sym:lovelace"], text)).toContain("anchor:sym:lovelace");
+    // Carried title sym/bi convert to anchor spelling; tri/char/structural drop.
+    expect(storedEvidenceFeatures(["sym:fixture", "bi:fixture|title", "tri:a|b|c", "char:z"], text))
+      .toEqual(["anchor:sym:fixture", "anchor:bi:fixture|title"]);
+  });
+
+  it("graphbuild sees the full base set on a hydrated anchor-only span", () => {
+    const text = "Zaragoza University hosts the Ada Byron Building for computer science.";
+    const sourceVersionId = ids.sourceVersionId(text);
+    const profile = createLanguageAcquisitionEngine({ idFactory: ids }).acquire({ sourceVersionId, text, createdAt: 10 });
+    const extracted = createEvidenceExtractor({ idFactory: ids, hasher }).extract({
+      sourceId: ids.sourceId("test", "inline://anchor-only"), sourceVersionId, namespace: "test", uri: "inline://anchor-only",
+      mediaType: "text/plain", text, languageProfile: profile, observedAt: 10, maxChunkBytes: 4096,
+      sourceTrust: { identity: 1, integrity: 1, parserReliability: 1, directness: 1, authority: 1, freshness: 1, independenceGroup: "fixture", accessScope: "fixture", licenseStatus: "fixture" }
+    });
+    const anchorOnly = extracted.spans.map(span => ({ ...span, features: hydratedEvidenceFeatures(storedEvidenceFeatures(span.features, span.text), span.text) }));
+    const built = createSourceGraphBuilder({ idFactory: ids }).build({
+      sourceVersionId, uri: "inline://anchor-only", mediaType: "text/plain", languageProfile: profile, evidence: anchorOnly, observedAt: 10
+    });
+    const chunk = built.nodes.find(node => node.representation && typeof node.representation === "object" && "chunkId" in (node.representation as Record<string, unknown>));
+    expect(chunk).toBeDefined();
+    expect(chunk!.features).toContain("bi:zaragoza|university");
+    expect(chunk!.features.some(feature => feature.startsWith("anchor:"))).toBe(false);
   });
 });

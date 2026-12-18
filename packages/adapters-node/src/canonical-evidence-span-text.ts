@@ -1,13 +1,18 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { createHash } from "node:crypto";
-import type { EvidenceSpan, SourceVersion } from "@scce/kernel";
+import { compactEvidencePreview, hydratedEvidenceFeatures, storedEvidenceFeatures, type EvidenceSpan, type SourceVersion } from "@scce/kernel";
 import { createCanonicalBlobReader, type CanonicalBlobHost } from "./canonical-evidence-text.js";
 
 /** Version the storage contract once in schema metadata, rather than repeating it on each evidence row. */
 export const CANONICAL_EVIDENCE_SPAN_TEXT_SCHEMA = "scce.canonical_evidence_span_text.v1" as const;
 
-/** All logical metadata remains; the full text body is represented by its existing content hash and source range. */
+/**
+ * All logical metadata remains; the full text body is represented by its existing content hash and source range.
+ * Two fields are stored as projections and rebuilt on hydration: features keep only the anchor:* retrieval
+ * index (the base sym/bi/tri/char set recomputes from the exact text), and a canonical textPreview is stored
+ * blank (a producer-specific preview is stored verbatim). See evidence.ts for the measured cost.
+ */
 export type CanonicalEvidenceSpanTextRecord = Omit<EvidenceSpan, "text">;
 export type CanonicalEvidenceSpanSource = Pick<SourceVersion, "sourceId" | "sourceVersionId" | "contentHash" | "byteLength">;
 export type CanonicalEvidenceBlobReader = (hash: string) => Promise<Uint8Array>;
@@ -72,6 +77,11 @@ export function encodeCanonicalEvidenceSpanText(span: EvidenceSpan, limits: Cano
   if (bytes.length !== span.byteEnd - span.byteStart || codePoints(span.text) !== span.charEnd - span.charStart) throw new Error("canonical evidence text does not match its coordinates");
   if (contentHash(bytes) !== span.contentHash) throw new Error("canonical evidence text does not match its content identity");
   const { text: _text, ...metadata } = structuredClone(span);
+  metadata.features = storedEvidenceFeatures(span.features, span.text);
+  // An empty preview carries no producer intent; normalize it to the
+  // canonical preview so the blank stored form stays unambiguous.
+  const preview = span.textPreview || compactEvidencePreview(span.text);
+  metadata.textPreview = preview === compactEvidencePreview(span.text) ? "" : preview;
   return metadata;
 }
 
@@ -123,7 +133,9 @@ export async function hydrateCanonicalEvidenceSpanTextBatch(
     const text = utf8(selected);
     if (coordinates.get(row.byteStart) !== row.charStart || coordinates.get(row.byteEnd) !== row.charEnd
       || codePoints(text) !== row.charEnd - row.charStart) throw new Error("canonical evidence source character coordinates differ");
-    return { ...row, text };
+    return { ...row, text,
+      features: hydratedEvidenceFeatures(row.features, text),
+      textPreview: row.textPreview || compactEvidencePreview(text) };
   });
 }
 

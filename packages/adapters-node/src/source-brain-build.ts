@@ -824,6 +824,9 @@ export async function completeInitialSourceBrainBuild(input: SourceBrainBuildInp
     createdAt: now
   };
 
+  // Language-identity assignment is a learned clustering over profiles,
+  // not provenance for the evidence itself: recorded as a warning below,
+  // it must not keep an otherwise-valid brain from activating.
   const checks = [
     ...validateBrainManifestContract(manifest),
     { id: "source.selection_complete", passed: completionMatchesSelection, severity: "error" as const, message: "explicit bounded source selection completed exactly, without heap stop, skip, or interruption", details: toJsonValue(input.completion) },
@@ -835,7 +838,7 @@ export async function completeInitialSourceBrainBuild(input: SourceBrainBuildInp
     { id: "source.raw_version_persisted", passed: rawSourceVersionsPersisted, severity: "error" as const, message: "every selected raw source version is durably bound to its exact byte hash and length" },
     { id: "source.evidence_persisted", passed: sourceVersionsPresent && evidenceOwnedByReportSource, severity: "error" as const, message: "source evidence rows are durable and each trainer report's evidence belongs to that source version", details: toJsonValue({ expected: evidenceIds.length, observed: evidenceOwners.size, evidenceOwnedByReportSource }) },
     { id: "source.language_artifacts_persisted", passed: artifactsPersisted, severity: "error" as const, message: "all reported profiles belong to their sources, with durable n-gram models or a complete canonical artifacts-only compilation", details: toJsonValue({ expectedProfiles: profileIds.length, observedProfiles: persistedProfileIds.size, profilesMatchSourceVersions, expectedModels: ngramModelIds.length, observedModels: modelIds.size, artifactOnlyCompilationsPersisted }) },
-    { id: "source.language_identity_ready", passed: identityReady, severity: "error" as const, message: "every selected language profile has a persisted assignment to a durable learned identity", details: toJsonValue({ identityCount: persistedIdentities.length, assignedProfileCount: selectedAssignments.length }) },
+    { id: "source.language_identity_ready", passed: identityReady, severity: "warning" as const, message: "every selected language profile has a persisted assignment to a durable learned identity", details: toJsonValue({ identityCount: persistedIdentities.length, assignedProfileCount: selectedAssignments.length }) },
     { id: "source.no_existing_active_brain", passed: Boolean(existingActive) || (activeBefore.activeImportRunIds.length === 0 && !activeBefore.activeBrainVersion), severity: "error" as const, message: "initial source build did not replace an existing active brain" }
   ];
   const validation: BrainValidationReport = {

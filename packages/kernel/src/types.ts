@@ -400,7 +400,7 @@ export interface MatrixSnapshot {
 export interface AlphaNormalizationDiagnostics {
   schema: "scce.alpha_normalization.v1";
   mode: "empirical_quantiles" | "configured" | "degenerate_sample" | "empty_sample";
-  method: "hyndman_fan_type_7" | "configured_legacy_threshold_transform" | "degenerate_anchor_interpolation" | "neutral_empty_sample_fallback";
+  method: "hyndman_fan_type_7" | "configured_anchor_interpolation" | "degenerate_anchor_interpolation" | "neutral_empty_sample_fallback";
   configuredAlpha: number | null;
   quantileProbabilities: readonly [number, number, number, number] | null;
   sample: {

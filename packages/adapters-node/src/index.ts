@@ -33,7 +33,6 @@ export * from "./self-rewrite-runtime.js";
 export * from "./stored-corpus-construction-training.js";
 export * from "./local-executive-goal.js";
 export * from "./process.js";
-export * from "./program-repair.js";
 export * from "./workspace-patch-transaction.js";
 export * from "./process-group.js";
 export * from "./structured-patch-validation.js";

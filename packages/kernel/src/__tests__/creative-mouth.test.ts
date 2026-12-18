@@ -66,7 +66,11 @@ describe("creative Mouth production boundary", () => {
     expect(section?.choiceSeed).toContain("a sailor who befriends a clockmaker.");
     expect(section?.choiceSeed).not.toContain("Write a short scene about");
     expect(section?.contextSymbols).not.toContain(requestText);
-    expect(section?.contextSymbols).not.toContain("befriends");
+    // Long-anchor content terms steer as trailing context (ec72305: seed is
+    // context, not prompt echo); the instruction itself must not be context.
+    for (const instruction of ["write", "short", "scene", "about"]) {
+      expect(section?.contextSymbols?.map(symbol => symbol.toLowerCase())).not.toContain(instruction);
+    }
   });
   it("carries typed request role spans into creative realization constraints", () => {
     const requestText = "Compose a fable about river stones";
@@ -174,16 +178,18 @@ describe("creative Mouth production boundary", () => {
     }, context);
 
     const byId = new Map(result.components.map(component => [component.id, component]));
+    // Neutral composition: every component weighs 1.
     const expected =
-      0.30 * raw(byId, "surface.creative.meaning_preservation") +
-      0.20 * raw(byId, "surface.creative.constraint_coverage") +
-      0.16 * raw(byId, "surface.creative.kn_fluency") +
-      0.14 * raw(byId, "surface.creative.style_fit") +
-      0.12 * raw(byId, "surface.creative.surface_novelty") +
-      0.08 * raw(byId, "surface.creative.actionability") -
-      0.24 * raw(byId, "surface.creative.repetition") -
-      0.30 * raw(byId, "surface.creative.contradiction_leak") -
-      0.50 * raw(byId, "surface.creative.fake_factual_authority");
+      raw(byId, "surface.creative.meaning_preservation") +
+      raw(byId, "surface.creative.constraint_coverage") +
+      raw(byId, "surface.creative.kn_fluency") +
+      raw(byId, "surface.creative.style_fit") +
+      raw(byId, "surface.creative.surface_novelty") +
+      raw(byId, "surface.creative.actionability") -
+      raw(byId, "surface.creative.repetition") -
+      raw(byId, "surface.creative.contradiction_leak") -
+      raw(byId, "surface.creative.fake_factual_authority") -
+      raw(byId, "surface.creative.learned_prior_citation_risk");
 
     expect(result.valid).toBe(true);
     expect(raw(byId, "surface.creative.fake_factual_authority")).toBe(0);

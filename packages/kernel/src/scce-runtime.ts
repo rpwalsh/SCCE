@@ -400,7 +400,7 @@ interface RuntimeState {
   dialogueStates: Map<string, DialogueState>;
 }
 
-export function createInMemoryScceRuntime(options: { idFactory?: IdFactory; hasher?: Hasher; now?: () => number } = {}): InMemoryScceRuntime {
+function createInMemoryScceRuntime(options: { idFactory?: IdFactory; hasher?: Hasher; now?: () => number } = {}): InMemoryScceRuntime {
   const hasher = options.hasher ?? createHasher();
   const clock = createClock({ fixedTime: options.now?.() ?? 1700000000000, stepMs: 1 });
   const idFactory = options.idFactory ?? createIdFactory({ clock, hasher, deterministicReplay: true, namespace: "scce-runtime" });

@@ -152,6 +152,9 @@ describe("request authority is scored on requirement evidence, not on coefficien
     expect(projection.authorityScoreSpread).toBeGreaterThan(0);
     expect(projection.authorityDistinguishable).toBe(true);
     expect(projection.trace).toMatchObject({ neutralAuthorityApplied: false, neutralAuthorityReasonId: null });
+    // Neutral sign-only composition: sourceDependence alone votes equally
+    // for factual, reasoned and action; the tie goes to factual, the
+    // neutral authority, rather than to a smaller prototype by dilution.
     expect(projection.projectedAuthority).toBe("factual");
   });
 });

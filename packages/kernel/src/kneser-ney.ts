@@ -65,7 +65,6 @@ export interface BoundedProseContinuation {
 
 export function trainKneserNey(text: string | readonly string[], options: { order?: number; discount?: number; vocabularyLimit?: number } = {}): KneserNeyModel {
   const order = Math.max(1, Math.min(6, Math.floor(options.order ?? 3)));
-  const discount = clamp01(options.discount ?? 0.75);
   const symbols = normalizeSymbols(text);
   const vocabulary = topVocabulary(symbols, options.vocabularyLimit ?? 20000);
   const vocabSet = new Set(vocabulary);
@@ -97,6 +96,14 @@ export function trainKneserNey(text: string | readonly string[], options: { orde
       }
     }
   }
+  // Discount estimated from the training counts (Chen & Goodman modified
+  // Kneser-Ney single-discount estimator D = n1 / (n1 + 2*n2), where n1/n2
+  // count highest-order grams seen once/twice) unless the caller pins one.
+  // The previous fixed 0.75 was a literature typical value applied to every
+  // corpus regardless of its count-of-counts profile.
+  const discount = options.discount === undefined
+    ? estimateKneserNeyDiscount(counts, order)
+    : clamp01(options.discount);
   const continuationCounts = new Map<string, number>();
   for (const [symbol, contexts] of continuationContexts) continuationCounts.set(symbol, contexts.size);
   const totalContinuationTypes = [...continuationContexts.values()].reduce((sum, contexts) => sum + contexts.size, 0);
@@ -793,4 +800,24 @@ function gramKey(symbols: readonly string[]): string {
 
 function normalizeSymbols(value: string | readonly string[]): string[] {
   return typeof value === "string" ? symbolizeData(value) : [...value];
+}
+
+/**
+ * Chen & Goodman (1998) single-discount estimate for modified Kneser-Ney:
+ * D = n1 / (n1 + 2*n2) over highest-order grams, shrunk toward the
+ * literature-typical 0.75 by a Beta prior of strength 100 pseudo-grams.
+ * The raw estimator degenerates on small corpora (n2 = 0 forces D = 1,
+ * zeroing every singleton's direct probability); the prior dominates
+ * there and is negligible once count-of-counts support is in the
+ * thousands, as in any real training corpus.
+ */
+export function estimateKneserNeyDiscount(counts: ReadonlyMap<string, number>, order: number): number {
+  let n1 = 0;
+  let n2 = 0;
+  for (const [key, count] of counts) {
+    if (key.split("\u0001").length !== order) continue;
+    if (count === 1) n1++;
+    else if (count === 2) n2++;
+  }
+  return (n1 + 75) / (n1 + 2 * n2 + 100);
 }

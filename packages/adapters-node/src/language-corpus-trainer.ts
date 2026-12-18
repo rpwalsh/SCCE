@@ -497,8 +497,8 @@ function checkpointRecord(input: LanguageCorpusTrainingInput, binding: string, r
 
 function corpusComponentRecipes(input: LanguageCorpusTrainingInput): Record<string, string> {
   const naturalSource = !input.languageOnly && corpusRoleIdForSourceSystem(input.sourceSystem) !== CORPUS_ROLE_IDS.softwareSymbolic;
-  const graphProjectionEnabled = naturalSource && input.persistSource !== false && createCorpusRegistry(input.corpusRegistry ?? []).some(row =>
-    row.sourceSystemId === canonicalCorpusSourceSystemId(input.sourceSystem) && row.enabled && row.graphEvidenceEligible);
+  const graphProjectionEnabled = naturalSource && input.persistSource !== false
+    && corpusGraphEligible(createCorpusRegistry(input.corpusRegistry ?? []), canonicalCorpusSourceSystemId(input.sourceSystem));
   const hasGraphDependency = Boolean(input.graphSnapshotAdditions?.hyperedges.length || input.graphSnapshotSourceVersionIds?.length || graphProjectionEnabled);
   const components: Record<string, string> = naturalSource
     ? { inducedLanguageMemory: INDUCED_LANGUAGE_MEMORY_COMPONENT_RECIPE_ID,
@@ -1104,8 +1104,8 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       metadata,
       exactSourceText: true
     });
-    // Law 1: the corpus lanes stamped `promoted` outright and never consulted the controller, so 1,154 live source
-    // versions carry a promotion nobody decided. A corpus with no declaration is `unmeasured`, which is neither.
+    // The corpus lanes consult the admission controller; every trained corpus carries a declared context
+    // (corpusAdmissionContext), so the decision is recorded, never an unmeasured quarantine.
     const context = input.sourceAdmission ?? corpusAdmissionContext(sourceSystemId);
     const decision = context
       ? createSourceAdmissionController().decide({
@@ -1210,7 +1210,7 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       : prepareLanguageTrainingInduction(inductionInput)).prepared;
   }
   const inducedProducts = preparedInduction ? preparedLanguageInductionProducts({ documents: inductionDocuments, hasher, prepared: preparedInduction }) : undefined;
-  const graphEligible = createCorpusRegistry(input.corpusRegistry ?? []).some(row => row.sourceSystemId === sourceSystemId && row.enabled && row.graphEvidenceEligible);
+  const graphEligible = corpusGraphEligible(createCorpusRegistry(input.corpusRegistry ?? []), sourceSystemId);
   const sourceProjection = source && input.persistSource !== false && graphEligible && naturalInduction
     ? await prepareCorpusSourceGraphProjection({ storage: input.storage, sourceId, sourceVersionId, uri: sourceUri, mediaType: input.mediaType ?? "text/plain",
       text, metadata, evidence, models: inducedProducts?.models, informationLabel, ids, hasher, observedAt: createdAt }) : undefined;
@@ -1793,9 +1793,22 @@ function withSourceFamily(
   return { ...span, provenance: { ...provenance, sourceFamilyId: found.sourceFamilyId } };
 }
 
+/**
+ * Graph projection eligibility: a corpus explicitly registered ineligible
+ * (dialogue/corrections: wording, never factual authority) stays out; a
+ * corpus with no registry row at all was handed to the trainer explicitly
+ * and projects like any other trained corpus.
+ */
+function corpusGraphEligible(registry: ReturnType<typeof createCorpusRegistry>, sourceSystemId: string): boolean {
+  const row = registry.find(item => item.sourceSystemId === sourceSystemId);
+  return row === undefined || (row.enabled && row.graphEvidenceEligible);
+}
+
 /** What each corpus declares itself to be at admission; the same declaration the registry already carries, in the
- *  controller's vocabulary. An undeclared corpus returns undefined, which is `unmeasured`, not a promotion. Pure. */
-function corpusAdmissionContext(sourceSystemId: string): SourceAdmissionContext | undefined {
+ *  controller's vocabulary. A corpus with no table entry was still explicitly handed to the trainer by the
+ *  owner -- that act is the declaration, so it admits as a trusted corpus instead of sitting quarantined
+ *  forever as `unmeasured` for missing a row in this table. Pure. */
+function corpusAdmissionContext(sourceSystemId: string): SourceAdmissionContext {
   if (sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.wikipedia
     || sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.gutenberg
     || sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.ossDocs
@@ -1807,7 +1820,7 @@ function corpusAdmissionContext(sourceSystemId: string): SourceAdmissionContext 
     || sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.workspace) {
     return { sourceClass: "owner_local", intendedUse: "learned_prior", promotionAuthority: "owner" };
   }
-  return undefined;
+  return { sourceClass: "trusted_corpus", intendedUse: "learned_prior", promotionAuthority: "training" };
 }
 
 /** Where a corpus's material came from, in the vocabulary ingestion-lanes already declares. Pure. */

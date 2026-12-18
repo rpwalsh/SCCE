@@ -21,7 +21,7 @@ afterEach(async () => {
 
 describe("Postgres graph evidence associations", () => {
   it("publishes schema 46 with interned surrogate association and edge keys", () => {
-    expect(POSTGRES_SCHEMA_VERSION).toBe(46);
+    expect(POSTGRES_SCHEMA_VERSION).toBe(47);
     expect(POSTGRES_REQUIRED_TABLES).toContain("graph_evidence_associations");
     expect(POSTGRES_REQUIRED_TABLES).toContain("graph_terms");
     expect(requiredHydrationColumns().graph_evidence_associations).toEqual([

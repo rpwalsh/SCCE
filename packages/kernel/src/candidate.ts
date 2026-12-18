@@ -31,13 +31,9 @@ import {
   type CalibrationModelSet,
   type CreativePreferenceFeatureVector
 } from "./calibration-spine.js";
-import { boltzmannDistribution, freeEnergyObjective, leastActionPath } from "./equation-operators.js";
 import { candidateCompatibleWithAuthority } from "./request-authority.js";
 import type { CandidateField, CandidateQuality, CandidateSurface } from "./candidate-contract.js";
-import {
-  functionalCandidateGateFailures,
-  type FunctionalSelectionGate
-} from "./functional-cognition.js";
+import type { FunctionalSelectionGate } from "./functional-cognition.js";
 import { typedRelationTraces } from "./typed-relation-trace.js";
 import {
   rankCreativeContinuations,
@@ -131,15 +127,11 @@ export function createCandidateEngine() {
           ? (input.inventionCandidates ?? []).map((construct, index) => creativeCandidate(input, construct, index))
           : []),
       ].filter((candidate): candidate is CandidateSurface => Boolean(candidate));
-      const functionallyRejected = candidatesBeforeFunctionalGate
-        .map(candidate => ({
-          candidate,
-          failures: functionalCandidateGateFailures(candidate.kind, input.functionalGate)
-        }))
-        .filter(row => row.failures.length > 0);
-      const supportedCandidates = candidatesBeforeFunctionalGate.filter(candidate =>
-        functionalCandidateGateFailures(candidate.kind, input.functionalGate).length === 0
-      );
+      // No functional-cognition veto: fc/efc/gov/selected-goal are audit
+      // state, not a precondition for a program/workspace/action candidate
+      // to exist. Execution remains gated downstream by policy/approval.
+      const functionallyRejected: Array<{ candidate: CandidateSurface; failures: string[] }> = [];
+      const supportedCandidates = candidatesBeforeFunctionalGate;
       const recoveryCandidates = supportedCandidates.length === 0
         ? [proofAnswer(input)]
         : [];
@@ -199,20 +191,35 @@ export function createCandidateEngine() {
       });
       const rawTotal = policyScoredCandidates.reduce((sum, candidate) => sum + candidateMass(candidate), 0);
       const scoreTrace = policyScoredCandidates.flatMap(candidate => candidate.scoreTrace ?? []);
+      // Neutral composition: raw mass is the equal-weight candidate mass,
+      // normalized. Creative mass is proportional to the selection score
+      // (preference/constraint signal) with no temperature: equal scores
+      // give equal mass, which is the cold-start contract preference
+      // calibration relies on. The previous Boltzmann/free-energy/
+      // least-action blend (0.68*base + 0.32*softmax(-freeEnergy/T),
+      // lambda/gamma/temperature hand-set) is removed; those operators
+      // remain available as diagnostics in equation-operators.ts but no
+      // longer move mass.
+      const creativeSelectionTotal = policyScoredCandidates.reduce((sum, candidate) => {
+        const score = candidateOperatorById.get(candidate.id)?.selectionScore;
+        return sum + (typeof score === "number" && Number.isFinite(score) ? clamp01(score) : 0);
+      }, 0);
       const unnormalizedRawMass = policyScoredCandidates.map(candidate => {
         const base = rawTotal > 0 ? candidateMass(candidate) / rawTotal : 1 / Math.max(1, candidates.length);
         const operator = candidateOperatorById.get(candidate.id);
-        if (input.requestedAuthority === "creative") {
+        if (input.requestedAuthority === "creative" && typeof operator?.selectionScore === "number") {
           return {
             candidateId: candidate.id,
-            mass: operator?.boltzmannProbability ?? base,
-            reason: `${massReason(candidate)} creativeSelection=${(operator?.selectionScore ?? 0).toFixed(3)} temperature=0.280`
+            mass: creativeSelectionTotal > 0
+              ? clamp01(operator.selectionScore) / creativeSelectionTotal
+              : 1 / Math.max(1, candidates.length),
+            reason: `${massReason(candidate)} creativeSelection=${operator.selectionScore.toFixed(3)}`
           };
         }
         return {
           candidateId: candidate.id,
-          mass: clamp01(base * 0.68 + (operator?.boltzmannProbability ?? base) * 0.32),
-          reason: `${massReason(candidate)} freeEnergy=${(operator?.freeEnergy ?? 0).toFixed(3)} leastAction=${(operator?.leastActionCost ?? 0).toFixed(3)}`
+          mass: clamp01(base),
+          reason: massReason(candidate)
         };
       });
       const rawMassTotal = unnormalizedRawMass.reduce((sum, item) => sum + item.mass, 0);
@@ -1470,31 +1477,19 @@ function creativeCandidate(input: {
 function baseScores(input: { requestText: string; entailment: SemanticEntailmentResult; evidence: EvidenceSpan[]; field: FieldState }) {
   const requestFeatures = featureSet(input.requestText, 512);
   const evidenceCoverage = input.evidence.length ? mean(input.evidence.map(span => weightedJaccard(requestFeatures, span.features))) : 0;
-  const green = greenPotentialTerms(input.field);
+  // Green-potential terms removed: support/contradiction are the entailment
+  // readings themselves, alpha surfaces are reported unblended. The
+  // damped-Laplacian potential (hand-set source mixes, lambda 0.08) no
+  // longer moves candidate scores; PPR carries the graph mass.
   return {
-    support: clamp01(input.entailment.support * 0.82 + green.answerabilityPotential * 0.18),
-    contradiction: clamp01(Math.max(input.entailment.contradiction, green.contradictionPotential * 0.42)),
+    support: clamp01(input.entailment.support),
+    contradiction: clamp01(input.entailment.contradiction),
     faithfulness: input.entailment.faithfulnessLcb,
-    alphaPressure: clamp01(input.field.alphaTrace.surfaces.pressure * 0.72 + green.fieldEnergy * 0.28),
-    actionability: clamp01(input.field.alphaTrace.surfaces.actionability * 0.76 + green.answerabilityPotential * 0.24),
+    alphaPressure: clamp01(input.field.alphaTrace.surfaces.pressure),
+    actionability: clamp01(input.field.alphaTrace.surfaces.actionability),
     evidenceCoverage,
     novelty: input.field.alphaTrace.surfaces.drift,
-    realizability: clamp01(1 - input.entailment.contradiction - input.field.alphaTrace.surfaces.risk * 0.35 - green.uncertaintyPotential * 0.12)
-  };
-}
-
-function greenPotentialTerms(field: FieldState): {
-  answerabilityPotential: number;
-  contradictionPotential: number;
-  uncertaintyPotential: number;
-  fieldEnergy: number;
-} {
-  const row = jsonRecord(field.greenPotential);
-  return {
-    answerabilityPotential: clamp01(numberFromJson(row.answerabilityPotential)),
-    contradictionPotential: clamp01(numberFromJson(row.contradictionPotential)),
-    uncertaintyPotential: clamp01(numberFromJson(row.uncertaintyPotential)),
-    fieldEnergy: clamp01(numberFromJson(row.fieldEnergy))
+    realizability: clamp01(mean([1 - input.entailment.contradiction, 1 - input.field.alphaTrace.surfaces.risk]))
   };
 }
 
@@ -1502,43 +1497,33 @@ function jsonRecord(value: JsonValue | undefined): Record<string, JsonValue | un
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, JsonValue | undefined> : {};
 }
 
-function numberFromJson(value: JsonValue | undefined): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
+/**
+ * Equal-weight candidate mass: mean of the positive score terms minus mean
+ * of the penalty terms. The previous weights (0.24/0.18/0.14... and
+ * quality 0.16/0.12...-0.90/-1.00) were hand-set and never fitted;
+ * calibrateRuntimeScore(candidateMass) remains the path for fitted values.
+ */
 function candidateMass(candidate: CandidateSurface): number {
   if (candidate.quality) {
     const q = candidate.quality;
     return clamp01(
-      0.16 * q.requirementCoverage +
-      0.12 * q.truthSupport +
-      0.10 * q.sourceFidelity +
-      0.10 * q.novelty +
-      0.10 * q.inferentialContinuity +
-      0.10 * q.executableCompleteness +
-      0.08 * q.languageQuality +
-      0.08 * q.usefulness +
-      0.08 * q.coherence +
-      0.08 * q.uncertaintyCalibration -
-      0.22 * q.repetition -
-      0.34 * q.contradiction -
-      0.52 * q.unsupportedFactRate -
-      0.90 * q.fakeFactualAuthority -
-      1.00 * q.testWeakening -
-      0.70 * q.telemetryLeak
+      mean([
+        q.requirementCoverage, q.truthSupport, q.sourceFidelity, q.novelty,
+        q.inferentialContinuity, q.executableCompleteness, q.languageQuality,
+        q.usefulness, q.coherence, q.uncertaintyCalibration
+      ]) -
+      mean([
+        q.repetition, q.contradiction, q.unsupportedFactRate,
+        q.fakeFactualAuthority, q.testWeakening, q.telemetryLeak
+      ])
     );
   }
   const s = candidate.scores;
   return clamp01(
-    0.24 * forceWeight(candidate.force) +
-      0.18 * s.support +
-      0.14 * s.faithfulness +
-      0.12 * s.alphaPressure +
-      0.1 * s.evidenceCoverage +
-      0.1 * s.actionability +
-      0.08 * s.realizability +
-      0.04 * s.novelty -
-      0.2 * s.contradiction
+    mean([
+      forceWeight(candidate.force), s.support, s.faithfulness, s.alphaPressure,
+      s.evidenceCoverage, s.actionability, s.realizability, s.novelty
+    ]) - s.contradiction
   );
 }
 
@@ -1546,26 +1531,16 @@ function candidateOperatorRows(
   candidates: readonly CandidateSurface[],
   requestedAuthority?: RequestedAuthority,
   calibrationModels?: CalibrationModelSet,
-  requirementField?: TurnRequirementField,
+  _requirementField?: TurnRequirementField,
   creativeContinuationState?: CreativeContinuationState,
   creativeContinuationPolicy?: CreativeContinuationPolicy,
   creativeContinuationCandidates?: ReadonlyMap<string, CreativeContinuationCandidate>
 ): Array<{
   candidateId: string;
-  freeEnergy: number;
-  boltzmannProbability: number;
-  leastActionCost: number;
-  leastActionReachable: boolean;
   selectionScore?: number;
   selectionSource?: string;
   selectionAdjustment?: number;
 }> {
-  const energies = candidates.map(candidate => {
-    const complexity = Math.log2(2 + surfaceUnitCount(candidate.answer)) / 8;
-    const error = clamp01(candidate.scores.contradiction * 0.48 + (1 - candidate.scores.faithfulness) * 0.34 + (1 - candidate.scores.realizability) * 0.18);
-    const utility = clamp01(candidate.scores.actionability * 0.44 + candidate.scores.support * 0.36 + candidate.scores.evidenceCoverage * 0.2);
-    return freeEnergyObjective({ error, complexity, utility, lambda: 0.26, gamma: 0.34 });
-  });
   const continuationScores = requestedAuthority === "creative"
     && creativeContinuationState
     && creativeContinuationPolicy
@@ -1603,27 +1578,12 @@ function candidateOperatorRows(
       );
     })
     : undefined;
-  const temperature = requirementField
-    ? Math.max(0.08, Math.min(0.45, 0.24 + 0.14 * requirementField.noveltyDemand + 0.08 * requirementField.uncertaintyTolerance - 0.10 * requirementField.externalTruthAuthority - 0.10 * requirementField.actionCommitment))
-    : candidates.some(candidate => candidate.force === "invented") ? 0.28 : 0.16;
-  const probabilities = creativeSelections
-    ? boltzmannDistribution({ energies: creativeSelections.map(item => -item.score), temperature: 0.28 })
-    : boltzmannDistribution({ energies, temperature });
-  const nodes = ["request", ...candidates.map(candidate => candidate.id)];
-  const edges = candidates.map((candidate, index) => ({ source: "request", target: candidate.id, cost: energies[index] ?? 1, id: `candidate.edge.${index}` }));
-  return candidates.map((candidate, index) => {
-    const path = leastActionPath({ nodes, edges, source: "request", target: candidate.id });
-    return {
-      candidateId: candidate.id,
-      freeEnergy: energies[index] ?? 0,
-      boltzmannProbability: probabilities[index] ?? 0,
-      leastActionCost: Number.isFinite(path.cost) ? path.cost : 1,
-      leastActionReachable: path.reachable,
-      selectionScore: creativeSelections?.[index]?.score,
-      selectionSource: creativeSelections?.[index]?.source,
-      selectionAdjustment: continuationScores?.get(candidate.id)?.ownerAdjustment
-    };
-  });
+  return candidates.map((candidate, index) => ({
+    candidateId: candidate.id,
+    selectionScore: creativeSelections?.[index]?.score,
+    selectionSource: creativeSelections?.[index]?.source,
+    selectionAdjustment: continuationScores?.get(candidate.id)?.ownerAdjustment
+  }));
 }
 
 function creativeAuthorityScore(candidate: CandidateSurface, calibrationModels?: CalibrationModelSet, continuationScore?: number, continuationSource?: string, allowConstraintObjective = true): { score: number; source: string } {
@@ -1642,10 +1602,6 @@ function creativeAuthorityScore(candidate: CandidateSurface, calibrationModels?:
     };
   }
   return { score: 0, source: "noncreative_authority_mismatch" };
-}
-
-function surfaceUnitCount(text: string): number {
-  return (text.match(/[\p{L}\p{N}_]+/gu) ?? []).length;
 }
 
 function creativeMetricsFromConstruct(construct: InventionConstruct): CreativePreferenceFeatureVector {
@@ -1731,13 +1687,13 @@ function factualPremiseEvidenceIds(value: JsonValue | undefined): Set<string> | 
   return evidenceIds;
 }
 
+/** Equal-spaced ordinal ladder over epistemic force ranks. */
 function forceWeight(force: EpistemicForce): number {
   if (force === "proved") return 1;
-  if (force === "observed") return 0.86;
-  if (force === "inferred") return 0.66;
-  if (force === "conjectured") return 0.48;
-  if (force === "invented") return 0.66;
-  return 0.18;
+  if (force === "observed") return 0.75;
+  if (force === "inferred" || force === "invented") return 0.5;
+  if (force === "conjectured") return 0.25;
+  return 0;
 }
 
 function candidateId(kind: string, entailment: SemanticEntailmentResult, answer: string): string {

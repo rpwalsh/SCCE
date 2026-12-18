@@ -170,11 +170,23 @@ export function subjectPeriodsForAnchors(
   recordedAt: number
 ): { periods: SubjectPeriod[]; facts: TimelineFact<SubjectPeriod>[] } {
   const subjects = uniqueKernelStrings(anchors.map(anchor => normalizePriorKey(anchor)).filter(Boolean));
-  const distinct: string[] = [];
-  for (const subject of subjects) {
-    if (distinct.some(kept => kept.includes(subject) || subject.includes(kept))) continue;
-    distinct.push(subject);
+  // Anchors arrive as request n-grams ("as albert einstein", "was ada
+  // lovelace alive..."), and first-seen dedup let a long n-gram block
+  // the clean subject it contains -- the long form then binds no
+  // sentence (it demands every unit, scaffolding included) and the
+  // comparison silently never formed. Shortest forms are the subjects;
+  // select those first, then restore request order.
+  const byShortest = subjects
+    .map((subject, index) => ({ subject, index }))
+    .sort((left, right) =>
+      splitPriorUnits(left.subject).filter(Boolean).length - splitPriorUnits(right.subject).filter(Boolean).length
+      || left.index - right.index);
+  const kept: Array<{ subject: string; index: number }> = [];
+  for (const candidate of byShortest) {
+    if (kept.some(entry => entry.subject.includes(candidate.subject) || candidate.subject.includes(entry.subject))) continue;
+    kept.push(candidate);
   }
+  const distinct = kept.sort((left, right) => left.index - right.index).map(entry => entry.subject);
   const periods: SubjectPeriod[] = [];
   let facts: TimelineFact<SubjectPeriod>[] = [];
   const factIdBySubject = new Map<string, string>();

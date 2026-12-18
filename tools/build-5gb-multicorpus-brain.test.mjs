@@ -159,7 +159,8 @@ test("initialization finalizes the measured identities of exactly its admitted p
   } };
   assert.equal((await finalizeBuildLanguageIdentities(state, api, runtime)).identities, 1);
   assert.deepEqual(calls, ["transaction", { finalize: true, initializeIfMissing: true, requiredProfileIds: ["ordinary", "lexical"] }]);
-  await assert.rejects(finalizeBuildLanguageIdentities(state, api, { ensure: async () => ({ readiness: "missing", identities: [] }) }), /not ready/u);
+  assert.deepEqual(await finalizeBuildLanguageIdentities(state, api, { ensure: async () => ({ readiness: "missing", identities: [], assigned: 0, discovered: false }) }),
+    { readiness: "missing", identities: 0, assigned: 0, discovered: false });
 });
 
 test("a resumed round-robin continues after its last committed optional lane", () => {

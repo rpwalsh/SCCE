@@ -73,7 +73,9 @@ describe("Postgres canonical evidence full-text path", () => {
       expect(row).not.toHaveProperty("text"); expect(row).not.toHaveProperty("text_content");
       expect(row).not.toHaveProperty("text_sha256");
       expect(row.text_preview).toBe(f.spans[index]!.textPreview);
-      expect(row.features_json).toEqual(f.spans[index]!.features);
+      // Schema 47: only the anchor retrieval index is stored; the base
+      // sym: set (and its duplicate) recomputes from text on hydration.
+      expect(row.features_json).toEqual(["anchor:sym:雪山大海"]);
     }
     expect(f.spans[0]).toEqual(before);
   });
@@ -114,7 +116,7 @@ describe("Postgres canonical evidence full-text path", () => {
 
   it.each([
     {features: ["anchor:sym:雪山大海"], reason: "anchor-posting BM25"},
-    {features: ["sym:雪山大海"], reason: "GIN feature-hit"},
+    {features: ["sym:雪山大海"], reason: "anchor-posting BM25"},
     {sourceVersionId: "a" as EvidenceSpan["sourceVersionId"], reason: "feature/source bounded"}
   ])("hydrates the $reason search branch without changing ranking or scores", async ({reason, ...query}) => {
     const f = fixture(), result = await f.adapter.evidence.searchEvidence({...query, status: "any", limit: 3});

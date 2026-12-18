@@ -17,6 +17,7 @@ import {
   createSourceAdmissionController,
   createSourceGraphBuilder,
   createTypedIngestProjector,
+  slimTypedIngestDiagnostics,
   prepareConstructionInduction,
   prepareConstructionInductionFromCorpus,
   prepareConstructionInductionAsync,
@@ -1506,7 +1507,7 @@ export class WikipediaV3Ingestor {
       updatedAt: now,
       metadata: {
         ...objectOrEmpty(wikiMetadata(checkpoint.metadata)),
-        typedIngest: typedProjection.diagnostics,
+        typedIngest: slimTypedIngestDiagnostics(typedProjection.diagnostics),
         languageMemory: { deferredToShard: true, sourceSystem: "wikipedia" },
         sourceSystem: "wikipedia"
       }
@@ -1515,7 +1516,7 @@ export class WikipediaV3Ingestor {
     const eventSpan = pageTrace.span("page.events");
     await this.storage.events.appendBatch([
       this.events.create({ episodeId, typeId: "EvidenceLinked", payload: { sourceVersionId, evidence: admittedSpans.length, sourceSystem: "wikipedia" } }),
-      this.events.create({ episodeId, typeId: "GraphUpdated", payload: { sourceVersionId, typed: typedProjection.diagnostics, built: builtGraph.diagnostics } })
+      this.events.create({ episodeId, typeId: "GraphUpdated", payload: { sourceVersionId, typed: slimTypedIngestDiagnostics(typedProjection.diagnostics), built: builtGraph.diagnostics } })
     ]);
     eventSpan.end();
 
@@ -2480,6 +2481,11 @@ function sourceAnchorFeaturesFromMetadata(metadata: JsonValue): string[] {
     stringValue(record.canonicalUri),
     stringValue(record.sourceUri)
   ].filter((value): value is string => Boolean(value));
+  // Title/identity features ride at the head of the span's feature set
+  // so graphbuild's chunk/symbol selection sees them; storage converts
+  // sym/bi to their anchor spelling (storedEvidenceFeatures), so the
+  // span stays findable by its source title in the anchor index even
+  // when the chunk text never repeats it.
   const features: string[] = [];
   for (const surface of surfaces) {
     const units = sourceAnchorUnits(surface);

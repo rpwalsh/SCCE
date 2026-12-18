@@ -7,7 +7,7 @@ import type { JsonValue } from "@scce/kernel";
 import { traceEvent } from "@scce/kernel";
 import { turnTaskRegistryFor, type TurnTaskFrame } from "./turn-task-registry.js";
 import { HttpError, httpStatusOf } from "./http-error.js";
-import { declineViewFromDetail } from "./decline.js";
+import { declineViewFromDetail } from "@scce/kernel";
 
 /** Split from routes.ts (item 74): routes-streaming. routes.ts is the facade; branch order and behavior unchanged. */
 import { isRecord } from "./routes-compact.js";

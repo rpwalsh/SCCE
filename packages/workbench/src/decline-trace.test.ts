@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
-import { declineView } from "./decline";
+import { declineView } from "@scce/kernel/dist/decline.js";
 import { filterEvidence, filterFrames, provenanceLines, summarizePhases } from "./trace-explorer";
 
 describe("workbench decline rendering (item 61)", () => {

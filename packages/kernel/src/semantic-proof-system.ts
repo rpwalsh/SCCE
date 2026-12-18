@@ -410,7 +410,10 @@ function graphNodeText(node: GraphNode): string {
   if (!rep || typeof rep !== "object" || Array.isArray(rep)) return node.features.join(" ");
   const record = rep as Record<string, JsonValue>;
   const parts: string[] = [];
-  for (const key of ["label", "text", "name", "predicate", "value", "summary"]) {
+  // caption/title/textPreview: typed figure/document/language nodes
+  // carry their surface under these keys; without them atomizeGraph
+  // fell through to feature strings ("bi:scene|from") as prose.
+  for (const key of ["label", "text", "name", "predicate", "value", "summary", "caption", "title", "textPreview"]) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) parts.push(value);
   }

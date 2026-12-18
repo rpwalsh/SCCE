@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { runModelCommand, runSensorCommand, runSettingsCommand } from "./settings-commands.js";
 import { runCodeCommand } from "./code-command.js";
 import { commandHelp, helpAsJson, renderHelp, suggestCommand } from "./help.js";
-import { declineView, renderDecline } from "./decline.js";
+import { declineView, renderDecline } from "@scce/kernel";
 import { negotiateLearning, runLearnCommand } from "./learning-commands.js";
 import { completeInitialSourceBrainFromStoredReport, completeInitialSourceBrainFromDialogueReport } from "@scce/adapters-node";
 import { finalizeCorpusBrainManifest, plannedStoredSourceIds, readCorpusBrainManifest, plannedSourceFileAdmission } from "./corpus-brain-manifest.js";

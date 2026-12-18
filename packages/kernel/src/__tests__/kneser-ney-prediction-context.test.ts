@@ -31,8 +31,10 @@ function completeOutputs() {
   return out;
 }
 
+// Golden hash updated 2026-12-17: Kneser-Ney discount is now estimated from
+// count-of-counts (Chen & Goodman) instead of fixed 0.75, shifting exact probabilities.
 it("preserves complete ranked predictions and exact scalar probabilities across backoff, Unicode, and malformed counts", () => {
-  expect(createHasher().digestHex(JSON.stringify(completeOutputs()))).toBe("e4df47dcbe2973a8a2d2937abf416ad9faabedf1584ef80da943dcdad471c348");
+  expect(createHasher().digestHex(JSON.stringify(completeOutputs()))).toBe("06c2bead93f20131c7786516d1f07b0f0a2a89980df78c8a3f0a58bd9bc92cec");
 });
 
 it("reads each shared context count once per prediction call rather than once per candidate", () => {

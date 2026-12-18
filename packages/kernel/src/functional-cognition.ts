@@ -612,30 +612,6 @@ export function counterfactualTraceFromRejectedCandidate(input: {
   };
 }
 
-export function functionalCandidateGateFailures(
-  candidateKind: string,
-  gate: FunctionalSelectionGate | undefined
-): string[] {
-  const autonomousPlan = candidateKind === "program-proposal"
-    || candidateKind === "workspace-proposal"
-    || candidateKind === "action-preview";
-  if (!autonomousPlan) return [];
-  if (!gate) {
-    return [
-      "functional-governance-unavailable",
-      "functional-consciousness-unavailable",
-      "endogenous-goal-unavailable",
-      ...(candidateKind === "action-preview" ? ["extended-functional-consciousness-unavailable"] : [])
-    ];
-  }
-  const failures: string[] = [];
-  if (!gate.gov) failures.push("functional-governance-unavailable");
-  if (!gate.fc) failures.push("functional-consciousness-unavailable");
-  if (!gate.selectedGoalId) failures.push("endogenous-goal-unavailable");
-  if (candidateKind === "action-preview" && !gate.efc) failures.push("extended-functional-consciousness-unavailable");
-  return failures;
-}
-
 function functionalSelfStateFromJson(value: JsonValue | undefined): FunctionalSelfState | undefined {
   const record = jsonObject(value);
   const memory = jsonObject(record?.memoryState);

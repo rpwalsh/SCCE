@@ -39,7 +39,7 @@ function evidence(): EvidenceSpan {
     sourceId: "source.feature-normalization" as SourceId,
     sourceVersionId: "source-version.feature-normalization" as SourceVersionId,
     chunkId: "chunk.feature-normalization" as EvidenceSpan["chunkId"],
-    contentHash: "sha256_feature-normalization" as ContentHash,
+    contentHash: "sha256_1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1" as ContentHash,
     mediaType: "text/plain",
     byteStart: 0,
     byteEnd: 10,
@@ -73,10 +73,16 @@ describe("canonical evidence feature storage", () => {
     expect(sql.some(statement => /CREATE INDEX.*evidence_anchor/u.test(statement))).toBe(false);
     expect(sql.filter(statement => /evidence_spans USING GIN\(features\)/u.test(statement))).toHaveLength(1);
     expect(POSTGRES_REQUIRED_TABLES).not.toContain("evidence_anchor_index");
+    // Schema 47: visual columns stay (wired, config-gated) but the
+    // preallocated ivfflat index is dropped, and existing rows are
+    // stripped to anchor-only features once.
+    expect(sql.some(statement => /CREATE INDEX.*evidence_visual_embedding/u.test(statement))).toBe(false);
+    expect(sql).toContain('DROP INDEX IF EXISTS "feature_normalization".idx_feature_normalization_evidence_visual_embedding');
+    expect(sql.some(statement => statement.includes("evidence_anchor_only_features"))).toBe(true);
     expect(requiredHydrationColumns()).not.toHaveProperty("evidence_anchor_index");
   });
 
-  it("writes the complete logical feature set only to evidence_spans", async () => {
+  it("writes only the anchor retrieval index to evidence_spans", async () => {
     const adapter = fixture();
     const calls: Array<{ sql: string; params: unknown[] }> = [];
     Object.defineProperty(adapter, "transaction", { value: async <T>(operation: () => Promise<T>) => operation() });
@@ -92,7 +98,7 @@ describe("canonical evidence feature storage", () => {
     expect(write).toBeDefined();
     expect(write!.sql).not.toContain("evidence_anchor_index");
     const payload = JSON.parse(String(write!.params[0])) as Array<{ features_json: string[] }>;
-    expect(payload[0]?.features_json).toEqual(span.features);
+    expect(payload[0]?.features_json).toEqual(["anchor:sym:alpha", "anchor:bi:alpha|beta", "anchor:sym:beta"]);
     expect(calls.some(call => call.sql.includes("evidence_anchor_index"))).toBe(false);
   });
 
@@ -114,5 +120,30 @@ describe("canonical evidence feature storage", () => {
     expect(read!.sql).toContain('FROM "feature_normalization"."evidence_spans" probe');
     expect(read!.sql).toContain("feature_evidence.features @> ARRAY[postings.feature]::text[]");
     expect(read!.sql).toContain("evidence.information_label");
+  });
+
+  it("translates sym/bi/tri query features into the stored anchor namespace", async () => {
+    const adapter = fixture();
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    Object.defineProperty(adapter, "transaction", { value: async <T>(operation: () => Promise<T>) => operation() });
+    Object.defineProperty(adapter, "query", { value: async (sql: string, params: unknown[] = []) => {
+      calls.push({ sql, params });
+      if (/current_setting\('enable_seqscan'\)/u.test(sql)) return [{ enabled: "on" }];
+      return [];
+    }});
+
+    await adapter.evidence.searchEvidence({
+      features: ["sym:zaragoza", "bi:moby-dick|whale", "tri:ada|lovelace|born", "sym:ada", "char:z", "section:intro", "anchor:sym:alpha"],
+      status: "promoted", limit: 10
+    });
+
+    const read = calls.find(call => call.sql.includes("feature_postings AS"));
+    expect(read).toBeDefined();
+    expect(read!.params[0]).toEqual([
+      "anchor:sym:zaragoza",
+      "anchor:bi:moby|dick", "anchor:bi:dick|whale",
+      "anchor:bi:ada|lovelace", "anchor:bi:lovelace|born",
+      "anchor:sym:alpha"
+    ]);
   });
 });

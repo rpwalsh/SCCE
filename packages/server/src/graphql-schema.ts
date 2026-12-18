@@ -5,7 +5,7 @@ import type { EvidenceId, EvidenceSpan, JsonValue, ScceStorage } from "@scce/ker
 import { ApplicationError, TurnApplication, type ApplicationTurnInput } from "./turn-application.js";
 import type { TurnTaskFrame, TurnTaskSnapshot } from "./turn-task-registry.js";
 import { SourceApplication, type SourceVersionSummary } from "./source-application.js";
-import { declineViewFromDetail } from "./decline.js";
+import { declineViewFromDetail } from "@scce/kernel";
 import type { WorkspaceActionPolicy, WorkspaceActionContext } from "@scce/adapters-node";
 
 export interface LocalGraphqlServices {

@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type http from "node:http";
-import { declineViewFromDetail, declineViewForReason } from "../decline.js";
+import { declineViewFromDetail, declineViewForReason } from "@scce/kernel";
 import { assertAuthorizedRequest, assertHostAllowed, hostAllowed, isMutatingRequest } from "../http-auth.js";
 import { openApiFromRoutes } from "../openapi.js";
 import { ROUTES, routeFor } from "../route-manifest.js";

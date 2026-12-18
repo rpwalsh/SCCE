@@ -119,6 +119,22 @@ describe("source admission", () => {
     expect(decision.trustChecks.integrity).toBe(true);
   });
 
+  it("promotes owner-vouched material without invented trust floors", () => {
+    const source = sourceVersion("owner-notes", "notes.md", 0.1);
+    source.sourceTrust = { ...source.sourceTrust, independenceGroup: "", accessScope: "" };
+    const evidence = [span(source, "owner note stating the answer directly", 0.72)];
+    const decision = createSourceAdmissionController().decide({
+      source,
+      evidence,
+      context: { sourceClass: "owner_local", intendedUse: "direct_evidence", promotionAuthority: "owner" },
+      metadata: { diagnostics: { charLength: 40, parserCount: 1, warnings: ["a", "b", "c", "d", "e"], missingPreconditions: ["x", "y", "z"] } }
+    });
+    expect(decision.disposition).toBe("promote");
+    // The failed paperwork checks remain visible in the audit record.
+    expect(decision.trustChecks.identity).toBe(false);
+    expect(decision.trustChecks.parserDiagnostics).toBe(false);
+  });
+
   function sourceVersion(namespace: string, uri: string, trust: number): SourceVersion {
     const bytes = Buffer.from(uri);
     const sourceId = ids.sourceId(namespace, uri);

@@ -452,3 +452,22 @@ describe("typed ingest closure", () => {
     return record[key] ?? 0;
   }
 });
+
+describe("slim typed ingest diagnostics", () => {
+  it("keeps counts and scalars, drops contracts and confidence trace", async () => {
+    const { slimTypedIngestDiagnostics } = await import("../typed-ingest.js");
+    const slim = slimTypedIngestDiagnostics(toJsonValue({
+      lane: "bulk_corpus",
+      observationCounts: { language: 1, figure: 17 },
+      routeCounts: { evidence: 22 },
+      graphNodes: 56,
+      contracts: [{ sourceRef: { sourceId: "s", evidenceIds: ["e"] } }, { sourceRef: { sourceId: "t" } }],
+      confidenceTrace: { rows: [{ kind: "document_structure", prior: 0.72 }] }
+    })) as Record<string, JsonValue>;
+    expect(slim.observationCounts).toEqual({ language: 1, figure: 17 });
+    expect(slim.routeCounts).toEqual({ evidence: 22 });
+    expect(slim.contractCount).toBe(2);
+    expect(slim).not.toHaveProperty("contracts");
+    expect(slim).not.toHaveProperty("confidenceTrace");
+  });
+});

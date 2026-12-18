@@ -447,3 +447,37 @@ describe("finding the code corpus in a hydrated language memory", () => {
     expect(codeModelsFromRecords([{ ...records[0]!, modelJson: toJsonValue({ sourceSystem: "oss_docs", ...metadata, model: model as unknown as never }) }], "typescript")).toEqual([]);
   });
 });
+
+describe("mouth code lane KN fallback", () => {
+  it("composes from KN code models when no source-code-function patterns exist", async () => {
+    const { learnedCodeSurfaceCandidate } = await import("../mouth-producers.js");
+    const model = corpusModel();
+    const candidate = learnedCodeSurfaceCandidate({
+      codeLanguage: "typescript",
+      requestText: "write a function that returns a Point",
+      evidence: [],
+      programBehaviorRequirements: [],
+      languageMemory: {
+        records: [{
+          id: "m1", streamId: "corpus:oss_code:src/main.ts", languageHint: "script:Latin;direction:ltr",
+          maxOrder: 5, discount: 0.75, updatedAt: 0,
+          modelJson: toJsonValue({ formalLanguage: "typescript", model: model as unknown as never })
+        }],
+        importedPatterns: []
+      }
+    } as never);
+    expect(candidate).toBeDefined();
+    expect(candidate!.id).toBe("candidate:generated:code:typescript");
+    expect(candidate!.text.trim().length).toBeGreaterThan(0);
+    expect(JSON.stringify(candidate!.audit)).toContain("kn_continuation_unverified");
+  });
+
+  it("still declines a formal language with no learned models", async () => {
+    const { learnedCodeSurfaceCandidate } = await import("../mouth-producers.js");
+    expect(learnedCodeSurfaceCandidate({
+      codeLanguage: "rust", requestText: "write a function", evidence: [],
+      programBehaviorRequirements: [],
+      languageMemory: { records: [], importedPatterns: [] }
+    } as never)).toBeUndefined();
+  });
+});

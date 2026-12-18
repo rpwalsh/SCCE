@@ -6,7 +6,6 @@ import { calibrationObservationRecord } from "../calibration-spine.js";
 import { createCcrEngine, type CcrInput } from "../ccr.js";
 import { targetProfilePatternRecord } from "../dialogue-learning.js";
 import { createIdFactory } from "../ids.js";
-import { createAlignmentEngine } from "../multilingual-alignment.js";
 import {
   applyUserCorrection,
   buildLanguageProfile,
@@ -68,17 +67,6 @@ describe("semantic runtime deterministic replay", () => {
   });
 
   it("replays multilingual alignments, corrections, and round trips with Clock and IdFactory", () => {
-    const firstRuntime = replayRuntime();
-    const secondRuntime = replayRuntime();
-    const corpus = {
-      sourceLanguage: "lang.source",
-      targetLanguage: "lang.target",
-      sentencePairs: [{ sourceText: "alpha 42", targetText: "beta 42" }],
-      corpusType: "parallel_sentences" as const,
-      evidenceIds: []
-    };
-    const firstAlignment = createAlignmentEngine(firstRuntime).trainLexicalAlignment(corpus);
-    const secondAlignment = createAlignmentEngine(secondRuntime).trainLexicalAlignment(corpus);
     const sourceProfile = buildLanguageProfile("alpha 42");
     const targetProfile = buildLanguageProfile("beta 42");
     const firstLexical = trainLexicalAlignment(
@@ -124,7 +112,6 @@ describe("semantic runtime deterministic replay", () => {
     const firstFeedback = createCorrectionEngine(replayRuntime()).recordFeedback(feedback());
     const secondFeedback = createCorrectionEngine(replayRuntime()).recordFeedback(feedback());
 
-    expect(secondAlignment).toEqual(firstAlignment);
     expect(secondLexical).toEqual(firstLexical);
     expect(secondCorrection).toEqual(firstCorrection);
     expect(secondRoundTrip).toEqual(firstRoundTrip);

@@ -8,6 +8,7 @@ import { evidenceSourceIdentity, isCodeEvidenceSpan } from "./evidence-source-id
 import { sourceProjectionDocumentation } from "./source-projection-evidence.js";
 import { SEMANTIC_CONSTRAINT, SEMANTIC_VERDICT, SEMANTIC_SOURCE } from "./semantic-codes.js";
 import { atomizeText } from "./semantic-proof-system.js";
+import { subjectTemporalComparison } from "./temporal-subject-comparison.js";
 import { type IdFactory } from "./ids.js";
 import { collapsePriorWhitespace, genericQuestionSignal, jsonRecord, kernelClamp01, kernelNumber, kernelString, kernelStringArray, namedSubjectAnchors, normalizePriorKey, requestContentPriorUnits, splitPriorUnits, stripOuterPriorSeparators, surfaceEntityRuns, uniqueKernelStrings } from "./kernel-answer-primitives.js";
 import { isProseSentence } from "./evidence-gist.js";
@@ -1142,7 +1143,20 @@ export function proposeSourceExactEvidenceAnswer(input: {
       } as typeof rows[number];
       break;
     }
-    if (!selected) return undefined;
+    if (!selected) {
+      // Two-subject synthesis: no single sentence (or contiguous pair)
+      // covers a request naming two subjects, so this used to decline
+      // even when the admitted evidence states each subject's period.
+      // The Allen-interval comparison over those periods was computed
+      // in the turn and event-logged, never answered with. Compose the
+      // two binding source sentences -- each verbatim in its own span,
+      // each cited separately -- and carry the computed relation in
+      // the audit. Only reached when nothing else covers, so it can
+      // rescue a decline, never displace an answer; one period alone
+      // still declines.
+      const synthesis = twoSubjectTemporalSynthesisPlan(input.requestText, anchored.anchors, evidence);
+      return synthesis ? evidenceAnswerCandidateForPlan(synthesis) : undefined;
+    }
   }
   // Learned response-form sentence budget (lexical-gap fix for
   // enumeration-shaped requests): a request like "list the main characters
@@ -1242,6 +1256,60 @@ export function proposeSourceExactEvidenceAnswer(input: {
   };
 }
 
+
+
+/**
+ * The two period-binding sentences for a two-subject request, with the
+ * Allen relation between their periods, or undefined when either
+ * subject has no period in the admitted evidence or a binding sentence
+ * is not verbatim in its span. Pure.
+ */
+function twoSubjectTemporalSynthesisPlan(
+  requestText: string,
+  anchors: readonly string[],
+  evidence: readonly EvidenceSpan[]
+): LocalEvidenceAnswerPlan | undefined {
+  if (anchors.length < 2) return undefined;
+  const { comparison } = subjectTemporalComparison(anchors, evidence, 0);
+  if (!comparison) return undefined;
+  const sides = [comparison.left, comparison.right].map(period => {
+    const span = evidence.find(candidate => String(candidate.id) === period.evidenceId);
+    if (!span || span.status !== "promoted" && !promotedSessionEvidence(span)) return undefined;
+    const sentence = period.sentence.trim();
+    // Verbatim in the tidy space the mouth verifies excerpts in, or it
+    // does not ship: a re-joined sentence would fail certification.
+    if (!sentence || !tidySurfaceText(span.text).includes(sentence)) return undefined;
+    return { period, span, sentence };
+  });
+  if (sides.some(side => !side)) return undefined;
+  const left = sides[0]!;
+  const right = sides[1]!;
+  if (left.sentence === right.sentence) return undefined;
+  return {
+    planId: "ans.plan.two_subject_temporal.v1",
+    kindId: LOCAL_ANSWER_KIND_IDS.evidenceBoundary,
+    evidence: uniqueEvidenceById([left.span, right.span]),
+    slotSurfaces: {
+      [LOCAL_ANSWER_SLOT_IDS.sentence]: [left.sentence, right.sentence]
+    },
+    maxSentences: 2,
+    proofExcerpts: [
+      { text: left.sentence, evidenceId: left.span.id },
+      { text: right.sentence, evidenceId: right.span.id }
+    ],
+    audit: toJsonValue({
+      source: "kernel.turn.two_subject_temporal_synthesis",
+      requestText,
+      relation: comparison.relation,
+      inverseRelation: comparison.inverseRelation,
+      disjoint: comparison.disjoint,
+      sharedYearCount: comparison.sharedYears.length,
+      left: { subject: comparison.left.subject, start: comparison.left.interval.start, end: comparison.left.interval.end, evidenceId: comparison.left.evidenceId },
+      right: { subject: comparison.right.subject, start: comparison.right.interval.start, end: comparison.right.interval.end, evidenceId: comparison.right.evidenceId },
+      fakeEvidenceForbidden: true
+    })
+  };
+}
 
  function localEvidenceAnswerPlan(input: {
   requestText: string;

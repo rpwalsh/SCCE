@@ -242,6 +242,18 @@ export function createTypedIngestProjector(options: { idFactory: IdFactory; hash
   return { preview, project };
 }
 
+/**
+ * Checkpoint-persisted diagnostics: counts and scalars only. The full
+ * contracts/confidenceTrace payload duplicated the GraphUpdated event copy
+ * per article (608KB of checkpoint metadata on the 166-article slice) and
+ * its only checkpoint readers sum observationCounts/routeCounts.
+ */
+export function slimTypedIngestDiagnostics(diagnostics: JsonValue): JsonValue {
+  if (!diagnostics || typeof diagnostics !== "object" || Array.isArray(diagnostics)) return diagnostics;
+  const { contracts, confidenceTrace: _confidenceTrace, ...rest } = diagnostics as Record<string, JsonValue>;
+  return toJsonValue({ ...rest, contractCount: Array.isArray(contracts) ? contracts.length : 0 });
+}
+
 interface InternalTable {
   observation: TableObservation;
   headers: string[];
@@ -899,9 +911,9 @@ function graphFromObservations(input: { observations: Observation[]; routes: Obs
         upsertEdge(table, series, "table_contains_time_series");
       }
     } else if (observation.kind === "figure") {
-      const figure = upsertNode(observation.figureId, "figure", toJsonValue({ figureId: observation.figureId, caption: observation.caption ?? null, page: observation.page ?? null, labels: observation.extractedLabels }), ["figure", ...observation.extractedLabels.slice(0, 24).map(label => `label:${label}`)], 0.6);
+      const figure = upsertNode(observation.figureId, "figure", toJsonValue({ figureId: observation.figureId, caption: observation.caption ?? null, page: observation.page ?? null, labels: observation.extractedLabels }), retrievalFeatures([observation.caption ?? "", ...observation.extractedLabels].join(" "), 64), 0.6);
       if (observation.caption) {
-        const caption = upsertNode(`${observation.figureId}:caption`, "figure_caption", toJsonValue({ figureId: observation.figureId, caption: observation.caption }), featureSet(observation.caption, 128).filter(feature => !feature.startsWith("char:")).slice(0, 96), 0.58);
+        const caption = upsertNode(`${observation.figureId}:caption`, "figure_caption", toJsonValue({ figureId: observation.figureId, caption: observation.caption }), retrievalFeatures(observation.caption, 64), 0.58);
         upsertEdge(figure, caption, "figure_has_caption");
       }
     } else if (observation.kind === "log_event") {
@@ -1433,12 +1445,26 @@ function compactObservation(observation: Observation): JsonValue {
   return toJsonValue(base);
 }
 
+/** sym/bi/tri only -- the only namespaces any graph query seeds on -- sym first so caps keep subjects. */
+function retrievalFeatures(text: string, cap: number): string[] {
+  const all = featureSet(text, 512);
+  return [
+    ...all.filter(feature => feature.startsWith("sym:")),
+    ...all.filter(feature => feature.startsWith("bi:")),
+    ...all.filter(feature => feature.startsWith("tri:"))
+  ].slice(0, cap);
+}
+
 function observationFeatures(observation: Observation): string[] {
-  if (observation.kind === "language") return featureSet(observation.text, 320).filter(feature => !feature.startsWith("char:")).slice(0, 192);
+  // Retrieval namespace only, capped: the sorted featureSet slice kept
+  // mostly bi: postings (avg 162 features/language node, 221KB heap +
+  // GIN on the slice) duplicating the evidence-chunk node's own
+  // sym/bi/tri set for the same text. sym first -- it is what seeds.
+  if (observation.kind === "language") return retrievalFeatures(observation.text, 96);
   if (observation.kind === "table") return ["table", ...observation.headers.map(header => `header:${header}`)].slice(0, 256);
   if (observation.kind === "measurement") return ["measurement", observation.unit ? `unit:${observation.unit}` : "unit:unknown", `value:${Math.round(observation.value)}`];
   if (observation.kind === "time_series") return ["time-series", `value-column:${observation.valueColumn}`, observation.timestampColumn ? `time-column:${observation.timestampColumn}` : "time-column:implicit"];
-  if (observation.kind === "figure") return ["figure", ...observation.extractedLabels.slice(0, 64).map(label => `label:${label}`)];
+  if (observation.kind === "figure") return retrievalFeatures([observation.caption ?? "", ...observation.extractedLabels].join(" "), 64);
   if (observation.kind === "log_event") return ["log-event", observation.severity ? `severity:${observation.severity}` : "severity:unknown", observation.component ? `component:${observation.component}` : "component:unknown"];
   if (observation.kind === "code") return ["code", ...(observation.language ? [`language:${observation.language}`] : [])];
   // Surface features only. The previous featureSet over the JSON dump
@@ -1449,7 +1475,7 @@ function observationFeatures(observation: Observation): string[] {
   const surface = [record.title, record.caption, record.textPreview, record.label, record.message, record.claim]
     .filter((value): value is string => typeof value === "string" && value.length > 0)
     .join(" ");
-  return [observation.kind.replace(/_/gu, "-"), ...featureSet(surface, 96).filter(feature => !feature.startsWith("char:"))].slice(0, 64);
+  return retrievalFeatures(surface, 64);
 }
 
 function languageTextFromObservations(observations: Observation[]): string {

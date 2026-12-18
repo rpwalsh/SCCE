@@ -195,7 +195,15 @@ export async function executeApplicationTurn(
             ? { schema: "scce.program.response_readiness.v1", status: "not_ready" as const, reasonId: "program.readiness.task_artifacts_unbound" }
             : programResponseReadiness({ program: result.constructGraph.program, buildTest: result.buildTest,construct:result.constructGraph })
         : undefined;
-      if (programReadiness && programReadiness.status !== "ready") {
+      // Readiness labels verification; it does not suppress an answer.
+      // A built-but-unverified program (or any speech answer) returns with
+      // programReadiness.status="not_ready" so callers see exactly what was
+      // not verified. Decline only when there is nothing to show: no
+      // speech and no program artifact. Pending validation approval and
+      // failed task effects keep their existing handling.
+      const hasProgramArtifact = Boolean(result.constructGraph.program?.files?.length);
+      if (programReadiness && programReadiness.status !== "ready"
+        && (taskEffectsFailed || (!turnAnswerHasSpeech(result.answer) && !hasProgramArtifact))) {
         const session=context.runtime.approvals?.snapshot();
         const pending = !taskEffectsFailed ? pendingAction ?? (session?pendingProgramValidationApproval({events:result.events??[],pending:session.pending}):undefined) : undefined;
         if(pending)return json({ok:false,pendingApproval:pending,programReadiness,session,
@@ -207,8 +215,16 @@ export async function executeApplicationTurn(
         });
         throw new HttpError(422, "runtime.declined.program_not_ready", toJsonValue(programReadiness));
       }
-      // A verified program artifact can answer without a separate prose realization.
+      if (programReadiness && programReadiness.status !== "ready") {
+        const session=context.runtime.approvals?.snapshot();
+        const pending = pendingAction ?? (session?pendingProgramValidationApproval({events:result.events??[],pending:session.pending}):undefined);
+        if(pending)return json({ok:false,pendingApproval:pending,programReadiness,session,
+          requestedAuthority: result.requestedAuthority, ...(taskActions.length ? { actionResults: result.actionResults } : {})},202);
+      }
+      // A program artifact can answer without a separate prose realization,
+      // verified or explicitly labeled not_ready above.
       const programProposalTurn = programReadiness?.status === "ready"
+        || hasProgramArtifact
         || Boolean(result.constructGraph.program && workspaceCodingPlanningInput);
       // The decline carries the turn's own typed withholding record, so a surface renders a reason instead of "".
       if (!turnAnswerHasSpeech(result.answer) && !programProposalTurn && !(Array.isArray(result.actionResults) && result.actionResults.length)) {
@@ -394,7 +410,9 @@ export async function executeApplicationTurn(
         ...turnResponse,
         ...(programReadiness ? {
           programReadiness: toJsonValue(programReadiness),
-          programArtifacts: programReadiness.status === "ready" ? result.buildTest?.artifacts ?? [] : []
+          programArtifacts: programReadiness.status === "ready"
+            ? result.buildTest?.artifacts ?? []
+            : result.constructGraph.program?.files ?? []
         } : {}),
         dialogue: dialogueResponse,
         deadline: deadlineStatus,

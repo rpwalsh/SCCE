@@ -216,7 +216,10 @@ export function createCorpusRegistry(overrides: readonly CorpusRegistryOverride[
   for (const override of overrides) {
     const sourceSystemId = canonicalCorpusSourceSystemId(override.sourceSystemId ?? override.sourceSystem);
     const sourceSystem = override.sourceAlias ?? corpusSourceAlias(override.sourceSystem);
-    const current = bySource.get(sourceSystemId) ?? entry(sourceSystemId, sourceSystem, roleIdForSource(sourceSystemId), 0, 0.5, false);
+    // A custom corpus the owner registered is graph evidence unless the
+    // override explicitly says otherwise; defaulting it ineligible made
+    // trained custom corpora invisible to the graph fan-out.
+    const current = bySource.get(sourceSystemId) ?? entry(sourceSystemId, sourceSystem, roleIdForSource(sourceSystemId), 0, 0.5, true);
     bySource.set(sourceSystemId, mergeEntry(current, { ...override, sourceSystem, sourceSystemId, sourceAlias: sourceSystem }));
   }
   return [...bySource.values()]

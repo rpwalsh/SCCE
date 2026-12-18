@@ -45,11 +45,16 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
       const hyperedges = new Map<string, Hyperedge>();
       const t = input.observedAt;
       let propositionCount = 0;
-      const sourceNode = node(deps.idFactory, input.sourceVersionId, "source-version", { sourceVersionId: input.sourceVersionId, uri: input.uri, mediaType: input.mediaType }, ["source", `media:${input.mediaType}`, `uri:${input.uri}`], [], 0.72, t, { uri: input.uri });
+      // No features/metadata duplicates: every graph query seeds on
+      // sym/bi/tri only (isGraphRetrievalFeature, field activation, hot
+      // BM25), so source/media/uri/script/section-kind features indexed
+      // in the GIN and matched nothing; uri/title/script already live in
+      // the representation.
+      const sourceNode = node(deps.idFactory, input.sourceVersionId, "source-version", { sourceVersionId: input.sourceVersionId, uri: input.uri, mediaType: input.mediaType }, [], [], 0.72, t, {});
       nodes.set(sourceNode.id, sourceNode);
 
       const scriptNodes = input.languageProfile.scripts.slice(0, 6).map(script => {
-        const n = node(deps.idFactory, ["script", script.script], "script", script, [`script:${script.script}`], [], clamp01(0.3 + script.mass * 0.7), t, { script: script.script });
+        const n = node(deps.idFactory, ["script", script.script], "script", script, [], [], clamp01(0.3 + script.mass * 0.7), t, {});
         nodes.set(n.id, n);
         edges.set(`${sourceNode.id}:${n.id}`, edge(deps.idFactory, sourceNode, n, "has-script", [], n.alpha, t, { mass: script.mass }));
         return n;
@@ -70,7 +75,7 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
 
         const sectionTitle = sectionTitleFromSpan(span);
         if (sectionTitle) {
-          const sectionNode = sectionNodes.get(sectionTitle) ?? node(deps.idFactory, ["section", input.sourceVersionId, sectionTitle], "section", { title: sectionTitle, sourceVersionId: input.sourceVersionId }, [`section:${sectionTitle.toLowerCase()}`], [span.id], span.alpha * 0.8, t, { title: sectionTitle });
+          const sectionNode = sectionNodes.get(sectionTitle) ?? node(deps.idFactory, ["section", input.sourceVersionId, sectionTitle], "section", { title: sectionTitle, sourceVersionId: input.sourceVersionId }, sectionTitle.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(unit => unit.length >= 5).map(unit => `sym:${unit}`), [span.id], span.alpha * 0.8, t, {});
           sectionNode.evidenceIds = [...new Set([...sectionNode.evidenceIds, span.id])];
           sectionNode.alpha = Math.max(sectionNode.alpha, span.alpha * 0.8);
           sectionNodes.set(sectionTitle, sectionNode);
@@ -80,7 +85,11 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
 
         const topSymbols = span.features.filter(feature => feature.startsWith("sym:") || feature.startsWith("bi:")).slice(0, 84);
         for (const feature of topSymbols) {
-          const symbolNode = symbolNodes.get(feature) ?? node(deps.idFactory, ["symbol", feature], "symbol", { feature }, [feature], [], span.alpha * 0.55, t, {});
+          // Representation was {feature}, a second copy of features[0]
+          // (273KB heap on the 166-article slice); no reader opens it --
+          // graphNodeText falls through to features, field stringifies
+          // features+representation and gets the same symbol either way.
+          const symbolNode = symbolNodes.get(feature) ?? node(deps.idFactory, ["symbol", feature], "symbol", {}, [feature], [], span.alpha * 0.55, t, {});
           symbolNode.evidenceIds = [...new Set([...symbolNode.evidenceIds, span.id])].slice(0, 512);
           symbolNode.alpha = Math.max(symbolNode.alpha, span.alpha * 0.62);
           symbolNodes.set(feature, symbolNode);
@@ -122,7 +131,13 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
             ["proposition", input.sourceVersionId, atom.id],
             "proposition",
             propositionNodeRepresentation(atom),
-            [`predicate:${atom.predicate}`, ...atom.roles.slice(0, 8).map(role => `role:${role.name}:${role.normalized}`)],
+            // No predicate:/role: features: that namespace never seeds a
+            // graph query (sym/bi/tri only), never activates the field
+            // (re-derived from the representation), and never enters the
+            // hot BM25 index -- 1.03MB heap + ~19k dead GIN postings on
+            // the slice. Propositions reach answering through the
+            // evidence-bound slice and states-edge expansion instead.
+            [],
             [span.id],
             atom.alpha,
             t,
@@ -149,21 +164,18 @@ export function createSourceGraphBuilder(deps: { idFactory: IdFactory }) {
             schema: "scce.hyperedge.v2",
             id: deps.idFactory.hyperedgeId({ relationId, members: members.map(member => member.id), provenanceHash: span.id }),
             relationId,
+            // Port/role ids were 53-char dimension hashes, identical on
+            // every feature-bag hyperedge (only index/kind varied), and
+            // each port repeated the hyperedge's own evidence id:
+            // ~220KB of the 401KB participant_ports heap on the slice.
+            // Identity is (relationId, index, kind); say exactly that.
             participantPorts: members.map((member, index) => ({
-              portId: String(deps.idFactory.dimensionId({
-                kind: "evidence_feature_bag_port",
-                relationId,
-                index
-              })),
-              roleId: String(deps.idFactory.dimensionId({
-                kind: "evidence_feature_bag_role",
-                relationId,
-                memberKind: index === 0 ? "evidence_chunk" : "surface_feature"
-              })),
+              portId: `port:${index}`,
+              roleId: index === 0 ? "role:evidence_chunk" : "role:surface_feature",
               nodeId: member.id,
               valueKind: index === 0 ? "evidence_chunk" : "surface_feature",
               realization: "observed",
-              evidenceIds: [span.id]
+              evidenceIds: []
             })),
             memberNodeIds: members.map(member => member.id),
             qualifiers: toJsonValue({ byteRange: [span.byteStart, span.byteEnd] }),

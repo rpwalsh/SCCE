@@ -12,7 +12,7 @@ import { unsupportedProgramResponseReadiness } from "./program-response-readines
 import { readWorkbenchAsset } from "./workbench-assets.js";
 import { HttpError, httpStatusOf } from "./http-error.js";
 import { allowedPagesOrigin, assertAuthorizedRequest, assertHostAllowed, isLoopbackAddress, isSameRequestOrigin } from "./http-auth.js";
-import { declineViewFromDetail } from "./decline.js";
+import { declineViewFromDetail } from "@scce/kernel";
 
 /** Split from routes.ts (item 74): routes-http. routes.ts is the facade; branch order and behavior unchanged. */
 import { ApiContext, RequestTiming } from "./routes-context.js";

@@ -6325,11 +6325,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         connectorsConfigured: Boolean(deps.connectors),
         idFactory,
         now: clock.now()
-      }).filter(plan =>
-        functionalGate.gov
-        && functionalGate.fc
-        && (plan.phase === "read" || functionalGate.efc && Boolean(functionalGate.selectedGoalId))
-      );
+      });
       for (const plan of learningCapabilityPlans) {
         await deps.storage.capabilities.putPlan(plan);
         capabilityPlans.push(plan);

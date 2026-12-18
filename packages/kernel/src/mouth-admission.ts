@@ -1,6 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 
+import { calibrated } from "./calibrations/prod-calibrations.js";
 import { sourceComputationResultVerified } from "./source-computation-acquisition.js";
 import { conversationPlanReceiptIsCurrent, type ConversationPlanReceipt } from "./conversation-plan-memory.js";
 import { type SemanticAnswerFact, arrayRecords, insufficientSupportConstructState, invariantSymbols, jsonRecord, meaningSurvives, numberFromJson, semanticAnswerConstructState, semanticFactKey, sourceExcerptFacts, stringArrayFromJson, stringFromJson, surfaceIsVerbatimSource } from "./mouth-source-facts.js";
@@ -341,9 +342,9 @@ export function normalizeStyle(style: StyleProfile | undefined, correctionInflue
   const name = correctionInfluence.tone ?? style?.name ?? "surface.style.default";
   return {
     name,
-    density: clamp01(style?.density ?? 0.62),
-    formality: clamp01(style?.formality ?? 0.45),
-    creativity: clamp01(style?.creativity ?? 0.12),
+    density: clamp01(style?.density ?? calibrated("mouth.style_default.density")),
+    formality: clamp01(style?.formality ?? calibrated("mouth.style_default.formality")),
+    creativity: clamp01(style?.creativity ?? calibrated("mouth.style_default.creativity")),
     exposeProofTerms: Boolean(style?.exposeProofTerms)
   };
 }
@@ -385,25 +386,25 @@ export function inferConstructForces(input: SpeakInput): ConstructForceInference
   // carry high enough weight (0.74-0.78) to dominate when the content
   // actually is creative/translated; this stops an authority label with
   // no corresponding content from forcing that dominance by itself.
-  add("ConversationConstruct", 0.35 + Math.max(0, 0.32 - support * 0.18 - contradiction * 0.2), "force.surface.default", "signal.surface.default", "field_state");
-  add("ExplanationConstruct", 0.28 + Math.min(0.45, input.entailment.obligations.length / 18), "force.semantic.obligations", "signal.semantic.obligation_count", "semantic_proof", input.entailment.obligations.length / 18);
-  if (learningAllowsFactualSurface(input.learningDecision) && proofGateAllowsFactualSurface(input.entailment) && (input.entailment.force === "proved" || input.entailment.evidenceIds.length)) add("FactualConstruct", 0.32 + support * 0.58, "force.semantic.certified", "signal.semantic.certified_evidence", "semantic_proof", support);
-  if (input.entailment.force === "inferred") add("InferenceConstruct", 0.3 + support * 0.42, "force.semantic.inferred", "signal.semantic.inferred_force", "semantic_proof", support);
-  if (input.entailment.force === "conjectured" || input.entailment.force === "invented") add("ConjectureConstruct", 0.34 + input.field.alphaTrace.surfaces.drift * 0.4, "force.field.drift", "signal.field.drift", "field_state", input.field.alphaTrace.surfaces.drift);
-  if (input.construct.program || hasFamily("construct:program")) add("ProgramConstruct", input.construct.program ? 0.92 : 0.62, "force.construct.program", "signal.construct.program", "construct_graph", input.construct.program ? 1 : 0.62);
-  if (input.construct.artifacts.length && !input.construct.program) add("CreativeConstruct", 0.42 + input.field.alphaTrace.surfaces.drift * 0.35, "force.construct.artifact", "signal.construct.artifact", "construct_graph", input.construct.artifacts.length / 6);
-  if (input.construct.nodes.some(node => node.kind === "construct:prediction")) add("ConjectureConstruct", 0.74, "force.construct.prediction", "signal.construct.prediction", "construct_graph", 0.74);
-  if (input.construct.nodes.some(node => node.kind === "construct:invention")) add("CreativeConstruct", 0.74, "force.construct.invention", "signal.construct.invention", "construct_graph", 0.74);
+  add("ConversationConstruct", calibrated("mouth.force.conversation_base") + Math.max(0, calibrated("mouth.force.conversation_headroom") - support * calibrated("mouth.force.conversation_support_weight") - contradiction * calibrated("mouth.force.conversation_contradiction_weight")), "force.surface.default", "signal.surface.default", "field_state");
+  add("ExplanationConstruct", calibrated("mouth.force.explanation_base") + Math.min(calibrated("mouth.force.explanation_obligation_cap"), input.entailment.obligations.length / calibrated("mouth.force.explanation_obligation_scale")), "force.semantic.obligations", "signal.semantic.obligation_count", "semantic_proof", input.entailment.obligations.length / 18);
+  if (learningAllowsFactualSurface(input.learningDecision) && proofGateAllowsFactualSurface(input.entailment) && (input.entailment.force === "proved" || input.entailment.evidenceIds.length)) add("FactualConstruct", calibrated("mouth.force.factual_base") + support * calibrated("mouth.force.factual_support_weight"), "force.semantic.certified", "signal.semantic.certified_evidence", "semantic_proof", support);
+  if (input.entailment.force === "inferred") add("InferenceConstruct", calibrated("mouth.force.inference_base") + support * calibrated("mouth.force.inference_support_weight"), "force.semantic.inferred", "signal.semantic.inferred_force", "semantic_proof", support);
+  if (input.entailment.force === "conjectured" || input.entailment.force === "invented") add("ConjectureConstruct", calibrated("mouth.force.conjecture_base") + input.field.alphaTrace.surfaces.drift * calibrated("mouth.force.conjecture_drift_weight"), "force.field.drift", "signal.field.drift", "field_state", input.field.alphaTrace.surfaces.drift);
+  if (input.construct.program || hasFamily("construct:program")) add("ProgramConstruct", input.construct.program ? calibrated("mouth.force.program_present") : calibrated("mouth.force.program_family_only"), "force.construct.program", "signal.construct.program", "construct_graph", input.construct.program ? 1 : 0.62);
+  if (input.construct.artifacts.length && !input.construct.program) add("CreativeConstruct", calibrated("mouth.force.creative_artifact_base") + input.field.alphaTrace.surfaces.drift * calibrated("mouth.force.creative_artifact_drift_weight"), "force.construct.artifact", "signal.construct.artifact", "construct_graph", input.construct.artifacts.length / 6);
+  if (input.construct.nodes.some(node => node.kind === "construct:prediction")) add("ConjectureConstruct", calibrated("mouth.force.prediction"), "force.construct.prediction", "signal.construct.prediction", "construct_graph", 0.74);
+  if (input.construct.nodes.some(node => node.kind === "construct:invention")) add("CreativeConstruct", calibrated("mouth.force.invention"), "force.construct.invention", "signal.construct.invention", "construct_graph", 0.74);
   const semanticAnswer = semanticAnswerConstructState(input.construct);
-  if (semanticAnswer) add("InferenceConstruct", 0.76, "force.construct.semantic_answer", "signal.construct.semantic_answer", "construct_graph", semanticAnswer.selectedFacts.length / Math.max(1, semanticAnswer.selectedFacts.length + 2));
+  if (semanticAnswer) add("InferenceConstruct", calibrated("mouth.force.semantic_answer"), "force.construct.semantic_answer", "signal.construct.semantic_answer", "construct_graph", semanticAnswer.selectedFacts.length / Math.max(1, semanticAnswer.selectedFacts.length + 2));
   const targetIdentityDiffers = input.targetLanguageIdentityId
     ? input.languageMemory.scope.languageId !== input.targetLanguageIdentityId
     : input.targetLanguage !== languageIdFromProfile(input.languageProfile);
-  if (!semanticAnswer && input.targetLanguage && input.targetLanguage !== "und" && targetIdentityDiffers) add("TranslationConstruct", 0.78, "force.language.target", "signal.language.target_differs", "language_target");
-  if (hasFamily("construct:action_plan")) add("PlanningConstruct", 0.58 + input.field.alphaTrace.surfaces.actionability * 0.28, "force.construct.plan", "signal.construct.action_plan", "construct_graph", input.field.alphaTrace.surfaces.actionability);
+  if (!semanticAnswer && input.targetLanguage && input.targetLanguage !== "und" && targetIdentityDiffers) add("TranslationConstruct", calibrated("mouth.force.translation"), "force.language.target", "signal.language.target_differs", "language_target");
+  if (hasFamily("construct:action_plan")) add("PlanningConstruct", calibrated("mouth.force.planning_base") + input.field.alphaTrace.surfaces.actionability * calibrated("mouth.force.planning_actionability_weight"), "force.construct.plan", "signal.construct.action_plan", "construct_graph", input.field.alphaTrace.surfaces.actionability);
   const importSummarySurface = forceAwareHydratedAnswerSurface(input);
-  if (importSummarySurface) add("ImportSummaryConstruct", 0.88, "force.brain.learned_prior_summary", importSummarySurface.policy.reasonId, "field_state", importSummarySurface.support);
-  if ((input.correctionRules ?? []).some(rule => rule.ruleKind === "preferred_surface" || rule.ruleKind === "terminology_preference" || rule.ruleKind === "script_preference")) add("RewriteConstruct", 0.52, "force.correction.surface", "signal.correction.surface_rule", "correction_rule");
+  if (importSummarySurface) add("ImportSummaryConstruct", calibrated("mouth.force.import_summary"), "force.brain.learned_prior_summary", importSummarySurface.policy.reasonId, "field_state", importSummarySurface.support);
+  if ((input.correctionRules ?? []).some(rule => rule.ruleKind === "preferred_surface" || rule.ruleKind === "terminology_preference" || rule.ruleKind === "script_preference")) add("RewriteConstruct", calibrated("mouth.force.rewrite"), "force.correction.surface", "signal.correction.surface_rule", "correction_rule");
   const ranked = rows.sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id)).slice(0, 8);
   return {
     rows: ranked,

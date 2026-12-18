@@ -72,13 +72,34 @@ describe("source graph builder acquire dedup", () => {
       return metadata?.relation;
     });
     expect(relations).not.toContain("mentions");
-    const france = graph.nodes.find(node => {
-      const representation = node.representation as Record<string, unknown> | null;
-      return representation?.feature === "sym:france";
-    });
+    const france = graph.nodes.find(node => node.features.length === 1 && node.features[0] === "sym:france");
     expect(france).toBeDefined();
     expect([...france!.evidenceIds].sort()).toEqual([first.id, second.id].sort());
     expect(france!.metadata).toEqual({});
+  });
+
+  it("stores no dead-namespace features and no representation duplicates", () => {
+    // Every graph query seeds on sym/bi/tri only; predicate:/role:/uri:/
+    // script:/section: features were GIN postings nothing could match.
+    for (const node of graph.nodes) {
+      for (const feature of node.features) {
+        expect(feature.startsWith("sym:") || feature.startsWith("bi:") || feature.startsWith("tri:")).toBe(true);
+      }
+    }
+    const propositions = graph.nodes.filter(node => {
+      const representation = node.representation as Record<string, unknown> | null;
+      return representation?.schema === "scce.proposition_node.v1";
+    });
+    expect(propositions.length).toBeGreaterThan(0);
+    expect(propositions.every(node => node.features.length === 0)).toBe(true);
+    const symbol = graph.nodes.find(node => node.features[0] === "sym:france");
+    expect(symbol!.representation).toEqual({});
+    for (const hyperedge of graph.hyperedges) {
+      for (const port of hyperedge.participantPorts) {
+        expect(port.portId.length).toBeLessThan(16);
+        expect(port.evidenceIds).toEqual([]);
+      }
+    }
   });
 
   it("keeps chunk-node features in the graph-retrieval namespace", () => {

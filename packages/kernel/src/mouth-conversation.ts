@@ -120,7 +120,11 @@ export function conversationMemoryCandidate(
   // The runtime-motion boundary is not a selected meaning; treating it as one left this producer unreachable.
   if (generatedConstructSurface(input.construct) && !isNonAssertiveRuntimeMotionConstruct(input.construct)) return undefined;
   if (input.construct.program || isWorkspaceKernelSpeakInput(input)) return undefined;
-  if (input.evidence.length || input.entailment.evidenceIds.length) return undefined;
+  // Evidence presence never suppresses this lane (same rule the act-binding
+  // lane states): retrieval finds something for almost every chat prompt, so
+  // the old evidence check made conversation memory unreachable in practice.
+  // What licenses the surface is commitment licensing below, not an empty
+  // evidence list; semantic-answer and generated constructs still block.
   if (importSummaryRequested(input.entailment.claim.text)) return undefined;
   // The conversation's own turns are what can license this surface, so they are also what it is conditioned on.
   const conversationContext = uniqueStrings(observedTurns.flatMap(turn => splitWhitespace(turn.surface)));

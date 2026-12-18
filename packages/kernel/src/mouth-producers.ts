@@ -8,7 +8,7 @@ import type { Mouth, SpeakInput, SpokenOutput, SurfaceCandidatePath, Uncertainty
 import { containsSurface, repairSurfaceDelimiterBalance, splitSurfaceSentences, tidySurface } from "./mouth-surface-text.js";
 
 
-import { codeModelsFromRecords } from "./code-construction.js";
+import { codeModelsFromRecords, generateLearnedCodeSurface } from "./code-construction.js";
 import { realizeSourceCodeFunctions } from "./source-code-function-construction.js";
 import { codeIntentFromDocumentation } from "./code-intent.js";
 import { codeIdentifierTokens, codeSurfaceTokens } from "./code-surface.js";
@@ -1302,7 +1302,35 @@ export function learnedCodeSurfaceCandidate(input: SpeakInput): SurfaceCandidate
   });
   const realized = realizeSourceCodeFunctions({ records: input.languageMemory.records, patterns: input.codeFunctionPatterns ?? input.languageMemory.importedPatterns, languageId: input.codeLanguage,
     requirements: input.programBehaviorRequirements ?? [] });
-  if (!realized.length) return undefined;
+  if (!realized.length) {
+    // No source-code-function patterns (the slice case): the KN code models
+    // and the documentation intent above were computed and then discarded.
+    // generateLearnedCodeSurface existed and was tested but called by
+    // nothing in production; wire it as the composition fallback, labeled
+    // unverified exactly as its own contract requires.
+    if (!models.length) return undefined;
+    const composed = generateLearnedCodeSurface({
+      models,
+      languageId: input.codeLanguage,
+      requestText: input.requestText ?? "",
+      requiredSymbols: intent.symbols
+    });
+    if (!composed?.text.trim()) return undefined;
+    return {
+      id: `candidate:generated:code:${input.codeLanguage}`,
+      style: "surface.path.generated.code",
+      path: "generated",
+      text: composed.text,
+      evidenceIds: [],
+      fit: clamp01(0.42 + Math.min(0.3, composed.coveredSymbols.length * 0.06)),
+      importedPieceIds: [],
+      exactSurface: true,
+      audit: toJsonValue({ source: "code-construction.generateLearnedCodeSurface", languageId: input.codeLanguage,
+        verificationStatus: "kn_continuation_unverified", lines: composed.lines,
+        coveredSymbols: composed.coveredSymbols, averageLogProbability: composed.averageLogProbability,
+        intent: intent.audit })
+    };
+  }
   const text = realized.map(row => row.text).join("\n");
   return {
     id: `candidate:generated:code:${input.codeLanguage}`,

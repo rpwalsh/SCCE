@@ -77,9 +77,16 @@ export function realizeCreativeSection(input: CreativeSectionRealizationInput): 
   // the same emptiness a bare-pronoun request does -- the resolved cast
   // fallback applies here too, not just to the whole-request entity set.
   const resolvedCast = (input.resolvedCastSubjectIds ?? []).slice(0, 3);
-  const goalUnits = resolvedCast.length
+  // An anchor spanning the whole goal is the request restated, not a cast
+  // member: hard-requiring it forced the prose to echo the prompt as its
+  // opening clause. Short goals keep their anchor (a bare name is cast).
+  const goalUnitCount = surfaceUnits(sectionGoal).length;
+  const anchors = resolvedCast.length
     ? resolvedCast
     : properNounEntityAnchors(sectionGoal).slice(0, 3);
+  const goalUnits = anchors
+    .filter(unit => surfaceUnits(unit).length <= 3 || surfaceUnits(unit).length < goalUnitCount);
+  const longAnchors = anchors.filter(unit => !goalUnits.includes(unit));
   // One rotated unit per section owns the hard required-coverage
   // obligation (its opener varies instead of chanting every unit every
   // time) -- but the whole document's core entities (protagonist,
@@ -93,11 +100,15 @@ export function realizeCreativeSection(input: CreativeSectionRealizationInput): 
   // a relative clause down to its head, and re-deriving it here from the goal text reintroduced the clause
   // ("blacksmith who forgets his own" required in every section). The goal-derived anchors remain the fallback for
   // a caller that resolves no cast at all.
-  const persistentEntities = resolvedCast.length
-    ? resolvedCast
-    : properNounEntityAnchors(sectionGoal).slice(0, 3);
+  const persistentEntities = goalUnits;
   const castTerms = [...new Set([...persistentEntities, ...sectionUnit])];
-  const requiredTerms = [...new Set([...castTerms, ...(input.requiredContentTerms ?? [])])];
+  // Cast terms are hard obligations. Content terms steer topic and anchor
+  // relevance, but requiring every request token verbatim in the prose made
+  // acceptance unreachable (uncovered-content on every slice creative prompt):
+  // a story about a lighthouse keeper need not contain "write", "short", "finds".
+  const contentTerms = [...new Set([...(input.requiredContentTerms ?? []),
+    ...longAnchors.flatMap(anchor => surfaceUnits(anchor).filter(unit => [...unit].length >= 3))])];
+  const requiredTerms = [...new Set(castTerms)];
   // Evidence text is a casing source too, not just the request: a
   // pronoun follow-up ("...a story about her") contains none of the
   // subject's own words, so every name reaching the surface comes from
@@ -143,7 +154,11 @@ export function realizeCreativeSection(input: CreativeSectionRealizationInput): 
       // the actual handoff point. The tail is a structural signal; it does
       // not assume a source language or a lexical ontology.
       ...conditioning.flatMap(line => continuationUnits(line)),
-      ...goalUnits
+      ...goalUnits,
+      // Content terms as trailing context: the beam continues from the
+      // topic, and the seed-prepend guard keeps them out of the surface
+      // unless the model itself speaks them.
+      ...contentTerms.slice(-4)
     ],
     frames: [{
       id: "frame:creative-section",
@@ -170,7 +185,7 @@ export function realizeCreativeSection(input: CreativeSectionRealizationInput): 
         weight: 0.9,
         source: "section-plan"
       })),
-      topicVocabulary: input.topicVocabulary,
+      topicVocabulary: [...new Set([...(input.topicVocabulary ?? []), ...contentTerms])],
       properNounCasing,
       targetLanguage: input.targetLanguage ?? "",
       targetScript: input.targetScript ?? ""
@@ -189,7 +204,8 @@ export function realizeCreativeSection(input: CreativeSectionRealizationInput): 
   if (!text) return { text: "", accepted: false, reason: "empty-generation", generationAudit };
   if (!languageGenerationSurfaceAdequate(generation)
     || !languageGenerationSentenceEndingsAdequate(text, input.state)) return { text: "", accepted: false, reason: "inadequate-surface", generationAudit };
-  if (requiredTerms.some(term => !surfaceContainsTerm(text, term))) {
+  if (requiredTerms.some(term => !surfaceContainsTerm(text, term))
+    || (contentTerms.length > 0 && !contentTerms.some(term => surfaceContainsTerm(text, term)))) {
     return { text: "", accepted: false, reason: "uncovered-content", generationAudit };
   }
   if (surfaceEchoesPrompt(text, input.sectionGoal) || surfaceEchoesPrompt(text, input.requestText)) {

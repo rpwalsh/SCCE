@@ -89,7 +89,7 @@ export function fitSingleKneserNeyModelRecord(input: {
 }): NgramModelRecord {
   const languageHint = primaryLanguageHint(input.profile);
   const sourceSystem = input.sourceSystem;
-  const model = trainKneserNey([...input.symbols], { order: input.maxOrder, discount: 0.75, vocabularyLimit: input.vocabularyLimit });
+  const model = trainKneserNey([...input.symbols], { order: input.maxOrder, vocabularyLimit: input.vocabularyLimit });
   const record = {
     id: canonicalNgramModelId({ streamId: input.streamId, sourceSystem, profileId: input.profile.id, languageHint, order: model.order, sourceVersionId: input.sourceVersionId, hasher: input.hasher }),
     streamId: input.streamId,
