@@ -157,9 +157,53 @@ can still replace the neutral ones.
 
 ## 3. Ablation
 
-Unit: neutral-composition tests (`rare-math-neutral.test.ts`) pin the
-no-evidence readings (0.5 field, 0.5 authority scores, inactive operators,
-equal candidate mass, zero green potential) and that PPR/KN/BM25/calibration
-entry points are unchanged. Battery: 55-prompt quality battery against the
-SimpleWiki proof DB, current (a9b3dbc) vs neutral, same prompts/order;
-results appended below when run.
+Unit: neutral-composition tests (`rare-math-neutral.test.ts`, 8 tests) pin
+the no-evidence readings (0.5 field, 0.5 authority scores, inactive
+operators, sign-only coefficients, unit surface lambdas) and that
+PPR/KN/BM25 entry points behave (PPR mass normalized, seed mass = restart
+0.15, KN continuation ordering, BM25 rare-term ranking). Final relevant
+batch: **16 files, 212/212 passed** (turn-requirements, authority x3,
+source-only routing, code-request, candidate-judge, mouth x3, proof,
+retrieval, planner, invention, semantic-proof). Two failures in adjacent
+files are pre-existing at a9b3dbc, verified in the clean base checkout:
+`creative-selection-calibration` (premise_contradicted vs
+insufficient_support) and `mouth-request-controls` (wrong-relation answer
+not refused). Kernel+adapters+server `tsc -b` clean.
+
+Battery (measured 2026-12-17/18): the proof DB on 127.0.0.1:5433 predates
+schema v46, so it was cloned twice (`CREATE DATABASE ... TEMPLATE`), one
+clone migrated to v46, then re-cloned so base (a9b3dbc) and neutral ran on
+byte-identical migrated brains; the shared proof DB was not migrated or
+written. One migration step was skipped on the clones via its run-once
+marker: `proposition_metadata_diet` (byte-reclaim only; readers recompute
+absent fields) ran >13 min without finishing — correlated subquery over
+123k graph_nodes x 507k associations — and the whole migration is one
+transaction, so cancelling rolled back the earlier interning steps.
+Subset: 12 of the 55 prompts (factual .01/.02/.05/.07/.11/.12/.13,
+decline .01/.02, creative .01, code .01/.02), same order, unique
+conversations, heap 3072. Full 55x2 was not run: ~26s/prompt mean and
+RSS >2.1GB by prompt 12 make it ~50 min with OOM risk; the subset covers
+every category that answered in phase J. Raw results:
+`docs/raremath-battery-{base,neutral}.json`.
+
+| | base a9b3dbc | neutral |
+|---|---|---|
+| answered / declined | 8 / 4 | 8 / 4 |
+| factual answered (of 7) | 6 | 6 |
+| decline declined (of 2) | 2 | 2 |
+| creative / code answered | 1 / 1 | 1 / 1 |
+| latency mean / median | 25.9s / 26.9s | 23.3s / 21.7s |
+| max server RSS | 2,323 MB | 2,131 MB |
+
+Outputs are **byte-identical on 10/12 prompts**, including all six factual
+answers (Paris, Jupiter fragment, Au, speed of light, Pacific, castle
+clock), the creative seed-echo garble, and both code outputs. The only
+differences: decline .01/.02 still decline but with evidenceCount 0 and
+"I don't have admitted evidence to answer that yet." instead of
+evidenceCount 1-2 and the generic supported-answer message; code .01/.02
+evidenceCount 2 -> 1. Latency/RSS differences are within run-to-run noise
+(single run each, neutral first). Verdict: on this brain the neutralized
+constants were not carrying answer quality — removing them changed
+evidence admission counts on decline/code prompts and nothing else
+measured. That is evidence the compositions were decorative at this
+scale, not evidence they would be decorative on a larger brain.
