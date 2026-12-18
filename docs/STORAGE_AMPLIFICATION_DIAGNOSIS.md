@@ -4,6 +4,8 @@
 > retired on 10 November 2026. Its compiler, storage codec and runtime consumers
 > no longer exist. The byte figures remain useful evidence of the former writer's
 > amplification; they are not current architecture or migration guidance.
+> Current numbers: [PROOF_2026-12-17.md](PROOF_2026-12-17.md) (~213x
+> pre-fix on the proof brain; 231x -> 58.6x on the fixed slice).
 
 Measured 2026-11-09. Diagnosis and proposed repair; no production migration applied.
 

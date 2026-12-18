@@ -1,8 +1,9 @@
 # 100-item hardening (2026-12-16, branch fix/100-item-hardening)
 
-As-of 2026-12-16. This page documents operator-facing changes; measured quality
-numbers are intentionally absent until a real battery run records them
-(`tools/quality-harness.mjs` refuses to invent them).
+As-of 2026-12-16, updated 2026-12-17. This page documents operator-facing
+changes. Measured quality numbers now exist and live in
+[PROOF_2026-12-17.md](PROOF_2026-12-17.md) (55-prompt battery, ingest,
+amplification, calibration), not on this page.
 
 ## First run / demo
 - `pnpm init` — idempotent local secrets + data dirs (never ingests/trains).
@@ -47,4 +48,5 @@ numbers are intentionally absent until a real battery run records them
 ## Quality / calibration
 - `pnpm quality battery-verify|battery-score|calibration-fit|ablation|latency|cold-start|proof-demo …`
   Fitted calibration values are emitted only when they beat bootstrap on
-  held-out Brier. No baseline is recorded yet — that requires a live run.
+  held-out Brier. The 2026-12-17 live fit found 13/501 ids with
+  observations and 0 installable values; nothing was installed.

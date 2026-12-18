@@ -135,7 +135,7 @@ Serving loads language assignments for the exact profile owners present in that 
 
 ## Activation and evidence limits
 
-- PostgreSQL schema v46 is current (generated value in [REPO_FACTS.md](REPO_FACTS.md)). Constraints introduced in that era and still live: it enforces at most one ACTIVE lifecycle row, retains the lifecycle repair, stores durable segmentation-population models, persists arbitrary-arity hyperedge ports, qualifiers and modality, and stores graph/evidence membership in ordered indexed associations for new writes.
+- PostgreSQL schema v47 is current (generated value in [REPO_FACTS.md](REPO_FACTS.md)). Constraints introduced in earlier schema eras and still live: it enforces at most one ACTIVE lifecycle row, retains the lifecycle repair, stores durable segmentation-population models, persists arbitrary-arity hyperedge ports, qualifiers and modality, and stores graph/evidence membership in ordered indexed associations for new writes.
 - Generic lifecycle CAS cannot enter or leave ACTIVE; activation must use the locked READY-only path.
 - Corpus promotion and language-memory eligibility do not certify facts. Source-backed factual claims require admissible evidence; proof or certification metadata is retained when produced by the relevant operation.
 

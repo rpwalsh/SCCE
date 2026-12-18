@@ -1,6 +1,10 @@
 # SCCE ingestion-to-runtime build plan
 
-Status: implementation active; read the latest results in
+Status: historical plan (Nov 2026), superseded where it conflicts with
+the current direction: SCCE is a local PostgreSQL-backed runtime and
+stays that way — there is no Cloudflare rewrite, and the Cloudflare
+Pages hosting requirement below is not current direction. Latest
+measured results: `PROOF_2026-12-17.md`; recovery history in
 `INGESTION_RECOVERY_AUDIT.md`. The saved 32-document training batch is a
 diagnostic candidate, not a qualified conversational brain.
 

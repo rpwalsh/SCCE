@@ -318,7 +318,7 @@ Key adapter/runtime files:
 - `packages/server/src/index.ts`
 - `packages/vscode/src/extension.ts`
 
-PostgreSQL schema version 46 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`; generated in [REPO_FACTS.md](REPO_FACTS.md), checked by `pnpm facts:check`).
+PostgreSQL schema version 47 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`; generated in [REPO_FACTS.md](REPO_FACTS.md), checked by `pnpm facts:check`).
 Its brain lifecycle contract permits
 `CREATED`, `IMPORTING`, `VALIDATING`, `READY`, `ACTIVE`, `STOPPED`, `FAILED`,
 `QUARANTINED`, and `INCOMPATIBLE`; activation is READY-only and transactional, and a

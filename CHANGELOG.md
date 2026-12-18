@@ -22,8 +22,24 @@
 
 ## Unreleased
 
-As of 2026-12-16, on top of revision `5fb7b3e` (hardening branch
+As of 2026-12-17, on top of revision `5fb7b3e` (hardening branch
 `fix/100-item-hardening`; not yet merged or released):
+
+- Measured proof run recorded in `docs/PROOF_2026-12-17.md`: SimpleWiki
+  ingest (1,451 articles + 92 reports, 1.99 GB brain, ~1.4 KB/s),
+  amplification 231x -> 58.6x on the fixed slice, 55-prompt battery
+  (factual 0/15 -> 5/15 on the follow-up subset, decline 8/8), and
+  calibration 13/501 observed, 0 installable. No Claude-quality claim.
+- PostgreSQL schema version 47: evidence spans store anchor-only
+  features (base/preview recomputed on hydration). Existing brains
+  migrate in place via the run-once migration; no rebuild required.
+- Gate ceremony blocking answering/activation removed
+  (`docs/GATE_AUDIT.md`); duplicate implementations deleted to one judge
+  and one decline renderer; invented composition constants neutralized
+  to equal-weight/sign-only (`docs/RARE_MATH_INVENTORY.md`, ablated on a
+  12-prompt subset with identical factual/creative/code outputs).
+- Direction confirmed: local PostgreSQL runtime stays; no Cloudflare
+  rewrite. The inspection-only license is chosen, not pending.
 
 - Documentation honesty pass: deleted the fictional private-runtime
   description (there is no private runtime and no fitted private

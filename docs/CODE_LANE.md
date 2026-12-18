@@ -160,7 +160,7 @@ A language with none of the three gets no repair. Reporting an edit nothing coul
 
 Stated rather than implied.
 
-- **The compiler is necessary, not sufficient.** `byFamily.set(id, bucket)` was once repaired to `byFamily.get(id)`: it type-checks, it is wrong, and no structural rule can see the difference. Only running the code can. Test execution is the next gate and this project has 2,228 tests to run it with.
+- **The compiler is necessary, not sufficient.** `byFamily.set(id, bucket)` was once repaired to `byFamily.get(id)`: it type-checks, it is wrong, and no structural rule can see the difference. Only running the code can. Test execution is the next gate; current test-file/call-site counts are generated in [REPO_FACTS.md](REPO_FACTS.md), not hand-quoted here.
 - **A verifier is not a corpus.** Python and Rust can be *checked* on a machine that has them; composing in either still requires a corpus of that language, and only TypeScript has one here. The corpus lane already routes the file extensions, so this is an ingestion knob rather than a redesign.
 - **Composition is corpus-bound.** A shape must recur across documents to be admitted, so a two-file workspace induces none and the lane falls back to continuing sequences. Accuracy tracks corpus size; this is a knob, not a redesign.
 - **Multi-defect files converge but do not always finish.** Files reach one or two remaining diagnostics and stop when the search has no further hypothesis for what is left.

@@ -77,11 +77,12 @@ scoring constants are principled vs invented?
 
 ## Not done / caveats
 
-- Battery impact not measured: the 55-prompt battery needs the live server
-  against the trained Postgres brain; this clone has no brain and ingest
-  runs ~1.4 KB/s. Changes 1-3, 5 alter scores; change 6 is identical by
-  construction; change 4 shifts KN probabilities (golden hash updated).
-  Re-run the battery on the proof brain before merging.
+- Battery impact since measured on a 12-prompt subset against the proof
+  brain (rare-math neutralization, which includes these changes):
+  factual/creative/code outputs identical to base, mean latency
+  25.9 s -> 23.3 s. See [RARE_MATH_INVENTORY.md](RARE_MATH_INVENTORY.md)
+  and [PROOF_2026-12-17.md](PROOF_2026-12-17.md). The full 55x2 was not
+  run.
 - Pre-existing test failures at base a9b3dbc (verified in a clean
   worktree): creative-selection-calibration (1),
   candidate-commitment-admission (2), kneser-ney-prediction-context

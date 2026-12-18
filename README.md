@@ -7,7 +7,8 @@ SCCE turns documents, conversations, books, and source code into persistent cogn
 > **Claims and evidence.** Capability statements in this README describe
 > what the code is built to do. Measured results — the sealed cloze
 > benchmark, ablation, latency — are dated, revision-bound, and recorded in
-> [COMMERCIAL.md](COMMERCIAL.md) and the
+> [COMMERCIAL.md](COMMERCIAL.md), the
+> [2026-12-17 measured proof run](docs/PROOF_2026-12-17.md), and the
 > [evaluation index](docs/README.md#evidence-and-evaluation), including
 > where a lexical baseline beats SCCE. Repository counts (schema version,
 > test files) are generated, not hand-written: see

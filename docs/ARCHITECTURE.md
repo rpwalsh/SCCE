@@ -277,10 +277,10 @@ packages/cli/src/index.ts
 
 The SCCE2 bridge inspects loose shard directories and `.brain` bundles, records
 bounded hashes and checkpoints, distinguishes learned priors from direct evidence,
-and writes through the v3 storage contract. Learned priors can affect activation and
+and writes through the current storage contract. Learned priors can affect activation and
 language but cannot certify a factual answer.
 
-PostgreSQL schema version 46 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`). Do not hand-update this number: `node tools/repo-facts.mjs --write` regenerates [REPO_FACTS.md](REPO_FACTS.md) from the code and `pnpm facts:check` fails if this line drifts.
+PostgreSQL schema version 47 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`). Do not hand-update this number: `node tools/repo-facts.mjs --write` regenerates [REPO_FACTS.md](REPO_FACTS.md) from the code and `pnpm facts:check` fails if this line drifts.
 Brain lifecycle states are `CREATED`,
 `IMPORTING`, `VALIDATING`, `READY`, `ACTIVE`, `STOPPED`, `FAILED`, `QUARANTINED`, and
 `INCOMPATIBLE`. Activation is transactional and READY-only. A partial unique index

@@ -1,6 +1,6 @@
 # Brain footprint: what the writers persist
 
-> Historical measurement. Figures below are as of the date stated in the text and the schema of that era; they do not describe the current schema (see [REPO_FACTS.md](REPO_FACTS.md) for the generated current version).
+> Historical measurement. Figures below are as of the date stated in the text and the schema of that era; they do not describe the current schema (see [REPO_FACTS.md](REPO_FACTS.md) for the generated current version). Current amplification numbers are in [PROOF_2026-12-17.md](PROOF_2026-12-17.md): ~213x on the proof brain before the fixes, 58.6x / 0.335 MB/article on the fixed 166-article slice (schema v46), honest floor ~50-55x. The "still writing too much" list below predates those fixes.
 
 Measured 2026-09-22. All numbers are `pg_total_relation_size` on PostgreSQL 16 unless noted.
 

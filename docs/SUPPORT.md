@@ -18,7 +18,8 @@
   There is no bug bounty and no guaranteed response-time SLA.
 - **Licensing questions:** an issue labelled `licensing`, or contact the
   repository owner. Proposed evaluation terms are in
-  [EVALUATION_LICENSE.md](EVALUATION_LICENSE.md) pending owner adoption.
+  [EVALUATION_LICENSE.md](EVALUATION_LICENSE.md) is an optional proposal,
+  not an offer; the inspection-only license is already chosen.
 
 ## What does not exist
 

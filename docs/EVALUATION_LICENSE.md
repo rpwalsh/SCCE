@@ -1,12 +1,13 @@
-# Evaluation license — proposed terms (owner decision needed)
+# Evaluation license — proposed terms (optional, not an offer)
 
-> **Status: proposal, not an offer.** As of 2026-12-16 these terms are a
-> draft for the repository owner to adopt, amend, or reject. Nothing here
-> grants any right. The governing terms today are [LICENSE](../LICENSE)
-> (inspection only) and any separate written agreement. Do not rely on
-> this document to run SCCE.
+> **Status: proposal, not an offer.** The inspection-only source license
+> is already chosen and governs today ([LICENSE](../LICENSE), plus any
+> separate written agreement); it is not an open decision or a blocker.
+> These optional evaluation terms are a draft the owner may adopt, amend,
+> or reject if a published evaluation offer is ever wanted. Nothing here
+> grants any right. Do not rely on this document to run SCCE.
 >
-> Owner decisions needed before this becomes an offer are marked
+> Choices that would need deciding before this became an offer are marked
 > **[DECIDE]** inline and collected at the end.
 
 ## Why an evaluation license exists at all
