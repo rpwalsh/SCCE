@@ -181,7 +181,7 @@ export function createRuntimeGraphRetrieval(options: {
    * (or call invalidate) so an in-flight read cannot cross that boundary. */
   cacheIdentity?: { readonly corpusId?: string; readonly brainId?: string; readonly configHash?: string };
   kernelTrace(event: Parameters<typeof traceEvent>[1]): void;
-  sourceAnchorSemanticFramesCached(options?: { residentOnly?: boolean }): Promise<Array<{ frame: SemanticFrameRecord; surface?: string; surfaceUnits: string[] }>>;
+  sourceAnchorSemanticFramesCached(): Promise<Array<{ frame: SemanticFrameRecord; surface?: string; surfaceUnits: string[] }>>;
 }) {
   const { deps, clock, hasher, candidates, failures, kernelTrace, sourceAnchorSemanticFramesCached } = options;
   const surfaceLanguageMemoryCacheMs = options.cacheMs;
@@ -393,8 +393,7 @@ export function createRuntimeGraphRetrieval(options: {
 
 
   async function sourceAnchorEvidenceBatchCached(
-    ids: readonly EvidenceSpan["id"][],
-    residentOnly = false
+    ids: readonly EvidenceSpan["id"][]
   ): Promise<EvidenceSpan[]> {
     const boundedIds = uniqueKernelStrings(ids.map(String))
       .slice(0, sourceAnchorEvidenceCacheMaxEntries);
@@ -417,7 +416,7 @@ export function createRuntimeGraphRetrieval(options: {
     const missing = boundedIds
       .filter(id => !selected.has(id))
       .map(id => id as EvidenceSpan["id"]);
-    if (missing.length && !residentOnly) {
+    if (missing.length) {
       const loaded = await evidenceBatchSingleFlight(missing);
       for (const span of loaded) {
         const id = String(span.id);
@@ -448,7 +447,6 @@ export function createRuntimeGraphRetrieval(options: {
     /** Shared operator-derived access control. When absent, legacy direct callers retain structural fallback behavior. */
     evidenceAccess?: { readonly sourceCodeEvidenceAllowed: boolean };
     sourceAnchoringRequired?: boolean;
-    residentOnly?: boolean;
     /** The request's learned scaffolding (closed class); an anchor group made only of it is not a subject to search. */
     requestScaffolding?: ReadonlySet<string>;
     /** The role language's trained models, so anchor search can widen a relation word to its morphological
@@ -464,7 +462,6 @@ export function createRuntimeGraphRetrieval(options: {
     const evidenceFirst = options.evidenceFirst === true;
     const sourceAnchoringRequired = options.sourceAnchoringRequired ?? requestNeedsSourceAnchoredEvidence(text);
     const sourceCodeEvidenceAllowed = options.evidenceAccess?.sourceCodeEvidenceAllowed ?? false;
-    const residentOnly = options.residentOnly === true;
     const languageModels = options.languageModels ?? [];
     const continuationPopulation = options.continuationPopulation;
     const sourceAnchorFeatures = sourceAnchoringRequired ? sourceAnchorRetrievalFeatures(text, languageModels, continuationPopulation) : [];
@@ -479,7 +476,7 @@ export function createRuntimeGraphRetrieval(options: {
       label: "kernel.graphForText",
       durationMs: Date.now() - queryPreparationStarted,
       counts: { features: features.length, topicTerms: topicTerms.length },
-      support: { sourceAnchoringRequired, residentOnly, evidenceFirst }
+      support: { sourceAnchoringRequired, evidenceFirst }
     });
     // Namespaced by evaluation condition, which it was not.
     //
@@ -497,7 +494,6 @@ export function createRuntimeGraphRetrieval(options: {
       allowSemanticFrameEvidence,
       sourceAnchoringRequired,
       sourceCodeEvidenceAllowed,
-      residentOnly,
       evidenceFirst,
       quotedSequence: sourceAnchoringRequired && hasExplicitQuotationOrGapStructure(text) && requestSentenceSequences(text).length > 0,
       scaffolding: [...(options.requestScaffolding ?? [])].sort()
@@ -522,50 +518,8 @@ export function createRuntimeGraphRetrieval(options: {
     }
     if (exact) return exact;
     if (sourceAnchoringRequired) {
-      if (residentOnly) {
-        const residentHot = await hotNeighborhoodIfResident();
-        if (residentHot) {
-          const hotAnchoredEvidence = await withOpeningBlocks(text, sourceAnchoredEvidenceFromHot(residentHot, text));
-          const hotSlice = hotAnchoredEvidence.length
-            ? graphSliceFromHotEvidence(residentHot, hotAnchoredEvidence, features, topicTerms)
-            : undefined;
-          if (hotSlice && !temporalCounterexampleExpected(text, hotAnchoredEvidence)) return cacheGraphSlice(cacheKey, hotSlice, "hot-neighborhood");
-        }
-        const semanticSelection = allowSemanticFrameEvidence
-          ? await sourceAnchorSemanticFrameEvidence(text, true)
-          : { evidence: [], semanticFrameBoundEvidenceIds: [] };
-        const certifyingSemanticEvidence = semanticSelection.evidence
-          .filter(span => isSourceContentEvidence(span));
-        const semanticIds = new Set(semanticSelection.semanticFrameBoundEvidenceIds
-          .filter(id => certifyingSemanticEvidence.some(span => String(span.id) === id)));
-        const anchored = sourceIdentityAdmissibleEvidenceForRequest(text, certifyingSemanticEvidence, semanticIds);
-        const semanticInitialismTokens = requestInitialismCandidates(text, sourceEvidenceAnchorsForRequest(text));
-        const evidence = semanticInitialismTokens.length
-          && !anchored.evidence.some(span => evidenceTitleInitialismMatches(span, semanticInitialismTokens))
-          ? []
-          : anchored.evidence.slice(0, 24);
-        if (evidence.length) {
-          const admittedIds = new Set(evidence.map(span => String(span.id)));
-          return cacheGraphSlice(cacheKey, emptyRuntimeGraphSlice(
-            {
-              evidenceIds: evidence.map(span => span.id),
-              features: [...features],
-              topicTerms,
-              radius: 0,
-              limitNodes: 0,
-              limitEdges: 0
-            },
-            evidence,
-            semanticSelection.semanticFrameBoundEvidenceIds.filter(id => admittedIds.has(id))
-          ), "hot-neighborhood");
-        }
-      }
       const anchoredEvidenceStarted = Date.now();
-      // A resident-only turn already attempted the semantic-frame lookup
-      // above (residentOnly: true) before falling through here; retrying
-      // it non-resident would both double the lookup and break the bounded
-      // turn's residency contract, so only attempt it once per turn.
-      const anchoredSelection = await sourceAnchoredEvidenceForText(text, features, allowSemanticFrameEvidence && !residentOnly, options.requestScaffolding, languageModels, continuationPopulation, sourceCodeEvidenceAllowed, options.contextualQa);
+      const anchoredSelection = await sourceAnchoredEvidenceForText(text, features, allowSemanticFrameEvidence, options.requestScaffolding, languageModels, continuationPopulation, sourceCodeEvidenceAllowed, options.contextualQa);
       kernelTrace({
         stage: "graph.resolve.anchor_evidence",
         label: "kernel.graphForText",
@@ -632,7 +586,7 @@ export function createRuntimeGraphRetrieval(options: {
       return cacheGraphSlice(cacheKey, value, "postgres");
     }
     // An unanchored (creative-projected) request that quotes a remembered sentence is recall; the quoted sentence's span is the answer source.
-    if (!sourceAnchoringRequired && !residentOnly) {
+    if (!sourceAnchoringRequired) {
       const quoted = await quotationGraphSlice(text, features, topicTerms, options.evidenceAccess?.sourceCodeEvidenceAllowed);
       if (quoted) return cacheGraphSlice(cacheKey, quoted, "postgres");
     }
@@ -640,13 +594,6 @@ export function createRuntimeGraphRetrieval(options: {
       const hot = await hotNeighborhoodCached();
       const hotSlice = hot ? graphSliceFromHotNeighborhood(hot, features, topicTerms) : undefined;
       if (hotSlice) return cacheGraphSlice(cacheKey, hotSlice, "hot-neighborhood");
-    }
-    if (residentOnly) {
-      return cacheGraphSlice(
-        cacheKey,
-        emptyRuntimeGraphSlice({ evidenceIds: [], features: [...features], topicTerms, radius: 0, limitNodes: 0, limitEdges: 0 }, []),
-        "hot-neighborhood"
-      );
     }
     const value = await graphForTextUncached(text, features, topicTerms, evidenceFirst, sourceCodeEvidenceAllowed);
     requireDurableGraphLookup = false;
@@ -1159,12 +1106,11 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
 
 
   async function sourceAnchorSemanticFrameEvidence(
-    text: string,
-    residentOnly = false
+    text: string
   ): Promise<SourceAnchoredEvidenceSelection> {
     const anchors = sourceEvidenceAnchorsForRequest(text);
     if (!anchors.length) return { evidence: [], semanticFrameBoundEvidenceIds: [] };
-    const frames = await sourceAnchorSemanticFramesCached({ residentOnly }).catch(() => []);
+    const frames = await sourceAnchorSemanticFramesCached().catch(() => []);
     const semanticFrameBoundEvidenceIds = uniqueKernelStrings(frames
       .filter(row => frameSurfaceCouldCarryAnchor(row.surface, anchors))
       .filter(row => semanticFrameMatchesSourceAnchor(row.surfaceUnits, anchors))
@@ -1172,7 +1118,7 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
       .slice(0, 64);
     const evidenceIds = semanticFrameBoundEvidenceIds as EvidenceSpan["id"][];
     return {
-      evidence: evidenceIds.length ? await sourceAnchorEvidenceBatchCached(evidenceIds, residentOnly) : [],
+      evidence: evidenceIds.length ? await sourceAnchorEvidenceBatchCached(evidenceIds) : [],
       semanticFrameBoundEvidenceIds
     };
   }

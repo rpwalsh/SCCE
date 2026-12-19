@@ -87,8 +87,7 @@ describe("runtime hot graph retrieval", () => {
     const fixture = runtimeFixture(graph, [evidence]);
 
     const result = await fixture.runtime.graphForText("clock", {
-      sourceAnchoringRequired: false,
-      residentOnly: true
+      sourceAnchoringRequired: false
     });
 
     expect(result.graph.nodes.map(node => String(node.id))).toEqual(expect.arrayContaining([
@@ -166,8 +165,7 @@ describe("runtime hot graph retrieval", () => {
     const fixture = runtimeFixture(graph);
 
     const result = await fixture.runtime.graphForText("clock", {
-      sourceAnchoringRequired: false,
-      residentOnly: true
+      sourceAnchoringRequired: false
     });
 
     expect(result.graph.nodes).toHaveLength(96);
@@ -198,12 +196,10 @@ describe("runtime hot graph retrieval", () => {
     const fixture = runtimeFixture(initialGraph, [], closureGraph);
 
     const first = await fixture.runtime.graphForText("clock", {
-      sourceAnchoringRequired: false,
-      residentOnly: true
+      sourceAnchoringRequired: false
     });
     const second = await fixture.runtime.graphForText("clock", {
-      sourceAnchoringRequired: false,
-      residentOnly: true
+      sourceAnchoringRequired: false
     });
 
     expect(first.graph.nodes.map(node => String(node.id))).toEqual(expect.arrayContaining([
@@ -246,8 +242,7 @@ describe("runtime hot graph retrieval", () => {
       const fixture = runtimeFixture(graph);
 
       const result = await fixture.runtime.graphForText("tailmarker", {
-        sourceAnchoringRequired: false,
-        residentOnly: true
+        sourceAnchoringRequired: false
       });
 
       expect(fixture.getSlice).toHaveBeenCalledTimes(1);
@@ -278,8 +273,7 @@ describe("runtime hot graph retrieval", () => {
       );
 
       const result = await fixture.runtime.graphForText("clock", {
-        sourceAnchoringRequired: false,
-        residentOnly: true
+        sourceAnchoringRequired: false
       });
 
       expect(result.graph.nodes.map(node => String(node.id))).toContain("node:mechanism");
@@ -292,17 +286,16 @@ describe("runtime hot graph retrieval", () => {
     }
   });
 
-  it("keeps source-anchor semantic-frame lookup resident during a bounded factual turn", async () => {
+  it("looks up source-anchor semantic frames during a factual turn", async () => {
     const semanticFrames = vi.fn(async (options?: { residentOnly?: boolean }): Promise<Array<{ frame: SemanticFrameRecord; surfaceUnits: string[] }>> => {
-      expect(options).toEqual({ residentOnly: true });
+      expect(options).toBeUndefined();
       return [];
     });
     const fixture = runtimeFixture(graphSlice([], [], []), [], undefined, semanticFrames);
     fixture.searchEvidence.mockResolvedValue([]);
 
     const result = await fixture.runtime.graphForText("What was Charles Babbage known for?", {
-      sourceAnchoringRequired: true,
-      residentOnly: true
+      sourceAnchoringRequired: true
     });
 
     expect(result.evidence).toEqual([]);
@@ -318,8 +311,7 @@ describe("runtime hot graph retrieval", () => {
     fixture.searchEvidence.mockResolvedValue([]);
 
     await fixture.runtime.graphForText("What was Charles Babbage known for?", {
-      sourceAnchoringRequired: true,
-      residentOnly: true
+      sourceAnchoringRequired: true
     });
 
     const featureQueries: string[][] = fixture.searchEvidence.mock.calls

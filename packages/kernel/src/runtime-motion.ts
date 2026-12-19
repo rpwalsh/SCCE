@@ -288,11 +288,6 @@ export function explicitRuntimeDiagnosticRequest(metadata: JsonValue | undefined
 }
 
 
-export function fastRuntimeBudgetRequested(metadata: JsonValue | undefined): boolean {
-  const record = jsonRecord(metadata);
-  const runtime = jsonRecord(record.runtime);
-  return record.fastLocalEvidenceAnswer === true || runtime.fastLocalEvidenceAnswer === true;
-}
 
 
 /**

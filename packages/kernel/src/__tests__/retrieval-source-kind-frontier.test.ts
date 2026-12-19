@@ -147,7 +147,7 @@ function deprioritizedSpans(): any[] {
 }
 
 const admittedIds = async (pool: readonly any[], question: string) =>
-  (await retrieval(pool).graphForText(question, { sourceAnchoringRequired: true, residentOnly: true }))
+  (await retrieval(pool).graphForText(question, { sourceAnchoringRequired: true }))
     .evidence.map((entry: any) => String(entry.id));
 
 const urisOf = (pool: readonly any[], ids: readonly string[]) =>

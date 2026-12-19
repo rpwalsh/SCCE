@@ -277,8 +277,8 @@ describe("turn session metadata projection", () => {
     expect(JSON.stringify(recentTurns)).not.toContain("activation.untrusted.lookalike");
     expect(JSON.stringify(recentTurns)).not.toContain("slot.untrusted");
     const runtime = metadata.runtime as Record<string, unknown>;
-    expect(runtime.fastLocalEvidenceAnswer).toBe(true);
-    expect(runtime.productionBoundedAnswer).toBe(true);
+    expect(runtime.fastLocalEvidenceAnswer).toBe(false);
+    expect(runtime.productionBoundedAnswer).toBe(false);
     // No deadline is invented for the turn, and a client-supplied one is stripped.
     expect(runtime).not.toHaveProperty("initialResponseDeadline");
     expect(runtime).not.toHaveProperty("deadline");

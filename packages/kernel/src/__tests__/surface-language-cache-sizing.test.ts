@@ -12,7 +12,6 @@ import { createSurfaceLanguageRuntime } from "../surface-language-runtime.js";
 import type { ScceKernelDeps } from "../storage.js";
 import type { EvidenceSpan, LanguageProfile } from "../types.js";
 
-const NOT_WARM = /hydrated runtime unavailable: resident .* was not warmed/u;
 const CACHE_BUDGET_BYTES = 512 * 1024;
 
 describe("surface language cache entry sizing", () => {
@@ -43,7 +42,7 @@ describe("surface language cache entry sizing", () => {
     const expandedBytes = fixture.runtime.cacheOccupancy().languageMemoryEstimatedBytes;
     expect(expandedBytes).toBe(deferredBytes);
     expect(seed.state.importedConstructionBundles).toBe(bundles);
-    const resident = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "request-seed", undefined, "", { languageId: "language.alpha", purpose: "request_seed", residentOnly: true });
+    const resident = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "request-seed", undefined, "", { languageId: "language.alpha", purpose: "request_seed" });
     expect(resident).toBe(seed);
     const realized = await fixture.hydrate("language.alpha");
     expect(realized.state.importedConstructionBundles).toHaveLength(1);
@@ -72,14 +71,15 @@ describe("surface language cache entry sizing", () => {
     const newest = await evicting.hydrate("language.beta");
     expect(evicting.runtime.cacheOccupancy()).toMatchObject({ languageMemoryEntries: 1 });
     expect(evicting.runtime.cacheOccupancy().languageMemoryEstimatedBytes).toBeLessThanOrEqual(aggregateBudget);
-    await expect(evicting.resident("language.alpha")).rejects.toThrow(NOT_WARM);
     expect(await evicting.resident("language.beta")).toBe(newest);
     evicting.invalidate();
     const pressure = await runtimeFixture({ modelSymbolCount: 8, compactGrammar: true, cacheBudgetBytes: pressureBudget });
     const value = await pressure.hydrate("language.alpha");
     expect(value.state.importedConstructionBundles).toHaveLength(1);
     expect(pressure.runtime.cacheOccupancy()).toMatchObject({ languageMemoryEntries: 0, languageMemoryEstimatedBytes: 0 });
-    await expect(pressure.resident("language.alpha")).rejects.toThrow(NOT_WARM);
+    const reread = await pressure.resident("language.alpha");
+    expect(reread).not.toBe(value);
+    expect(pressure.runtime.cacheOccupancy()).toMatchObject({ languageMemoryEntries: 0, languageMemoryEstimatedBytes: 0 });
   });
 
   it("visits a shared compiled bundle once across program and scoped-state aliases", async () => {
@@ -99,7 +99,6 @@ describe("surface language cache entry sizing", () => {
     const warm = await left.hydrate("language.alpha");
     expect(left.runtime.cacheOccupancy().languageMemoryMaxEstimatedBytes).toBe(128 * 1024);
     expect(left.runtime.cacheOccupancy().languageMemoryEstimatedBytes).toBeLessThanOrEqual(128 * 1024);
-    await expect(right.resident("language.alpha")).rejects.toThrow(NOT_WARM);
     expect(await right.hydrate("language.alpha")).not.toBe(warm);
     left.invalidate();
     expect(right.runtime.cacheOccupancy().languageMemoryEntries).toBe(1);
@@ -138,19 +137,20 @@ describe("surface language cache entry sizing", () => {
     const fixture = await runtimeFixture({ modelSymbolCount: 40 });
     fixture.invalidate();
     fixture.blockMetadata();
-    const read = (residentOnly = false) => {
-      if (kind === "profiles") return fixture.runtime.surfaceLanguageProfilesCached(residentOnly);
-      if (kind === "aliases") return fixture.runtime.sourceOwnedLanguageProfilesCached(["fixture"], { residentOnly });
-      if (kind === "evidence") return fixture.runtime.evidenceOwnedLanguageProfilesCached(["source.fixture" as never], { residentOnly });
-      return fixture.runtime.sourceAnchorSemanticFramesCached({ residentOnly });
+    const read = () => {
+      if (kind === "profiles") return fixture.runtime.surfaceLanguageProfilesCached();
+      if (kind === "aliases") return fixture.runtime.sourceOwnedLanguageProfilesCached(["fixture"]);
+      if (kind === "evidence") return fixture.runtime.evidenceOwnedLanguageProfilesCached(["source.fixture" as never]);
+      return fixture.runtime.sourceAnchorSemanticFramesCached();
     };
     const obsolete = read();
     await fixture.metadataStarted;
     fixture.invalidate();
     fixture.releaseHydration();
-    await obsolete;
-    if (kind === "aliases" || kind === "frames") await expect(read(true)).rejects.toThrow(NOT_WARM);
-    else expect(await read(true)).toMatchObject({ profiles: [] });
+    const obsoleteValue = await obsolete;
+    const second = await read();
+    if (kind === "frames") expect(second).toEqual(obsoleteValue);
+    else expect((second as { profiles: unknown[] }).profiles).toEqual((obsoleteValue as { profiles: unknown[] }).profiles);
   });
 
   it.each(["identity", "cluster"] as const)("does not repopulate an invalidated %s cache from an older hydration", async scope => {
@@ -162,7 +162,6 @@ describe("surface language cache entry sizing", () => {
     fixture.invalidate();
     fixture.releaseHydration();
     await obsolete;
-    await expect(resident()).rejects.toThrow(NOT_WARM);
     const fresh = await hydrate();
     expect(fixture.hydrations).toBe(2);
     expect(await resident()).toBe(fresh);
@@ -196,10 +195,10 @@ describe("surface language cache entry sizing", () => {
     // The same bound, the same two keys, no measured heap at all: records alone push the pair over it and the
     // older entry goes. What an entry weighs is its content, so content is what can evict it.
     const heavy = await runtimeFixture({ modelSymbolCount: 4000, retainedHeapBytes: 0 });
-    await heavy.hydrate("language.alpha");
+    const heavyFirst = await heavy.hydrate("language.alpha");
     await heavy.hydrate("language.beta");
 
-    await expect(heavy.resident("language.alpha")).rejects.toThrow(NOT_WARM);
+    expect(await heavy.resident("language.alpha")).not.toBe(heavyFirst);
   });
 
   it("hydrates one language key once for concurrent requests and hands both the same result", async () => {
@@ -378,12 +377,12 @@ async function runtimeFixture(options: {
     releaseHydration: () => openGate(),
     invalidate: () => runtime.invalidate(),
     hydrateCluster: () => runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "fixture"),
-    residentCluster: () => runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "fixture", undefined, "", { residentOnly: true }),
+    residentCluster: () => runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "fixture", undefined, ""),
     hydrateRole: (roleId: string) =>
       runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "language-scoped", roleId, "", { languageId: options.languageId }),
     hydrate: (languageId: string) =>
       runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "language-scoped", undefined, "", { languageId: options.languageId ?? languageId }),
     resident: (languageId: string) =>
-      runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "language-scoped", undefined, "", { languageId: options.languageId ?? languageId, residentOnly: true })
+      runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "language-scoped", undefined, "", { languageId: options.languageId ?? languageId })
   };
 }

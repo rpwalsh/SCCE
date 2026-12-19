@@ -192,7 +192,7 @@ it("uses only current canonical declared owners despite unrelated graph, metadat
   const qaRead = vi.spyOn(contextualQaRuntime, "contextualQaConstructionsForRequest");
   const result = await turnWithDeclaration([owner.text, other.text], request, { evidenceIds: [String(owner.id)] }, [owner, other], {
     configureStorage: storage => { storage.evidence.searchEvidence = search; },
-    metadata: { evidenceIds: [String(other.id)], fastLocalEvidenceAnswer: true,
+    metadata: { evidenceIds: [String(other.id)],
       session: { sessionId: "unrelated-prior-turn", recentTurns: [{ role: "owner", text: other.text }] } }
   });
   expect(search).not.toHaveBeenCalled();
@@ -209,7 +209,7 @@ it.each(["empty", "missing", "stale", "ambiguous"] as const)("withholds %s exact
   const constraints = kind === "empty" ? { evidenceIds: [] } : kind === "missing" ? { evidenceIds: ["evidence.missing"] }
     : kind === "stale" ? { sourceVersionIds: ["source.no_longer_current"] } : {};
   const result = await turnWithDeclaration([left + "seven maps" + right, ...(kind === "ambiguous" ? [left + "eight keys" + right] : [])],
-    request, constraints, undefined, { configureStorage: storage => { storage.evidence.searchEvidence = search; }, metadata: { fastLocalEvidenceAnswer: true } });
+    request, constraints, undefined, { configureStorage: storage => { storage.evidence.searchEvidence = search; }, metadata: {} });
   expect(search).not.toHaveBeenCalled();
   expect(qaRead).not.toHaveBeenCalled();
   expect(result.answer).toBe("");

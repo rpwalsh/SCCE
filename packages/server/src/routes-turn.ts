@@ -151,8 +151,6 @@ export async function executeApplicationTurn(
           ...(sparseSessionFollowup ? { sessionContextEvidence: true } : {}),
           runtime: {
             ...trustedOriginalRuntime,
-            fastLocalEvidenceAnswer: true,
-            productionBoundedAnswer: true,
             ...(sparseSessionFollowup ? { sessionContextEvidence: true } : {}),
             workspacePlans: workspacePlans.map(plan => toJsonValue(plan)),
             ...(workspaceActionScope ? { workspaceActionScope: toJsonValue(workspaceActionScope) } : {})

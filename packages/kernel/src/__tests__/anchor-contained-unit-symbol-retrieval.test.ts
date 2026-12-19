@@ -34,7 +34,7 @@ async function anchorFeatureGroups(
   continuationPopulation?: LanguageContinuationPopulation
 ): Promise<string[][]> {
   const fixture = retrievalFixture();
-  await fixture.runtime.graphForText(text, { sourceAnchoringRequired: true, residentOnly: true, requestScaffolding, continuationPopulation });
+  await fixture.runtime.graphForText(text, { sourceAnchoringRequired: true, requestScaffolding, continuationPopulation });
   const event = fixture.kernelTrace.mock.calls
     .map(call => call[0] as { stage?: string; support?: { anchorFeatureGroups?: string[][] } })
     .find(candidate => candidate.stage === "graph.resolve.anchor_evidence_search");

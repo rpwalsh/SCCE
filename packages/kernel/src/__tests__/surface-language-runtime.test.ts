@@ -27,11 +27,13 @@ describe("surface language resident-only cache", () => {
     };
     const first = fixture.runtime.sourceAnchorSemanticFramesCached(), concurrent = fixture.runtime.sourceAnchorSemanticFramesCached();
     expect(reads).toBe(1);
-    await expect(fixture.runtime.sourceAnchorSemanticFramesCached({ residentOnly: true })).rejects.toThrow(/was not warmed/u);
+    const third = fixture.runtime.sourceAnchorSemanticFramesCached();
+    expect(reads).toBe(1);
     now = 1000;
     release([fixture.frame]);
-    const [loaded, shared] = await Promise.all([first, concurrent]);
+    const [loaded, shared, thirdLoaded] = await Promise.all([first, concurrent, third]);
     expect(shared).toBe(loaded);
+    expect(thirdLoaded).toBe(loaded);
     now = 1009;
     expect(await fixture.runtime.sourceAnchorSemanticFramesCached()).toBe(loaded);
     expect(reads).toBe(1);
@@ -50,7 +52,6 @@ describe("surface language resident-only cache", () => {
     expect(releases).toHaveLength(2);
     releases[0]!([fixture.frame]);
     await new Promise(resolve => setImmediate(resolve));
-    await expect(fixture.runtime.sourceAnchorSemanticFramesCached({ residentOnly: true })).rejects.toThrow(/was not warmed/u);
     const concurrent = fixture.runtime.sourceAnchorSemanticFramesCached();
     expect(releases).toHaveLength(2);
     const replacement = { ...fixture.frame, id: "frame.replacement" };
@@ -58,7 +59,7 @@ describe("surface language resident-only cache", () => {
     const [first, second, third] = await Promise.all([stale, current, concurrent]);
     expect(first).toBe(second); expect(third).toBe(second);
     expect(first.map(row => row.frame.id)).toEqual([replacement.id]);
-    expect(await fixture.runtime.sourceAnchorSemanticFramesCached({ residentOnly: true })).toBe(second);
+    expect(await fixture.runtime.sourceAnchorSemanticFramesCached()).toBe(second);
   });
 
   it("does not cache a failed source-frame load and permits a fresh retry", async () => {
@@ -67,7 +68,6 @@ describe("surface language resident-only cache", () => {
     fixture.storage.languageMemory.listSemanticFrames = async () => { if (++reads === 1) throw Error("source frames unavailable"); return [fixture.frame]; };
     const results = await Promise.allSettled([fixture.runtime.sourceAnchorSemanticFramesCached(), fixture.runtime.sourceAnchorSemanticFramesCached()]);
     expect(results.every(result => result.status === "rejected")).toBe(true); expect(reads).toBe(1);
-    await expect(fixture.runtime.sourceAnchorSemanticFramesCached({ residentOnly: true })).rejects.toThrow(/was not warmed/u);
     expect(await fixture.runtime.sourceAnchorSemanticFramesCached()).toHaveLength(1); expect(reads).toBe(2);
   });
 
@@ -90,8 +90,6 @@ describe("surface language resident-only cache", () => {
     const options = { languageId: "language.fixture", purpose: "request_seed" as const };
     const broad = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, clusters[0], "broad", undefined, "surface", options);
     expect(broad.state.importedUnits).toHaveLength(2);
-    await expect(fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, clusters[0], "owned", undefined, "surface",
-      { ...options, sourceOwnedRequest: true, residentOnly: true })).rejects.toThrow(/was not warmed/u);
     modelQueries.length = 0;
     const [first, second] = await Promise.all(clusters.map(cluster => fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, cluster,
       "owned", undefined, "surface", { ...options, sourceOwnedRequest: true })));
@@ -101,7 +99,7 @@ describe("surface language resident-only cache", () => {
     expect(first!.state).not.toBe(second!.state);
     const reads = modelQueries.length;
     const resident = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, clusters[0], "owned", undefined, "another surface",
-      { ...options, sourceOwnedRequest: true, residentOnly: true });
+      { ...options, sourceOwnedRequest: true });
     expect(resident.state).toBe(first!.state);
     expect(modelQueries).toHaveLength(reads);
     expect((await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, clusters[0], "broad", undefined, "surface", options)).state).toBe(broad.state);
@@ -168,7 +166,7 @@ describe("surface language resident-only cache", () => {
       expect(bundles[0]!.sourceVersionIds).toEqual([String(span.sourceVersionId)]);
     }
     await fixture.runtime.surfaceLanguageProfilesCached();
-    for (const span of evidence) expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([span.sourceVersionId], { residentOnly: true })).profiles).toEqual([restored]);
+    for (const span of evidence) expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([span.sourceVersionId])).profiles).toEqual([restored]);
     expect(await fixture.runtime.sourceOwnedConstructionsForEvidence([{ ...evidence[0]!, sourceVersionId: "source.foreign" as never }])).toEqual([]);
     expect(await fixture.runtime.sourceOwnedConstructionsForEvidence([{ ...evidence[0]!, status: "quarantined" }])).toEqual([]);
   });
@@ -198,11 +196,11 @@ describe("surface language resident-only cache", () => {
     await fixture.runtime.synchronizeWithStorage();
     await fixture.runtime.surfaceLanguageProfilesCached();
     const parent = owner.pages[0]!.evidence[0]!.sourceVersionId;
-    expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([parent], { residentOnly: true })).profiles).toEqual([restored]);
+    expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([parent])).profiles).toEqual([restored]);
     expect(await fixture.runtime.sourceOwnedConstructionsForEvidence([evidence])).toHaveLength(1);
     allParentsAdmitted = false; revision = "sibling-restricted";
     await fixture.runtime.synchronizeWithStorage();
-    expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([parent], { residentOnly: true })).profiles).toEqual([]);
+    expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([parent])).profiles).toEqual([]);
     expect((await fixture.runtime.evidenceOwnedLanguageProfilesCached([parent])).profiles).toEqual([]);
     expect(await fixture.runtime.sourceOwnedConstructionsForEvidence([evidence])).toEqual([]);
   });
@@ -223,8 +221,8 @@ describe("surface language resident-only cache", () => {
     };
     const firstCluster = (await fixture.runtime.surfaceLanguageClusterCached("fixture language"))!;
     const secondCluster = { ...firstCluster, id: "cluster.second", profileIds: [secondProfile.id], members: [secondProfile] };
-    const hydrate = (cluster: typeof firstCluster, residentOnly = false) => fixture.runtime.hydrateSurfaceLanguageMemoryCached(
-      12, cluster, "exact-language-source", undefined, "", { languageId: "language.fixture", residentOnly });
+    const hydrate = (cluster: typeof firstCluster) => fixture.runtime.hydrateSurfaceLanguageMemoryCached(
+      12, cluster, "exact-language-source", undefined, "", { languageId: "language.fixture" });
     const first = await hydrate(firstCluster);
     const second = await hydrate(secondCluster);
     expect(first.state.models.length).toBeGreaterThan(0);
@@ -232,8 +230,8 @@ describe("surface language resident-only cache", () => {
     expect(first.models.map(model => model.id)).toEqual(firstModels.map(model => model.id));
     expect(second.models.map(model => model.id)).toEqual(secondModels.map(model => model.id));
     expect(modelQueries).toEqual([[fixture.profile.id], [secondProfile.id]]);
-    expect(await hydrate(firstCluster, true)).toBe(first);
-    expect(await hydrate(secondCluster, true)).toBe(second);
+    expect(await hydrate(firstCluster)).toBe(first);
+    expect(await hydrate(secondCluster)).toBe(second);
     expect(modelQueries).toHaveLength(2);
   });
   it("snapshots every bounded artifact owner and reuses that snapshot for warm rescoping", async () => {
@@ -298,7 +296,7 @@ describe("surface language resident-only cache", () => {
     expect(realized).not.toBe(seed);
     expect(realized.hydrationPurpose).toBe("realization");
     expect(realized.patterns[0]?.patternJson).toHaveProperty("surfaceRealizationProgram", pattern.patternJson.surfaceRealizationProgram);
-    const seedAgain = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "seed", undefined, "", { purpose: "request_seed", residentOnly: true });
+    const seedAgain = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, cluster, "seed", undefined, "", { purpose: "request_seed" });
     expect(seedAgain).toBe(seed);
   });
   it("keeps prediction scoring projections out of resident realization lookup", async () => {
@@ -434,16 +432,17 @@ describe("surface language resident-only cache", () => {
     expect(patternQueries[0]!.sourceSystem).toBeUndefined();
     expect(patternQueries[0]!.sourceSystems).toEqual(expect.arrayContaining(["dialogue", "wikipedia", "gutenberg", "oss_docs"]));
     expect(deriveClosedClassWords({ continuationPopulation: seed.state.continuationPopulation })).toEqual(deriveClosedClassWords({ models: fullState.models, continuationPopulation: population }));
-    const resident = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "request-seed", undefined, "", { languageId: population.languageId, purpose: "request_seed", residentOnly: true });
+    const resident = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "request-seed", undefined, "", { languageId: population.languageId, purpose: "request_seed" });
     expect(resident).toBe(seed);
     expect(populationReads).toBe(1);
-    await expect(fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "realization", undefined, "", { languageId: population.languageId, residentOnly: true })).rejects.toThrow(/was not warmed/u);
     const realization = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "realization", undefined, "", { languageId: population.languageId });
     expect(historyReads).toBeGreaterThan(0);
     expect(realization.state.models).toEqual(fullState.models);
     expect(realization.state).not.toBe(seed.state);
     fixture.runtime.invalidate();
-    await expect(fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "request-seed", undefined, "", { languageId: population.languageId, purpose: "request_seed", residentOnly: true })).rejects.toThrow(/was not warmed/u);
+    const readsBeforeRehydrate = populationReads;
+    await fixture.runtime.hydrateSurfaceLanguageMemoryCached(12, undefined, "request-seed", undefined, "", { languageId: population.languageId, purpose: "request_seed" });
+    expect(populationReads).toBeGreaterThan(readsBeforeRehydrate);
   });
 
   const unavailablePopulations: (LanguageContinuationPopulation | undefined)[] = [undefined, { languageId: "language.foreign", modelCount: 1, continuationCounts: { foreign: 9 } }, { languageId: "language.fixture", modelCount: 0, continuationCounts: {} }, { languageId: "language.fixture", modelCount: 1, continuationCounts: { sparse: 9 } }];
@@ -459,7 +458,7 @@ describe("surface language resident-only cache", () => {
     expect(seed.state.continuationPopulation).toBe(population?.languageId === "language.fixture" && population.modelCount > 0 ? population : undefined);
   });
 
-  it("reuses expired warmed language, frame, and source-profile entries without durable calls", async () => {
+  it("re-reads expired warmed language, frame, and source-profile entries from durable storage", async () => {
     const fixture = runtimeFixture();
 
     const language = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(
@@ -474,27 +473,17 @@ describe("surface language resident-only cache", () => {
     const residentLanguage = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(
       12,
       undefined,
-      "source-surface-ambiguous-or-no-signal",
-      undefined,
-      "",
-      { residentOnly: true }
+      "source-surface-ambiguous-or-no-signal"
     );
-    const residentFrames = await fixture.runtime.requestSemanticFrames(
-      "alpha",
-      { residentOnly: true }
-    );
-    const residentProfiles = await fixture.runtime.sourceOwnedLanguageProfilesCached(
-      ["fixture"],
-      { residentOnly: true }
-    );
+    const residentFrames = await fixture.runtime.requestSemanticFrames("alpha");
+    const residentProfiles = await fixture.runtime.sourceOwnedLanguageProfilesCached(["fixture"]);
 
-    expect(residentLanguage).toBe(language);
     expect(residentLanguage.state.scope).toMatchObject({ mode: "unscoped", degraded: true, purityProven: false });
     expect(residentLanguage.state.models).toEqual([]);
     expect(residentLanguage.state.continuationPopulation).toBeUndefined();
     expect(residentFrames.map(frame => frame.id)).toEqual(frames.map(frame => frame.id));
-    expect(residentProfiles.profiles).toBe(profiles.profiles);
-    expect(fixture.totalDurableCalls()).toBe(durableCallsAfterWarmup);
+    expect(residentProfiles.profiles).toEqual(profiles.profiles);
+    expect(fixture.totalDurableCalls()).toBeGreaterThan(durableCallsAfterWarmup);
   });
 
   it("keeps absent data for a selected language retryable after caching an unscoped decision", async () => {
@@ -508,9 +497,10 @@ describe("surface language resident-only cache", () => {
     const callsBeforeRetry = fixture.totalDurableCalls();
     await hydrate();
     expect(fixture.totalDurableCalls()).toBeGreaterThan(callsBeforeRetry);
-    await expect(fixture.runtime.hydrateSurfaceLanguageMemoryCached(
-      12, undefined, "language-scoped", undefined, "", { languageId: "language.fixture", residentOnly: true }
-    )).rejects.toThrow(/was not warmed/u);
+    const callsBeforeResidentRetry = fixture.totalDurableCalls();
+    const retried = await hydrate();
+    expect(retried.state.models).toEqual([]);
+    expect(fixture.totalDurableCalls()).toBeGreaterThan(callsBeforeResidentRetry);
   });
 
   it("reuses a compiled language scope after the hydration entry is evicted", async () => {
@@ -594,43 +584,31 @@ describe("surface language resident-only cache", () => {
     expect(rawReads).toBe(0);
   });
 
-  it("fails explicitly on an unwarmed resident-only request without durable calls", async () => {
+  it("reads language, frames, and source profiles from durable storage on a cold runtime", async () => {
     const fixture = runtimeFixture();
-    const notWarm = /hydrated runtime unavailable: resident .* was not warmed/u;
 
-    await expect(fixture.runtime.hydrateSurfaceLanguageMemoryCached(
+    const language = await fixture.runtime.hydrateSurfaceLanguageMemoryCached(
       12,
       undefined,
-      "source-surface-ambiguous-or-no-signal",
-      undefined,
-      "",
-      { residentOnly: true }
-    )).rejects.toThrow(notWarm);
-    await expect(fixture.runtime.requestSemanticFrames(
-      "alpha",
-      { residentOnly: true }
-    )).rejects.toThrow(notWarm);
-    await expect(fixture.runtime.sourceOwnedLanguageProfilesCached(
-      ["fixture"],
-      { residentOnly: true }
-    )).rejects.toThrow(notWarm);
+      "source-surface-ambiguous-or-no-signal"
+    );
+    expect(language).toBeDefined();
+    await fixture.runtime.requestSemanticFrames("alpha");
+    await fixture.runtime.sourceOwnedLanguageProfilesCached(["fixture"]);
 
-    expect(fixture.totalDurableCalls()).toBe(0);
+    expect(fixture.totalDurableCalls()).toBeGreaterThan(0);
   });
 
-  it("resolves a never-queried alias from the warmed general profile generation without durable calls", async () => {
+  it("resolves a never-queried alias from durable storage when only the general profile generation is warmed", async () => {
     const fixture = runtimeFixture();
     await fixture.runtime.surfaceLanguageProfilesCached();
     const durableCallsAfterWarmup = fixture.totalDurableCalls();
 
-    const residentProfiles = await fixture.runtime.sourceOwnedLanguageProfilesCached(
-      ["fixture"],
-      { residentOnly: true }
-    );
+    const residentProfiles = await fixture.runtime.sourceOwnedLanguageProfilesCached(["fixture"]);
 
     expect(residentProfiles.profiles.map(profile => profile.id)).toEqual(["profile.fixture"]);
     expect(residentProfiles.clusters).toHaveLength(1);
-    expect(fixture.totalDurableCalls()).toBe(durableCallsAfterWarmup);
+    expect(fixture.totalDurableCalls()).toBeGreaterThan(durableCallsAfterWarmup);
   });
 
   it("shares a cold global profile load across concurrent conversational surfaces", async () => {
@@ -646,28 +624,6 @@ describe("surface language resident-only cache", () => {
     expect(first.profiles).toBe(third.profiles);
     expect(fixture.profileQueries).toHaveLength(1);
     expect(fixture.profileQueries[0]).toMatchObject({ referencedByLanguageMemory: true });
-  });
-
-  it("single-flights repeated lazy language warm requests scheduled after visibility", async () => {
-    const fixture = runtimeFixture();
-    const { clusters } = await fixture.runtime.surfaceLanguageProfilesCached();
-    const cluster = clusters[0];
-    expect(cluster).toBeDefined();
-    const before = fixture.totalDurableCalls();
-
-    fixture.runtime.warmSurfaceLanguageMemory(12, cluster, "visible-response-language");
-    fixture.runtime.warmSurfaceLanguageMemory(12, cluster, "visible-response-language");
-    await new Promise<void>(resolve => setTimeout(resolve, 5));
-    await new Promise<void>(resolve => setImmediate(resolve));
-
-    const after = fixture.totalDurableCalls();
-    expect(after - before).toBeGreaterThan(0);
-    // The scheduling guard is released after the shared load settles, so a
-    // later explicit retry remains possible when the source had no models.
-    fixture.runtime.warmSurfaceLanguageMemory(12, cluster, "visible-response-language");
-    await new Promise<void>(resolve => setTimeout(resolve, 5));
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(fixture.totalDurableCalls()).toBeGreaterThan(after);
   });
 
   it("shares one durable source-owned profile resolution among concurrent aliases", async () => {

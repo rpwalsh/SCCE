@@ -316,7 +316,6 @@ export function createSurfaceLanguageRuntime(options: {
   // enrichment before its timer gets a chance to install the in-flight load.
   // Keep that scheduling edge single-flight too; the durable map below still
   // owns the actual hydration identity and cache population.
-  const deferredLanguageWarmups = new Set<string>();
   // Language scoping is independent of the request surface. Keep the compiled
   // result by the durable language/model identity so a cache hit from another
   // hydration object does not rebuild every model and construction program.
@@ -509,9 +508,6 @@ export function createSurfaceLanguageRuntime(options: {
   const targetProfilePatternInFlight = new Map<string, Promise<TargetProfilePatternRecord[]>>();
 
   type ResidentOnlyOptions = {
-    residentOnly?: boolean;
-    /** Return a resident fallback immediately and warm durable state in the background. */
-    deferDurable?: boolean;
     /** Scope the hydration to a learned language identity instead of to the cluster's document membership. */
     languageId?: string;
     /** Request interpretation consumes the canonical population statistics, not generative history indexes. */
@@ -1045,7 +1041,7 @@ export function createSurfaceLanguageRuntime(options: {
         stage: "language.cache.lookup",
         label: "kernel.language.hydrate",
         counts: { entries: surfaceLanguageMemoryCache.size, ...extra },
-        support: { result, cluster: cluster?.id ?? null, language: languageId ?? null, profiles: cluster?.profileIds.length ?? 0, role: preferredCorpusRoleId ?? null, residentOnly: hydrationOptions.residentOnly === true, reason: unscopedReason }
+        support: { result, cluster: cluster?.id ?? null, language: languageId ?? null, profiles: cluster?.profileIds.length ?? 0, role: preferredCorpusRoleId ?? null, reason: unscopedReason }
       }
     );
     // Exact source reads remain distinct even when their owners speak the same language.
@@ -1054,14 +1050,13 @@ export function createSurfaceLanguageRuntime(options: {
         ? `${UNIT_SEPARATOR}${ownedRequestSeed ? "source-owned-request" + UNIT_SEPARATOR : ""}${languageProfileClusterCacheKey(cluster)}` : "";
       const languageKey = `${languageId}\u001flanguage${sourceScopeKey}\u001f${preferredCorpusRoleId ?? "corpus-role:any"}${hydrationOptions.purpose ? `\u001f${hydrationOptions.purpose}` : ""}`;
       const resident = surfaceLanguageMemoryCache.get(languageKey);
-      if (resident && resident.limit >= limit && (hydrationOptions.residentOnly || now - resident.loadedAt < surfaceLanguageMemoryCacheMs)) {
+      if (resident && resident.limit >= limit && (now - resident.loadedAt < surfaceLanguageMemoryCacheMs)) {
         lookup("hit-language");
         return preferredSurface.trim() && resident.value.rescopeForSurface
           ? { ...resident.value, ...resident.value.rescopeForSurface(preferredSurface) }
           : resident.value;
       }
-      lookup(hydrationOptions.residentOnly ? "miss-resident" : "miss-durable");
-      if (hydrationOptions.residentOnly) return residentRuntimeNotWarm(`language-memory:${unscopedReason}`);
+      lookup("miss-durable");
       let pending = surfaceLanguageMemoryInFlight.get(languageKey);
       if (!pending) {
         pending = admitHydration(() => hydrateSurfaceLanguageMemory(limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, languageId, generation, hydrationOptions.purpose, hydrationOptions.sourceOwnedRequest))
@@ -1136,7 +1131,7 @@ export function createSurfaceLanguageRuntime(options: {
     const cached = surfaceLanguageMemoryCache.get(cacheKey);
     if (cached
       && cached.limit >= limit
-      && (hydrationOptions.residentOnly || now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) {
+      && (now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) {
       lookup("hit-exact");
       return preferredCorpusRoleId && preferredSurface.trim() && cached.value.rescopeForSurface
         ? { ...cached.value, ...cached.value.rescopeForSurface(preferredSurface) }
@@ -1144,35 +1139,10 @@ export function createSurfaceLanguageRuntime(options: {
     }
     const superset = cluster && !preferredCorpusRoleId && !hydrationOptions.purpose ? residentSupersetLanguageMemory(cluster, preferredSurface) : undefined;
     if (superset) { lookup("hit-superset"); return superset; }
-    lookup(hydrationOptions.residentOnly ? "miss-resident" : "miss-durable", {
+    lookup("miss-durable", {
       roleEntries: preferredCorpusRoleId ? [...surfaceLanguageMemoryCache.keys()].filter(key => key.endsWith(`\u001f${preferredCorpusRoleId}`)).length : 0,
       surfaceProfiles: surfaceProfileCache?.value.length ?? -1
     });
-    if (hydrationOptions.residentOnly) {
-      return residentRuntimeNotWarm(`language-memory:${unscopedReason}`);
-    }
-    if (hydrationOptions.deferDurable && (cluster || preferredCorpusRoleId || languageId)) {
-      // The caller explicitly placed durable enrichment off the response path.
-      // Schedule it through the same single-flight cache, then serve only a
-      // resident compatible state if one exists. A miss remains a fast,
-      // inspectable not-warmed result for the caller to handle.
-      warmSurfaceLanguageMemory(limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, hydrationOptions);
-      // A purpose-specific miss cannot borrow a broader resident hydration:
-      // that would bypass both its durable projection and its truthful receipt.
-      if (hydrationOptions.purpose) {
-        return residentRuntimeNotWarm(`language-memory:${unscopedReason}`);
-      }
-      const languageResident = languageId
-        ? surfaceLanguageMemoryCache.get(`${languageId}\u001flanguage\u001f${preferredCorpusRoleId ?? "corpus-role:any"}`)?.value
-        : undefined;
-      const resident = languageResident ?? residentSurfaceLanguageMemory(cluster, preferredCorpusRoleId);
-      if (resident) {
-        return preferredCorpusRoleId && preferredSurface.trim() && resident.rescopeForSurface
-          ? { ...resident, ...resident.rescopeForSurface(preferredSurface) }
-          : resident;
-      }
-      return residentRuntimeNotWarm(`language-memory:${unscopedReason}`);
-    }
     // Cluster/role hydrations use the same single-flight map as language-id
     // hydrations. Without this, two turns selecting the same cluster while the
     // first durable read is in progress each fan out their own database work.
@@ -1226,16 +1196,14 @@ export function createSurfaceLanguageRuntime(options: {
    */
   async function targetProfilePatternsCached(
     targetProfileId?: string,
-    patternFamilyId?: string,
-    residentOnly = false
+    patternFamilyId?: string
   ): Promise<TargetProfilePatternRecord[]> {
     if (durableLanguageRevision === undefined && deps.storage.languageMemory.readRevision) await synchronizeWithStorage();
     if (!deps.storage.dialogueMemory?.listTargetProfilePatterns) return [];
     const cacheKey = `${targetProfileId ?? "*"}\u001f${patternFamilyId ?? "*"}`;
     const now = clock.now();
     const cached = targetProfilePatternCache.get(cacheKey);
-    if (cached && (residentOnly || now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) return cached.value;
-    if (residentOnly) return [];
+    if (cached && now - cached.loadedAt < surfaceLanguageMemoryCacheMs) return cached.value;
     let pending = targetProfilePatternInFlight.get(cacheKey);
     if (!pending) {
       pending = deps.storage.dialogueMemory.listTargetProfilePatterns({ targetProfileId, patternFamilyId, limit: 512 })
@@ -1249,51 +1217,6 @@ export function createSurfaceLanguageRuntime(options: {
       targetProfilePatternInFlight.set(cacheKey, pending);
     }
     return pending;
-  }
-
-  /** Start a single-flight durable profile-pattern read after a visible response has begun. */
-  function warmTargetProfilePatterns(targetProfileId?: string, patternFamilyId?: string): void {
-    const timer = setTimeout(() => {
-      void targetProfilePatternsCached(targetProfileId, patternFamilyId, false).catch(() => undefined);
-    }, 0);
-    if (typeof timer.unref === "function") timer.unref();
-  }
-
-  /**
-   * Start durable language hydration after the caller has returned its
-   * resident/fast-path result. The returned promise is intentionally not
-   * exposed: callers must not make a user response wait for durable loading.
-   * The shared in-flight map makes repeated warm requests one database load.
-   */
-  function warmSurfaceLanguageMemory(
-    limit = 36,
-    cluster?: LanguageProfileCluster,
-    unscopedReason = "deferred-language-warm",
-    preferredCorpusRoleId?: CorpusRoleId,
-    preferredSurface = "",
-    hydrationOptions: ResidentOnlyOptions = {}
-  ): void {
-    const ownedRequestScope = hydrationOptions.sourceOwnedRequest && hydrationOptions.purpose === "request_seed"
-      ? `\u001fsource-owned-request\u001f${languageProfileClusterCacheKey(cluster)}` : "";
-    const warmKey = hydrationOptions.languageId
-      ? `language:${hydrationOptions.languageId}${ownedRequestScope}\u001f${preferredCorpusRoleId ?? "corpus-role:any"}${hydrationOptions.purpose ? `\u001f${hydrationOptions.purpose}` : ""}`
-      : `cluster:${languageProfileClusterCacheKey(cluster)}\u001f${preferredCorpusRoleId ?? "corpus-role:any"}\u001f${cluster ? "" : unscopedReason}${hydrationOptions.purpose ? `\u001f${hydrationOptions.purpose}` : ""}`;
-    if (deferredLanguageWarmups.has(warmKey)) return;
-    deferredLanguageWarmups.add(warmKey);
-    const durableOptions = { ...hydrationOptions, residentOnly: false, deferDurable: false };
-    const timer = setTimeout(() => {
-      void hydrateSurfaceLanguageMemoryCached(
-        limit,
-        cluster,
-        unscopedReason,
-        preferredCorpusRoleId,
-        preferredSurface,
-        durableOptions
-      ).catch(() => undefined).finally(() => {
-        deferredLanguageWarmups.delete(warmKey);
-      });
-    }, 0);
-    if (typeof timer.unref === "function") timer.unref();
   }
 
   // Selection aggregates tied same-language clusters per request, so the cluster a turn names is rarely the one
@@ -1333,10 +1256,6 @@ export function createSurfaceLanguageRuntime(options: {
     };
   }
 
-  function residentRuntimeNotWarm(resource: string): never {
-    throw new Error(`hydrated runtime unavailable: resident ${resource} was not warmed`);
-  }
-
   function residentSurfaceLanguageMemory(
     cluster: LanguageProfileCluster | undefined,
     preferredCorpusRoleId?: CorpusRoleId
@@ -1373,16 +1292,13 @@ export function createSurfaceLanguageRuntime(options: {
   }
 
 
-  async function surfaceLanguageProfilesCached(
-    residentOnly = false
-  ): Promise<{ profiles: LanguageProfile[]; clusters: LanguageProfileCluster[] }> {
+  async function surfaceLanguageProfilesCached(): Promise<{ profiles: LanguageProfile[]; clusters: LanguageProfileCluster[] }> {
     if (durableLanguageRevision === undefined && deps.storage.languageMemory.readRevision) await synchronizeWithStorage();
     const now = clock.now();
     const generation = languageMemoryGeneration;
-    if (surfaceProfileCache && (residentOnly || now - surfaceProfileCache.loadedAt < surfaceLanguageMemoryCacheMs)) {
+    if (surfaceProfileCache && now - surfaceProfileCache.loadedAt < surfaceLanguageMemoryCacheMs) {
       return { profiles: surfaceProfileCache.value, clusters: surfaceProfileCache.clusters };
     }
-    if (residentOnly) return { profiles: [], clusters: [] };
     const existing = surfaceProfileInFlight;
     if (existing) return existing;
     const pending = (async () => {
@@ -1425,30 +1341,8 @@ export function createSurfaceLanguageRuntime(options: {
     const now = clock.now();
     const generation = languageMemoryGeneration;
     const cached = sourceOwnedAliasProfileCache.get(cacheKey);
-    if (cached && (cacheOptions.residentOnly || now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) {
+    if (cached && now - cached.loadedAt < surfaceLanguageMemoryCacheMs) {
       return { profiles: cached.profiles, clusters: cached.clusters };
-    }
-    if (cacheOptions.residentOnly) {
-      if (!surfaceProfileCache) return residentRuntimeNotWarm("surface-language-profiles");
-      const requestedAliases = new Set(aliasKeys);
-      const profiles = surfaceProfileCache.value
-        .filter(profile => (profile.discoveredNames ?? []).some(name => (
-          requestedAliases.has(normalizeSourceLanguageAlias(name.surface))
-          && (
-            name.evidenceRefs.length > 0
-            || (name.sourceVersionRefs ?? []).some(sourceVersionId =>
-              String(sourceVersionId) === String(profile.sourceVersionId)
-            )
-          )
-        )))
-        .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-      const clusters = buildLanguageProfileClusters(profiles);
-      sourceOwnedAliasProfileCache.set(cacheKey, {
-        loadedAt: surfaceProfileCache.loadedAt,
-        profiles,
-        clusters
-      });
-      return { profiles, clusters };
     }
     const existing = sourceOwnedAliasProfileInFlight.get(cacheKey);
     if (existing) return existing;
@@ -1529,18 +1423,8 @@ export function createSurfaceLanguageRuntime(options: {
     const now = clock.now();
     const generation = languageMemoryGeneration;
     const cached = evidenceOwnedProfileCache.get(cacheKey);
-    if (cached && (cacheOptions.residentOnly || now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) {
+    if (cached && now - cached.loadedAt < surfaceLanguageMemoryCacheMs) {
       return { profiles: cached.profiles, clusters: cached.clusters };
-    }
-    if (cacheOptions.residentOnly) {
-      // Resident answers only from what the global window already holds, which is exactly the population that fails
-      // to cover the evidence. It is still worth asking -- a warm cache costs nothing -- but a miss is not an error
-      // here the way it is for a warmed cluster: the durable path below is the one that resolves these.
-      if (!surfaceProfileCache) return { profiles: [], clusters: [] };
-      const profiles = surfaceProfileCache.value
-        .filter(profile => profileOwnsAnyEvidenceSource(profile, requested))
-        .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-      return { profiles, clusters: buildLanguageProfileClusters(profiles) };
     }
     const profiles = (await deps.storage.model.listLanguageProfiles({
       limit: surfaceLanguageProfileLimit,
@@ -1789,7 +1673,7 @@ export function createSurfaceLanguageRuntime(options: {
   }
 
 
-  async function surfaceLanguageClusterCached(surface: string, residentOnly = false): Promise<LanguageProfileCluster | undefined> {
+  async function surfaceLanguageClusterCached(surface: string): Promise<LanguageProfileCluster | undefined> {
     if (durableLanguageRevision === undefined && deps.storage.languageMemory.readRevision) await synchronizeWithStorage();
     if (!surface.trim()) return undefined;
     const surfaceKey = hasher.digestHex(surface.normalize("NFC"));
@@ -1799,14 +1683,13 @@ export function createSurfaceLanguageRuntime(options: {
     // Whole-memory cluster set answers most surfaces without a per-request query, and is also what makes the answer
     // stable: the argmax of a per-surface trigram subset is a DIFFERENT cluster for every distinct question, so each
     // would pay its own cold hydration and warmup could not have hydrated it in advance.
-    const global = await surfaceLanguageProfilesCached(residentOnly);
-    if (cached && (residentOnly || now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) {
+    const global = await surfaceLanguageProfilesCached();
+    if (cached && now - cached.loadedAt < surfaceLanguageMemoryCacheMs) {
       return selectLanguageProfileClusterForSurface(cached.clusters, surface)?.cluster
         ?? languageForSurface(global.clusters, surface);
     }
     const globalSelected = selectLanguageProfileClusterForSurface(global.clusters, surface)?.cluster;
     if (globalSelected) return globalSelected;
-    if (residentOnly) return languageForSurface(global.clusters, surface);
     // Global under its cap holds every memory-referenced profile; a
     // trigram-filtered subset of an already-scanned set cannot match more.
     // Measured: this per-surface query cost 2.7s/turn to return nothing.
@@ -1836,8 +1719,7 @@ export function createSurfaceLanguageRuntime(options: {
     if (durableLanguageRevision === undefined && deps.storage.languageMemory.readRevision) await synchronizeWithStorage();
     const key = `request${UNIT_SEPARATOR}${normalizedSurface}`;
     const cached = sourceAnchorSemanticFrameCache.get(key);
-    if (cached && (cacheOptions.residentOnly || clock.now() - cached.loadedAt < surfaceLanguageMemoryCacheMs)) return cached.value.map(row => row.frame);
-    if (cacheOptions.residentOnly) return residentRuntimeNotWarm("semantic-frames");
+    if (cached && clock.now() - cached.loadedAt < surfaceLanguageMemoryCacheMs) return cached.value.map(row => row.frame);
     const generation = languageMemoryGeneration;
     const frames = await deps.storage.languageMemory.listSemanticFrames({ requestSurface: normalizedSurface, limit: 128 });
     const matched = uniqueRecordsById(frames.filter(frame => {
@@ -1858,11 +1740,9 @@ export function createSurfaceLanguageRuntime(options: {
     const generation = languageMemoryGeneration;
     const cached = sourceAnchorSemanticFrameCache.get("");
     if (cached
-      && (cacheOptions.residentOnly
-        || now - cached.loadedAt < surfaceLanguageMemoryCacheMs)) {
+      && now - cached.loadedAt < surfaceLanguageMemoryCacheMs) {
       return cached.value;
     }
-    if (cacheOptions.residentOnly) return residentRuntimeNotWarm("semantic-frames");
     if (sourceAnchorSemanticFramesInFlight?.generation === generation) return sourceAnchorSemanticFramesInFlight.promise;
     const pending = (async () => {
       try {
@@ -1921,7 +1801,6 @@ export function createSurfaceLanguageRuntime(options: {
     sourceAnchorSemanticFramesInFlight = undefined;
     targetProfilePatternCache.clear();
     targetProfilePatternInFlight.clear();
-    deferredLanguageWarmups.clear();
   }
 
   return {
@@ -1932,9 +1811,7 @@ export function createSurfaceLanguageRuntime(options: {
     requestControlPatternsForRequest,
     languageMemorySummary,
     targetProfilePatternsCached,
-    warmTargetProfilePatterns,
     hydrateSurfaceLanguageMemoryCached,
-    warmSurfaceLanguageMemory,
     residentSurfaceLanguageMemory,
     surfaceLanguageProfilesCached,
     sourceOwnedLanguageProfilesCached,

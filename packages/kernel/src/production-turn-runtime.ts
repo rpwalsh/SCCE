@@ -250,7 +250,6 @@ import {
   RUNTIME_TERMINAL_INVENTION_POLICY_ID,
   explicitRuntimeDiagnosticRequest,
   insufficientSupportSpeechRefused,
-  fastRuntimeBudgetRequested,
   metadataWithRuntimeReplanMotion,
   previousDialogueStateFromMetadata,
   priorRejectedHypothesesFromCandidates,
@@ -832,28 +831,11 @@ export function createProductionTurnRuntime(options: {
     sessionEvidenceFromMetadata, ftrlShadowRankingForFeatures
   } = graphRetrieval;
   const {
-    evidenceOwnedLanguageClusterCached, hydrateSurfaceLanguageMemoryCached, requestSemanticFrames, warmSurfaceLanguageMemory,
+    evidenceOwnedLanguageClusterCached, hydrateSurfaceLanguageMemoryCached, requestSemanticFrames,
     sourceOwnedConstructionsForEvidence, requestConstructionBundles, conversationalConstructionBundles, constructionBundlesForScope,
     sourceOwnedLanguageClusterForAlias, sourceOwnedLanguageProfilesCached, surfaceLanguageClusterCached,
-    surfaceLanguageProfilesCached, targetProfilePatternsCached, warmTargetProfilePatterns, uniqueRecordsById
+    surfaceLanguageProfilesCached, targetProfilePatternsCached, uniqueRecordsById
   } = surfaceLanguageRuntime;
-  // A resident-only hydration miss must never crash the turn: an ordinary
-  // question whose language cluster had never been touched before (a
-  // request-evidence cluster, a translation target -- anything beyond
-  // SCCE_STARTUP_LANGUAGE_LIMIT's bounded warm set) failed the whole turn
-  // with the raw "was not warmed" error surfaced to the caller
-  // (live-verified on "tell me about mmorpgs"/"tell me about einstein").
-  // The resident-only attempt still runs first, so the common warm-
-  // cluster case keeps its fast path; only a genuine miss pays a real
-  // durable hydration -- once, since the cache holds it resident after.
-  const hydrateSurfaceLanguageMemoryResidentOrDurable: typeof hydrateSurfaceLanguageMemoryCached = async (limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, hydrationOptions) => {
-    try {
-      return await hydrateSurfaceLanguageMemoryCached(limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, hydrationOptions);
-    } catch (error) {
-      if (!hydrationOptions?.residentOnly || !isResidentRuntimeNotWarmError(error)) throw error;
-      return hydrateSurfaceLanguageMemoryCached(limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, { ...hydrationOptions, residentOnly: false });
-    }
-  };
   const { activeBrainMarker, calibrationModelsCached, correctionRulesCached } = runtimeMemory;
   const { learnHydrateReplan } = runtimeAcquisition;
   const {
@@ -1051,7 +1033,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       kernelTrace({ stage: "runtime.start", label: "kernel.turn", counts: { textChars: input.text.length } });
       const repoFiles = repoFilesFromMetadata(input.metadata);
       const documentGenerationRequest = documentGenerationRequestFromMetadata(input.metadata);
-      const fastRuntimeBudget = fastRuntimeBudgetRequested(input.metadata);
       // A phase boundary reports progress and honors request cancellation.
       // It admits nothing and refuses nothing: there is no turn deadline,
       // invented or fitted, for work to be gated on. Timing is measured
@@ -1120,20 +1101,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         : requestProgramCluster ?? (sourceLanguageAlias
           ? await sourceOwnedLanguageClusterForAlias(
             sourceLanguageAlias,
-            input.text,
-            { residentOnly: fastRuntimeBudget }
+            input.text
           )
-          : await surfaceLanguageClusterCached(input.text, fastRuntimeBudget));
-      // Same rule as the durable evidence escalation: a fast budget may skip the durable scan when the resident set
-      // already answers, but it may not turn an unsearched memory into an empty one. The server sets
-      // `fastLocalEvidenceAnswer` on every API turn, so the durable profile scan was permanently off and the turn saw
-      // zero language profiles against 22,482 stored -- which starves requirement activation, and through it every
-      // reasoning gate, on every request.
-      if (!deps.evaluationCondition?.flags.disableLanguageMemory
-        && !selectedSurfaceCluster && fastRuntimeBudget && !sourceLanguageAlias) {
-        phaseCheckpoint("kernel.turn.language_cluster_escalation");
-        selectedSurfaceCluster = await surfaceLanguageClusterCached(input.text, false).catch(() => undefined);
-      }
+          : await surfaceLanguageClusterCached(input.text));
       // The cluster's member that actually matches this request's surface, chosen deterministically rather than by array order.
       const selectedSurfaceProfile = selectedSurfaceCluster
         ? selectLanguageProfileForSurface(selectedSurfaceCluster.members, input.text) ?? selectedSurfaceCluster.members[0]
@@ -1144,7 +1114,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         durationMs: Date.now() - surfaceClusterStarted,
         counts: { profiles: selectedSurfaceCluster?.profileIds.length ?? 0 },
         support: {
-          residentOnly: fastRuntimeBudget,
           durableProfileScanAllowed: !deps.evaluationCondition?.flags.disableLanguageMemory,
           sourceLanguageAlias: sourceLanguageAlias ?? null,
           sourceLanguageAliasResolved: sourceLanguageAlias ? Boolean(selectedSurfaceCluster) : null,
@@ -1178,13 +1147,13 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           surfaceLanguageId: surfaceRequestLanguage?.identity.id ?? null, requestProgramProfileIds: requestProgramOwnerIds,
           script: requestLanguage?.identity.script ?? null, closedClass: requestLanguage?.identity.closedClass.slice(0, 6).map(row => row.word) ?? [] }
       });
-      const hydrateAuthorityLanguage = () => hydrateSurfaceLanguageMemoryResidentOrDurable(
+      const hydrateAuthorityLanguage = () => hydrateSurfaceLanguageMemoryCached(
         12,
         selectedSurfaceCluster,
         unscopedLanguageReason,
         undefined,
         "",
-        { residentOnly: fastRuntimeBudget, languageId: requestLanguageId, purpose: "request_seed", sourceOwnedRequest: Boolean(requestProgramCluster) }
+        { languageId: requestLanguageId, purpose: "request_seed", sourceOwnedRequest: Boolean(requestProgramCluster) }
       );
       const baseAuthorityLanguage = await evaluationComponent(
         "language-memory",
@@ -1208,19 +1177,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       });
       phaseCheckpoint("runtime.seed.language.complete");
       const exactRequestFramesStarted = Date.now();
-      // A resident miss must never fail the turn -- the same rule the language-memory hydration above already
-      // follows. Promoting reviewed material invalidates this cache, so the very next served request found it cold,
-      // and because every served turn runs resident-only it threw "resident semantic-frames was not warmed" and
-      // returned a 500: accepting new knowledge broke the next question asked about it. The resident attempt still
-      // runs first, so a warm cache keeps its fast path; only a genuine miss pays the durable read.
       const exactRequestFrames = deps.evaluationCondition?.flags.disableLanguageMemory
         ? []
-        : await requestSemanticFrames(input.text, { residentOnly: fastRuntimeBudget })
-          .catch(async error => {
-            if (!fastRuntimeBudget || !isResidentRuntimeNotWarmError(error)) throw error;
-            phaseCheckpoint("kernel.turn.request_frames_escalation");
-            return requestSemanticFrames(input.text, { residentOnly: false });
-          });
+        : await requestSemanticFrames(input.text);
       kernelTrace({
         stage: "runtime.seed.request_frames",
         label: "kernel.turn",
@@ -1295,11 +1254,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const durableDialogueProfileId = dialogueTargetProfileId(dialogueConversationId, translationTarget ?? locale);
       const durableDialoguePatterns = deps.evaluationCondition?.flags.disableLanguageMemory === true
         ? []
-        : await targetProfilePatternsCached(durableDialogueProfileId, undefined, true)
+        : await targetProfilePatternsCached(durableDialogueProfileId, undefined)
           .catch(() => []);
-      if (!durableDialoguePatterns.length && deps.evaluationCondition?.flags.disableLanguageMemory !== true) {
-        warmTargetProfilePatterns(durableDialogueProfileId);
-      }
       const durableDialogueStyle = durableDialoguePatterns.length
         ? styleProfileFromTargetProfilePatterns({
           patterns: durableDialoguePatterns,
@@ -1455,7 +1411,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       throwIfRuntimeAborted(requestSignal, "runtime.seed.contextual_qa.read.complete");
       const contextualQaRetrieval = contextualQaConstructions ? await graphForText(input.text, {
         allowSemanticFrameEvidence: true, evidenceFirst: true, sourceAnchoringRequired: true,
-        evidenceAccess: { sourceCodeEvidenceAllowed: false }, residentOnly: fastRuntimeBudget,
+        evidenceAccess: { sourceCodeEvidenceAllowed: false },
         languageModels: authorityLanguage.state.models ?? [], continuationPopulation: authorityLanguage.state.continuationPopulation,
         contextualQa: { constructions: contextualQaConstructions, generation: contextualQaGeneration,
           sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist }
@@ -1862,7 +1818,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               continuationPopulation: authorityLanguage.state.continuationPopulation,
               // The same current source-demand decision governs initial anchoring and durable escalation.
               sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
-              residentOnly: fastRuntimeBudget,
               // So a slice served from cache records which condition owns the entry, which is what the sealed
               // verifier's cache-owner check reads.
               ...(fieldEvaluation ? { evaluation: fieldEvaluation } : {})
@@ -1937,12 +1892,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: { objectId: discourseObject?.objectId ?? null, bound: discourseEvidenceBound, bindingConfidence: discourseObject?.bindingConfidence ?? null }
         });
       }
-      // The resident slice is a latency optimization, not a corpus. The server sets `fastLocalEvidenceAnswer` on
-      // every API turn, so `residentOnly` was permanently on and the durable corpus was unreachable through the
-      // product's own API: asked "Who was Ada Lovelace?" against a brain holding her article, the HTTP path
-      // abstained while the same kernel answered correctly in-process. A fast budget may skip the durable search
-      // when the resident neighbourhood already carries usable evidence; it may not turn an unsearched corpus into
-      // an abstention. When nothing durable survives, the search actually runs.
+      // The resident slice is a latency optimization, not a corpus. It may serve a request the resident
+      // neighbourhood already answers; it may not turn an unsearched corpus into an abstention. (It once did:
+      // a server-set budget flag made the resident path permanent, the durable corpus was unreachable through
+      // the product's own API, and the HTTP path abstained on "Who was Ada Lovelace?" against a brain holding
+      // her article while the same kernel answered correctly in-process.) When the resident slice does not
+      // answer the subject, the durable search actually runs.
       const durableSliceEvidence = (slice: typeof graphSlice): number => slice.evidence
         .filter(span => !String(span.id).startsWith("evidence_session_") && !isCodeEvidenceSpan(span)).length;
       // "Carries evidence" is not "carries this subject". Asked "Who is Mr Darcy?", the resident neighbourhood
@@ -1972,7 +1927,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // 5s here and 6.5s in the semantic retrieval it leads to, reached its build step 19.5s into a 10s budget with
       // the deadline long gone, and answered with prose about the request instead of a built program. What the
       // request depends on is projected, not assumed -- a program request measures a source dependence of ~1e-7.
-      if (!declaredEvidenceIds && fastRuntimeBudget && !discourseEvidenceBound && !residentSliceAnswersSubject && retrievalDemand.durableEscalationAllowed) {
+      if (!declaredEvidenceIds && !discourseEvidenceBound && !residentSliceAnswersSubject && retrievalDemand.durableEscalationAllowed) {
         const escalationStarted = Date.now();
         phaseCheckpoint("kernel.turn.durable_retrieval_escalation");
         const durableSlice = await graphForText(subjectRetrievalText, {
@@ -1983,7 +1938,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           languageModels: authorityLanguage.state.models ?? [],
           continuationPopulation: authorityLanguage.state.continuationPopulation,
           sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
-          residentOnly: false
         }).catch(() => undefined);
         const adoption = adoptAdmittedDurableGraphSlice({ resident: graphSlice, durable: durableSlice,
           requestText: input.text, closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
@@ -3218,13 +3172,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const [evidenceSurfaceClusters, evidenceOwnedCluster] = await Promise.all([
         deps.evaluationCondition?.flags.disableLanguageMemory
           ? Promise.resolve([])
-          : surfaceLanguageProfilesCached(fastRuntimeBudget).then(result => result.clusters),
+          : surfaceLanguageProfilesCached().then(result => result.clusters),
         deps.evaluationCondition?.flags.disableLanguageMemory || !evidenceSourceVersionIds.length
           ? Promise.resolve(undefined)
           : evidenceOwnedLanguageClusterCached(
             evidenceSourceVersionIds,
-            input.text,
-            { residentOnly: false }
+            input.text
           )
       ]);
       // Exact source ownership keeps realization out of unrelated profiles in the global window.
@@ -3268,7 +3221,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const turnSequences = turnSignals.sentenceSequences;
       const nearDuplicateTurn = turnSequences.length > 0
         && selectedEvidence.some(span => spanContainsRequestNearDuplicateSentence(span, turnSequences));
-      const candidateHydrateResidentOnly = nearDuplicateTurn && Boolean(answerProposal);
       const evidenceOutputLanguage = !sourceSpeech && evidenceSurfaceCluster
         && (evidenceSurfaceCluster.id !== selectedSurfaceCluster?.id || authorityLanguage.hydrationPurpose !== "realization"
           || !authorityLanguage.state.models.length)
@@ -3278,12 +3230,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           "evidence-source-cluster-selected",
           undefined,
           "",
-          // Resolve the exact evidence-owned population through the shared cache.
-          candidateHydrateResidentOnly ? { residentOnly: true } : { residentOnly: false }
-        ).catch(error => {
-          if (candidateHydrateResidentOnly && isResidentRuntimeNotWarmError(error)) return undefined;
-          throw error;
-        })
+        )
         : undefined;
       // Realization uses the learned corpus role independently of request authority.
       const roleLanguageCluster = preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.softwareSymbolic
@@ -3296,11 +3243,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         ? await languageIdentityRuntime.resolver(realizationOwnerIds) : undefined;
       const realizationLanguageReady = Boolean(requestLanguageId && realizationCandidates.some(value => value
         && value.state.scope.profileIds.every(profileId => realizationResolver?.profile(profileId) === requestLanguageId)));
-      const roleHydrationOptions = preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.publicDomainProse
-        ? { residentOnly: false, languageId: roleHydrationLanguageIdentityId(preferredSurfaceCorpusRole, requestLanguageId) }
-        : preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.softwareSymbolic
-          ? { residentOnly: false }
-          : { residentOnly: candidateHydrateResidentOnly || realizationLanguageReady, languageId: roleHydrationLanguageIdentityId(preferredSurfaceCorpusRole, requestLanguageId) };
+      const roleHydrationOptions = preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.softwareSymbolic
+        ? {}
+        : { languageId: roleHydrationLanguageIdentityId(preferredSurfaceCorpusRole, requestLanguageId) };
       const roleOutputLanguage = preferredSurfaceCorpusRole && !exactCreativeAuthorityReady && !sourceSpeech
         ? await hydrateSurfaceLanguageMemoryCached(
           12,
@@ -3309,35 +3254,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           preferredSurfaceCorpusRole,
           input.text,
           roleHydrationOptions
-        ).catch(error => {
-          if (roleHydrationOptions.residentOnly !== true || !isResidentRuntimeNotWarmError(error)) throw error;
-          // Factual encyclopedic realization already has the request/authority
-          // language resident and deliberately falls back to it below. Warming
-          // that optional role population during the same turn is not
-          // background work: on r004 it overlapped validation for 14.3s and
-          // made the emission write take 5s. Keep conversational displacement
-          // warming intact, but leave this factual evidence miss side-effect
-          // free.
-          const optionalEncyclopedicMiss = requestedAuthority === "factual"
-            && preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.encyclopedic;
-          if (!optionalEncyclopedicMiss && !realizationLanguageReady) {
-            warmSurfaceLanguageMemory(
-              12,
-              roleLanguageCluster,
-              "role-output-language-unresolved",
-              preferredSurfaceCorpusRole,
-              input.text,
-              { residentOnly: false, languageId: requestLanguageId }
-            );
-            kernelTrace({
-              stage: "runtime.candidates.language_role.deferred",
-              label: "kernel.turn",
-              durationMs: 0,
-              support: { role: preferredSurfaceCorpusRole ?? null, cluster: selectedSurfaceCluster?.id ?? null }
-            });
-          }
-          return undefined;
-        })
+)
         : undefined;
       throwIfRuntimeAborted(requestSignal, "runtime.candidates.language_role.complete");
       // The role corpus speaks when it has learned this language; an empty role falls back to what the evidence owns.
@@ -3380,8 +3297,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       }
       const productionTranslationProfiles = translationTarget
         ? (await sourceOwnedLanguageProfilesCached(
-          [translationTarget],
-          { residentOnly: fastRuntimeBudget }
+          [translationTarget]
         )).profiles
         : [];
       let productionTranslationPlan: TranslationPlan | undefined;
@@ -3455,21 +3371,19 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         }));
         if (deps.evaluationCondition?.flags.disableLanguageMemory !== true) {
           surfaceLanguage = productionTranslationPlan.targetCluster
-            ? await hydrateSurfaceLanguageMemoryResidentOrDurable(
+            ? await hydrateSurfaceLanguageMemoryCached(
               12,
               productionTranslationPlan.targetCluster,
               "translation-target-cluster-selected",
               undefined,
-              "",
-              { residentOnly: fastRuntimeBudget }
+              ""
             )
-            : await hydrateSurfaceLanguageMemoryResidentOrDurable(
+            : await hydrateSurfaceLanguageMemoryCached(
               12,
               undefined,
               "translation-target-ambiguous-or-unknown",
               undefined,
-              "",
-              { residentOnly: fastRuntimeBudget }
+              ""
             );
         }
       }
@@ -6457,9 +6371,6 @@ function requireHydratedSurfaceLanguage<T>(value: T | undefined, context: string
   throw new Error(`hydrated runtime unavailable: required learned surface language for ${context}`);
 }
 
-function isResidentRuntimeNotWarmError(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith("hydrated runtime unavailable: resident");
-}
 
 /** Undefined when the host exposed no accounting, or when the two snapshots cannot be differenced. */
 function measuredTurnResourceUsage(start: ReturnType<typeof captureResourceUsageSnapshot>): { resourceUsage: NonNullable<TurnResult["timing"]>["resourceUsage"] } | undefined {

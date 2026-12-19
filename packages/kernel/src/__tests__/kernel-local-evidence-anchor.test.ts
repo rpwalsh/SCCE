@@ -286,7 +286,7 @@ describe("kernel local evidence source anchoring", () => {
       const startedMonotonicMs = performance.now() - 6_000;
       const result = await kernel.turn({ text: "Who was Ada Lovelace?", requestedAuthority: "factual",
         ...(streamed ? { runtimeControl: { onProgress: () => undefined } } : {}),
-        metadata: { runtime: { fastLocalEvidenceAnswer: true, productionBoundedAnswer: true,
+        metadata: { runtime: {
           deadline: {
             schema: "scce.runtime_deadline.v1",
             clock: "node.performance.v1", budgetMs: 5_000, startedMonotonicMs, deadlineMonotonicMs: startedMonotonicMs + 5_000
@@ -301,7 +301,11 @@ describe("kernel local evidence source anchoring", () => {
         expect(profileReads.some(read => !read.sourceVersionIds.length && read.profileIds.length === profiles.length)).toBe(true);
         expect(profileReads.some(read => read.sourceVersionIds.includes(String(ada.sourceVersionId))
           && read.profileIds.length === 1 && read.profileIds[0] === profile.id)).toBe(true);
-        expect(modelScopes.every(profileIds => profileIds.length === 1 && profileIds[0] === profile.id), JSON.stringify({ modelScopes, profileLanguages: [...profileLanguages],
+        // Model reads are either exact-profile reads for the evidence owner or the role-scoped
+        // corpus-plan reads (no profileIds; bounded by source system and corpus role in the plan).
+        // The resident-only fast path used to abort the role hydration before it read anything,
+        // which is the only reason every read was once exact-profile.
+        expect(modelScopes.every(profileIds => profileIds.length === 0 || (profileIds.length === 1 && profileIds[0] === profile.id)), JSON.stringify({ modelScopes, profileLanguages: [...profileLanguages],
           modelCount: learnedModels.length, closedClassSize: deriveClosedClassWords({ continuationPopulation: {
             languageId: profileLanguages.get(profile.id)!, modelCount: learnedModels.length, continuationCounts } }).size,
           stages: stages.filter(stage => ["runtime.seed.language_identity", "language.cache.lookup", "runtime.candidates.language_role"].includes(stage.stage))
@@ -1944,7 +1948,7 @@ describe("kernel local evidence source anchoring", () => {
         idFactory: ids, clock, deterministicReplay: true });
       await kernel.warmup({ graph: true, language: true, brain: false, profile: false, corrections: false });
       sources.push(book);
-      const result = await kernel.turn({ text: request, metadata: { fastLocalEvidenceAnswer: true } });
+      const result = await kernel.turn({ text: request });
       expect(result.evidence.map(span => String(span.id))).toContain(String(book.id));
       expect(result.answer).toContain(captain);
       expect(result.answer).toContain(vessel);
@@ -2814,13 +2818,13 @@ describe("kernel evaluation conditions use production component boundaries", () 
     }
   });
 
-  it("keeps the fast request path from reading disabled language memory", async () => {
-    const turn = await evaluationTurn("no_language_memory", "Who was Ada Lovelace?", true);
+  it("keeps a request from reading disabled language memory", async () => {
+    const turn = await evaluationTurn("no_language_memory", "Who was Ada Lovelace?");
     expect(turn.fixture.metrics.languageMemoryReads).toBe(0);
     expect(verifyEvaluationTrace(turn.condition, turn.trace)).toMatchObject({ valid: true, violations: [] });
   });
 
-  async function evaluationTurn(conditionId: EvaluationConditionId, text = "Who was Ada Lovelace?", fastLocalEvidenceAnswer = false) {
+  async function evaluationTurn(conditionId: EvaluationConditionId, text = "Who was Ada Lovelace?") {
     const clock = createClock({ fixedTime: 9000, stepMs: 1 });
     const hasher = createHasher();
     const ids = createIdFactory({ clock, hasher, deterministicReplay: true });
@@ -2849,7 +2853,7 @@ describe("kernel evaluation conditions use production component boundaries", () 
       evaluationCondition: condition,
       evaluationRunId: "kernel-evaluation-integration"
     });
-    const result = await kernel.turn({ text, metadata: { questionId: `question-${conditionId}`, fastLocalEvidenceAnswer } });
+    const result = await kernel.turn({ text, metadata: { questionId: `question-${conditionId}` } });
     const trace = result.evaluationTrace as unknown as EvaluationTraceEvent[];
     return { condition, fixture, result, trace };
   }

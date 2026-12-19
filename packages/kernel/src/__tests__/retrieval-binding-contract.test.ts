@@ -98,7 +98,7 @@ describe("every retrieval path decides admissibility from the same binding", () 
 
   it("keeps the declaring source on the source-anchored path", async () => {
     prime();
-    const slice = await retrieval([planner, viewer]).graphForText(REQUEST, { sourceAnchoringRequired: true, residentOnly: true });
+    const slice = await retrieval([planner, viewer]).graphForText(REQUEST, { sourceAnchoringRequired: true });
     expect(slice.evidence?.map(row => String(row.id))).toContain("evidence_span.program_planner_declaration");
   });
 
