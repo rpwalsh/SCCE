@@ -225,7 +225,7 @@ import {
 import { hybridRecall } from "./retrieval.js";
 import { captureResourceUsageSnapshot, measureResourceUsageDelta } from "./resource-usage-accounting.js";
 import { createRuntimeAcquisition } from "./runtime-acquisition.js";
-import { admissionTierDiagnostics, answerCoversRequest, localEvidenceAnswerIsQuotationRecall, preferredLocalEvidenceAnswer, requestContentEvidenceUnits, sourceEvidenceAnchorsForRequest } from "./local-evidence-runtime.js";
+import { answerCoversRequest, localEvidenceAnswerIsQuotationRecall, preferredLocalEvidenceAnswer, requestContentEvidenceUnits, sourceEvidenceAnchorsForRequest } from "./local-evidence-runtime.js";
 import { normalizePriorKey, splitPriorUnits } from "./kernel-answer-primitives.js";
 import { codeLanguageForRequirementState, codeRequestObservedRequirements, codeRequestRequirements, codeRequestSignal, typedProgramBehaviorFromMetadata } from "./code-request.js";
 import {programValidationApprovalInput} from "./program-validation-approval.js";
@@ -249,6 +249,7 @@ import type { RuntimeReplanMotion } from "./runtime-motion.js";
 import {
   RUNTIME_TERMINAL_INVENTION_POLICY_ID,
   explicitRuntimeDiagnosticRequest,
+  insufficientSupportSpeechRefused,
   fastRuntimeBudgetRequested,
   metadataWithRuntimeReplanMotion,
   previousDialogueStateFromMetadata,
@@ -2115,11 +2116,19 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           graphEdges: graph.edges.length
         }
       });
+      // The pool is what retrieval admitted, minus control-corpus spans. It is NOT re-filtered by the access
+      // policy's source-code requirement: that requirement is a retrieval-routing policy (graphForText already
+      // received it as evidenceAccess), and re-applying it here as a code-only gate was a second, stricter
+      // reading of the same policy that disagreed with its upstream — measured live 2026-12-19, a factual turn
+      // whose operator routing had activated workspace_repair erased all 11 prose spans retrieval had admitted
+      // and starved proof, semantic retrieval and the powerwalk. Code admissibility at the assertion boundary
+      // is decided once, by the binding read inside evidenceAdmissibleUnderAccessPolicy: prose is admissible on
+      // any mechanism, code only when allowed or identity-bound (retrieval-binding.ts states this design).
       const unsealedEvidencePool = discourseEvidenceBound
         ? mergeEvidenceSpans([...sessionEvidence, ...metadataEvidence, ...graphSlice.evidence.filter(span => explicitContextEvidenceIds.has(String(span.id)))]).filter(span => !isControlCorpusSpan(span))
         : evidenceAdmissibleUnderAccessPolicy(
           mergeEvidenceSpans([...sessionEvidence, ...metadataEvidence, ...graphSlice.evidence])
-            .filter(span => !isControlCorpusSpan(span) && (!evidenceAccessPolicy.sourceCodeEvidenceRequired || isCodeEvidenceSpan(span))),
+            .filter(span => !isControlCorpusSpan(span)),
           evidenceAccessPolicy,
           input.text
         );
@@ -2168,16 +2177,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: { requestUnits: carriedRequestUnits.slice(0, 8) }
         });
       }
+      // ONE admission pass per turn, and it already happened: the graph resolver ran the source-identity
+      // authority over its search results and admitted the slice this pool was merged from. This audit used to
+      // re-run the same authority over the merged pool — a second admission pass over a differently-shaped
+      // input (preview-windowed spans, session/metadata spans merged in, this turn's primed scaffolding state)
+      // whose verdict could and did discard the first pass's admissions wholesale (traced live 2026-12-19:
+      // retrieval admitted 11 spans for "What is a creator?", this audit admitted 0, and proof, semantic
+      // retrieval and the powerwalk all starved on the empty set). The turn now carries retrieval's admissions
+      // forward: the audit is a report of that carried state, not a re-decision. The `required` flag is the
+      // turn's own source-demand decision, the same one that governed retrieval's anchoring.
       const sourceAnchorAudit = discourseEvidenceBound
         ? carriedPoolCarriesRequest
           ? { required: false, anchors: [] as string[], evidence }
           : { required: true, anchors: carriedRequestUnits, evidence: [] as EvidenceSpan[] }
-        // The single admission authority the answer proposers already use, so the pool the turn keeps is the pool
-        // the answer may draw from. The stricter title-only audit kept the Deep Space Nine article out of
-        // "Who played Sisko?" while the proposers would have admitted it on its binding sentence.
-        : sourceIdentityAdmissibleEvidenceForRequest(requestedAuthority === "creative" ? subjectRetrievalText : input.text, evidence, semanticFrameBoundEvidenceIds, requestClosedClassWords());
-      // The turn's own admission, traced separately from retrieval's: both call the same authority over different
-      // pools, and a turn that admitted nothing here after retrieval admitted plenty was indistinguishable.
+        : { required: retrievalDemand.sourceAnchoringRequired,
+            anchors: sourceEvidenceAnchorsForRequest(requestedAuthority === "creative" ? subjectRetrievalText : input.text),
+            evidence };
       kernelTrace({
         stage: "turn.source_anchor_audit",
         label: "kernel.turn",
@@ -2185,29 +2200,23 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         support: {
           required: sourceAnchorAudit.required,
           anchors: sourceAnchorAudit.anchors.slice(0, 6),
-          tiers: admissionTierDiagnostics,
+          carriedFromRetrieval: !discourseEvidenceBound,
           promotedIn: evidence.filter(span => span.status === "promoted").length,
           promotedAdmitted: sourceAnchorAudit.evidence.filter(span => span.status === "promoted").length
         }
       });
-      // Empty audit over a titleless pool: identity admission can never bind
-      // workspace-file spans, so fall back to the titleless spans the graph
-      // slice already content-admitted; titled corpora keep strict abstention.
-      // Session spans are titleless too, and this fallback is how an earlier question's spans became the pool for
-      // an unrelated later one (Ada Lovelace spans admitted for "Who is Albert Einstein?", live 2026-09-10). A
-      // session span stays only when it carries something the request actually asks about.
+      // Session spans are conversation state, not corpus admissions: an earlier question's spans became the
+      // pool for an unrelated later one before (Ada Lovelace spans admitted for "Who is Albert Einstein?",
+      // live 2026-09-10). A session span stays in the admissible set only when it is frame-bound to this turn
+      // or carries something the request actually asks about.
       const fallbackContentUnits = requestContentEvidenceUnits(input.text).map(unit => unit.toLocaleLowerCase());
       const sessionSpanMentionsRequest = (span: EvidenceSpan): boolean => {
         if (!String(span.id).startsWith("evidence_session_")) return true;
         const spanText = String(span.text ?? span.textPreview ?? "").toLocaleLowerCase();
         return fallbackContentUnits.some(unit => unit.length >= 3 && spanText.includes(unit));
       };
-      const auditFallbackEvidence = sourceAnchorAudit.required && !sourceAnchorAudit.evidence.length
-        ? evidence.filter(span => !evidenceSpanProvenanceTitle(span) && sessionSpanMentionsRequest(span)).slice(0, 24)
-        : [];
-      let admissibleEvidence = sourceAnchorAudit.required
-        ? (sourceAnchorAudit.evidence.length ? sourceAnchorAudit.evidence : auditFallbackEvidence)
-        : evidence;
+      let admissibleEvidence = (sourceAnchorAudit.required ? sourceAnchorAudit.evidence : evidence)
+        .filter(span => sessionSpanMentionsRequest(span) || semanticFrameBoundEvidenceIds.has(String(span.id)));
       // Aboutness decided by the subject's own graph community rather than by counting words in the span.
       //
       // `expandAdmissibleCommunity` grows a community from a seed by confirmed personalized-PageRank mass while
@@ -2260,7 +2269,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         counts: {
           pool: evidence.length,
           admitted: admissibleEvidence.length,
-          fallback: auditFallbackEvidence.length,
+          fallback: 0,
           // A session turn reaching the admitted set is a defect, not a detail: it is how an earlier question
           // became the answer to a later one. Counted here so the trace shows it without a rerun.
           sessionAdmitted: admissibleEvidence.filter(span => String(span.id).startsWith("evidence_session_")).length
@@ -5566,6 +5575,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         });
         answer = "";
       }
+      // When this turn's own force resolution is insufficient_support, the decline is the only speakable
+      // output. A terminal runtime-motion candidate asserts nothing and is composed from the request's own
+      // anchors, so the lane-level echo guards exempt it by design and the shape check above needs a fuller
+      // overlap than a fragment has — measured live 2026-12-19, a turn that had already resolved
+      // insufficient_support for "What is a creator?" spoke the one-word fragment "What" back as its answer.
+      // The gate is on the force, not the surface shape: an evidence-free dialogue-continuation selected under
+      // insufficient_support is withheld here, and the withheld-surface record renders the decline.
+      if (answer.trim() && insufficientSupportSpeechRefused(judged.selected, selectedAssistantForce.force)) {
+        kernelTrace({
+          stage: "turn.output.insufficient_support_motion_refused",
+          label: "kernel.turn",
+          counts: { answerChars: answer.length },
+          support: { selectedCandidateId: judged.selected.id, kind: judged.selected.kind, assistantForce: selectedAssistantForce.force }
+        });
+        answer = "";
+      }
       // A citation names where the answer came from; it asserts nothing of its own, so it is attached to the
       // release text and never to the text proof-carrying certification reads. Attached before, it became one more
       // sentence for releaseText to certify against evidence, was rejected, and took the whole citation out of the
@@ -6684,7 +6709,13 @@ function evidenceInSubjectCommunity(
 const TURN_REQUIREMENT_FLUSH_STEPS = 4;
 const TURN_REQUIREMENT_FLUSH_MS = 30_000;
 
-/** A completed durable lookup changes the turn only through the existing source-admission authority. */
+/**
+ * A completed durable lookup changes the turn only when it carries the subject better than the resident slice.
+ * The source-admission authority measures that carriage (the counts), but it no longer re-filters the winning
+ * slice's evidence: both slices are retrieval products whose spans were admitted when retrieval produced them,
+ * and replacing the durable slice's evidence with a second pass's subset was the same double-admission defect
+ * as the turn-level audit (traced live 2026-12-19). Adoption keeps the durable slice whole.
+ */
 export function adoptAdmittedDurableGraphSlice(input: {
   resident: RuntimeGraphSliceValue;
   durable?: RuntimeGraphSliceValue;
@@ -6705,10 +6736,7 @@ export function adoptAdmittedDurableGraphSlice(input: {
   const counts = { residentCount: input.resident.evidence.length, residentAdmitted: residentAdmitted.length,
     durableCount: input.durable?.evidence.length ?? 0, durableAdmitted: durableAdmitted.length };
   if (!input.durable || !durableAdmitted.length) return { ...counts, slice: input.resident, adopted: false };
-  const admittedIds = new Set(durableAdmitted.map(span => String(span.id)));
-  return { ...counts, adopted: true, slice: { ...input.durable, evidence: durableAdmitted,
-    graph: graphFilteredToEvidence(input.durable.graph, durableAdmitted),
-    semanticFrameBoundEvidenceIds: input.durable.semanticFrameBoundEvidenceIds?.filter(id => admittedIds.has(id)) } };
+  return { ...counts, adopted: true, slice: input.durable };
 }
 
 function evidenceAdmissibleUnderAccessPolicy(

@@ -146,6 +146,20 @@ export function isTerminalNonAssertiveRuntimeMotionCandidate(candidate: Candidat
 }
 
 
+/**
+ * When a turn's force resolution is insufficient_support, the decline is the only speakable output, so an
+ * evidence-free dialogue continuation — the terminal runtime-motion candidate above all — must not be
+ * realized. The check is on the resolved force, not the surface shape: the motion surface is composed from
+ * the request's own anchors, so shape-based echo guards exempt exactly the fragment this refuses ("What"
+ * spoken back to "What is a creator?", live 2026-12-19, on a turn that had already resolved
+ * insufficient_support before the mouth spoke).
+ */
+export function insufficientSupportSpeechRefused(candidate: CandidateSurface, assistantForce: string): boolean {
+  if (assistantForce !== "insufficient_support") return false;
+  return isTerminalNonAssertiveRuntimeMotionCandidate(candidate)
+    || (candidate.kind === "dialogue-continuation" && candidate.evidenceIds.length === 0);
+}
+
 /** The non-assertive motion boundary: it marks a turn nothing resolved, never a selected meaning to realize. */
 export function isNonAssertiveRuntimeMotionConstruct(construct: ConstructGraph): boolean {
   return construct.nodes.some(node => jsonRecord(node.metadata).schema === "scce.runtime_motion_construct.v1");
