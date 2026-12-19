@@ -330,7 +330,6 @@ export * from "./request-authority.js";
 export * from "./cognitive-planner.js";
 export * from "./spectral-forecast.js";
 export * from "./source-completion-contract.js";
-export * from "./scce-runtime.js";
 export * from "./safety.js";
 export * from "./self.js";
 export * from "./kernel.js";
