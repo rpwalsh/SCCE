@@ -179,7 +179,7 @@ export function factualProducerAuthority(candidate: SurfaceCandidate, input: Spe
   const selectedClaims = (candidate.plannedClaims ?? input.claimBases ?? input.selectedProposal?.claims ?? []).filter(claim =>
     claim.evidenceIds.length > 0 && claim.evidenceIds.every(id => ids.has(String(id)))
   );
-  const claims = selectedClaims;
+  const claims = selectedClaims.length ? selectedClaims : proofFrameClaims(input, evidenceIds);
   if (!claims.length || evidenceIds.some(id => !input.evidence.some(span => String(span.id) === String(id)))) return undefined;
   return {
     schema: "scce.mouth.factual_producer_authority.v1",
@@ -187,6 +187,35 @@ export function factualProducerAuthority(candidate: SurfaceCandidate, input: Spe
     evidenceIds,
     claims: [...claims]
   };
+}
+
+/** The proof lane stamps its claim identity in the selected candidate's audit
+ *  (semanticFrame.claimId / semanticFrame.evidenceIds) -- a different namespace from the
+ *  PlannedClaim inventories factualProducerAuthority reads. When that claimId is exactly
+ *  this turn's entailment claim and the proof is about that claim, the claim is the real
+ *  producer of an evidence-bound realization of the selected candidate, so it enters the
+ *  same claim inventory here instead of dying as missing_producer_authority. */
+function proofFrameClaims(input: SpeakInput, candidateEvidenceIds: readonly EvidenceId[]): PlannedClaim[] {
+  const frame = jsonRecord(jsonRecord(input.selectedCandidate?.audit).semanticFrame);
+  const claimId = stringFromJson(frame.claimId);
+  if (!claimId || claimId !== input.entailment.claim.id
+    || input.entailment.proof.claimId !== input.entailment.claim.id
+    || !input.entailment.claim.text.trim()) return [];
+  const frameEvidence = new Set(stringArrayFromJson(frame.evidenceIds));
+  const boundIds = candidateEvidenceIds.filter(id => frameEvidence.has(String(id)));
+  if (!boundIds.length) return [];
+  return [{
+    id: input.entailment.claim.id,
+    text: input.entailment.claim.text,
+    basis: "source_synthesis",
+    evidenceIds: boundIds,
+    priorIds: [],
+    graphNodeIds: [],
+    graphEdgeIds: [],
+    externallyFactual: true,
+    hypothetical: false,
+    trace: toJsonValue({ source: "mouth.selected_proof_frame_claim", proofId: input.entailment.proof.id })
+  }];
 }
 
 /** Proof-verified plans stay private to this Mouth invocation; caller-authored JSON cannot mint source authority. */

@@ -308,7 +308,7 @@ export interface LanguageGenerationResult {
   averageInformation: number;
   confidence: number;
   competence: LanguageCompetenceVector;
-  stoppedBy: "empty" | "generation_extent" | "source_exhausted";
+  stoppedBy: "empty" | "generation_extent" | "source_exhausted" | "coverage_satisfied";
   audit: JsonValue;
 }
 
@@ -1185,7 +1185,7 @@ function generateFromLanguageMemory(input: LanguageGenerationInput): LanguageGen
     .map(piece => piece.id ?? piece.source));
   const compressionApplied = selectedSemanticPieces.some(piece => Boolean(piece.compressionApplied));
   const discourseShapeId = selectedSemanticPieces.find(piece => piece.discourseShapeId)?.discourseShapeId ?? semanticRhetoricalPlan?.id;
-  const stoppedBy: LanguageGenerationResult["stoppedBy"] = text ? (symbols.length >= generationExtent ? "generation_extent" : "source_exhausted") : "empty";
+  const stoppedBy: LanguageGenerationResult["stoppedBy"] = text ? discourse.stopReason : "empty";
   const averageInformation = orderUsage.length ? mean(orderUsage.map(row => row.averageInformation)) : 0;
   const importedUseMass = importedLanguageUnitIdsUsed.length
     + importedPhrasePatternIdsUsed.length
@@ -2943,12 +2943,16 @@ function stopReasonForDiscourse(input: {
   frameAtoms: readonly LanguageGenerationAtom[];
 }): LanguageDiscourseTrace["stopReason"] {
   if (!input.text.trim() || !input.moves.length) return "empty";
-  if (input.symbolCount >= input.generationExtent) return "generation_extent";
   const required = input.requiredTerms.filter(term => (term.weight ?? 0) >= 0.45);
   const atoms = input.frameAtoms.filter(atom => atom.kind === "claim" || atom.kind === "surface" || atom.kind === "caveat" || atom.kind === "artifact" || atom.kind === "program");
   const requiredCovered = required.length === 0 || input.requiredTermIdsCovered.length >= required.length;
   const atomCovered = atoms.length === 0 || input.propositionAtomIdsCovered.length >= Math.max(1, Math.ceil(atoms.length * 0.5));
-  return requiredCovered && atomCovered ? "coverage_satisfied" : "source_exhausted";
+  // Coverage decides finished-ness: a discourse that covered everything required is complete even
+  // when it used its full extent (the extent is a target size, not a truncation line). Only an
+  // under-covering discourse that reached the extent was actually cut by it.
+  if (requiredCovered && atomCovered) return "coverage_satisfied";
+  if (input.symbolCount >= input.generationExtent) return "generation_extent";
+  return "source_exhausted";
 }
 
 function discourseMoves(input: {

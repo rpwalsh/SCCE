@@ -1483,7 +1483,15 @@ export function generatedCandidatesFromFrames(
   ]);
   const generatedIds = uniqueStrings(spokenSentences.flatMap(sentence => sentence.importedPriorIds));
   const pieceIds = uniqueStrings([...generatedIds, ...priorPieces.filter(piece => assembledText.includes(piece.text)).map(piece => piece.id)]);
-  const aggregateGeneration = aggregateLanguageGeneration(spokenSentences, assembledText);
+  // The aggregate generation record describes the emitted surface, so it aggregates only the
+  // sentences the assembly actually joined into it. A sentence whose boundary join was unresolved
+  // never reaches the surface; letting its generation (often cut at its extent) poison the
+  // aggregate marks a complete emitted sentence as an unfinished generation.
+  const joinedUnitIds = new Set(assembly.boundaryDecisions.map(decision => decision.toUnitId));
+  const baseUnitId = assembly.boundaryDecisions[0]?.fromUnitId
+    ?? discoursePlan.units.find(unit => spokenSentences.some(sentence => sentence.unitId === unit.id))?.id;
+  const contributingSentences = spokenSentences.filter(sentence => sentence.unitId === baseUnitId || joinedUnitIds.has(sentence.unitId));
+  const aggregateGeneration = aggregateLanguageGeneration(contributingSentences.length ? contributingSentences : spokenSentences, assembledText);
   return uniqueSurfaceCandidates([
     {
     id: "candidate:generated:0",
