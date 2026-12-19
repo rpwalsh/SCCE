@@ -102,7 +102,7 @@ try {
   sampleMemory();
   const clock = kernel.createClock({ fixedTime: 1700000000000, stepMs: 1 }), hasher = kernel.createHasher();
   const idFactory = kernel.createIdFactory({ clock, hasher, namespace: 'wiki-ingestor-storage-cohort', deterministicReplay: true });
-  const ingestor = api.createWikipediaV3Ingestor({ storage, config, clock, hasher, idFactory });
+  const ingestor = api.createWikipediaIngestor({ storage, config, clock, hasher, idFactory });
   let start = performance.now();
   const common = { dumpPath: wiki.dumpPath, indexPath: wiki.indexPath, maxPages: pages, maxBlocks: 1,
     signal: abort.signal, onStatus: async status => {

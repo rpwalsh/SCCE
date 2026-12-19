@@ -7,7 +7,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { canonicalStringify, createClock, createEvidenceExtractor, createHasher, createIdFactory, createLanguageAcquisitionEngine, type IngestionCheckpoint } from "@scce/kernel";
-import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor } from "../wikipedia-ingestor.js";
 import { resolveWikipediaCorpusTarget, streamWikipediaMultistream } from "../wikipedia.js";
 import * as corpusTrainer from "../language-corpus-trainer.js";
 import * as codeIdentity from "../ingestion-code-identity.js";
@@ -101,7 +101,7 @@ function mockPipeline(config: any) {
       finally { transactionDepth--; }
     }
   } as any;
-  const ingestor = createWikipediaV3Ingestor({ storage, config });
+  const ingestor = createWikipediaIngestor({ storage, config });
   const counts = { sources: 1, evidence: 0, graphNodes: 0, graphEdges: 0, graphHyperedges: 0, languageProfiles: 0,
     ngramObservations: 0, ngramModels: 1, languageUnits: 0, languagePatterns: 0,
     semanticFrames: 0, relationCandidates: 0, promotedRelations: 0, warnings: [] };
@@ -258,7 +258,7 @@ describe("Wikipedia recovery boundaries", () => {
 
   it.each(["aggregate", "rows"])("propagates a failed relation-prior %s read instead of treating it as no evidence", async failedRead => {
     const unavailable = async () => { throw new Error("prior storage unavailable"); };
-    const ingestor = createWikipediaV3Ingestor({ config: { runtime: {} } as any, storage: {
+    const ingestor = createWikipediaIngestor({ config: { runtime: {} } as any, storage: {
       relationObservations: { list: unavailable, ...(failedRead === "aggregate" ? { sourceFamilyCountsForSeeds: unavailable } : {}) }
     } as any });
     const candidate = { id: "candidate", relationSeedId: "relation", sourceId: "source", channel: "fixture", participants: [],
@@ -789,7 +789,7 @@ describe("Wikipedia recovery boundaries", () => {
           try { return await fn(); } catch (error) { checkpoints = before; throw error; }
         }
       } as any;
-      const ingestor = createWikipediaV3Ingestor({ storage, config: f.config });
+      const ingestor = createWikipediaIngestor({ storage, config: f.config });
       vi.spyOn(ingestor as any, "ingestPage").mockImplementation(async (...args: any[]) => {
         const bytes = Buffer.from(args[0].text, "utf8");
         const contentHash = `sha256_${createHash("sha256").update(bytes).digest("hex")}`;

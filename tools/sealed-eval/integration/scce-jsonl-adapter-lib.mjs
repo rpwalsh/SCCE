@@ -52,31 +52,19 @@ export function ownerInputForEvaluationQuestion(question, evaluation) {
     ? question.conversationId
     : `sealed:${evaluation.runId}:${question.questionId}`;
   const turnIndex = Number.isInteger(question.turnIndex) && question.turnIndex >= 0 ? question.turnIndex : 0;
-  // Owner directive (2026-08-19): a hard 10s cap per turn. Authored through
-  // the kernel's own runtime-deadline mechanism (runtime-deadline.ts,
-  // "runtime.deadline" shape for direct kernel callers) so every
-  // deadlineCheckpoint in production-turn-runtime becomes load-bearing for
-  // the evaluation too: overruns degrade at stage boundaries into the best
-  // answer available instead of being killed from outside mid-thought.
-  const startedMonotonicMs = performance.now();
+  // No deadline is authored into the turn: the kernel has no deadline
+  // machinery to degrade on, invented or fitted. A question's timeLimitMs
+  // is validated as harness data; enforcing it is the harness's own
+  // external bound, never a budget the turn gates work on.
   const turnBudgetMs = question.timeLimitMs ?? 10_000;
   if (!Number.isSafeInteger(turnBudgetMs) || turnBudgetMs < 1 || turnBudgetMs > 30_000) {
     throw new Error("question.timeLimitMs must be an integer from 1 through 30000");
   }
-  const deadline = {
-    schema: "scce.runtime_deadline.v1",
-    clock: "node.performance.v1",
-    budgetMs: turnBudgetMs,
-    responseReserveMs: 1_000,
-    startedMonotonicMs,
-    deadlineMonotonicMs: startedMonotonicMs + turnBudgetMs,
-    computeDeadlineMonotonicMs: startedMonotonicMs + turnBudgetMs - 1_000
-  };
   return {
     text: question.prompt,
     // Gold answers and protectedMetadata are deliberately not copied into the runtime boundary.
     metadata: {
-      runtime: { deadline },
+      runtime: {},
       questionId: question.questionId,
       conversationId,
       turnIndex,

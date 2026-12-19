@@ -2,10 +2,10 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { clamp01 } from "./primitives.js";
 import {
-  RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+  RETRIEVAL_RANK_FEATURE_SCHEMA,
   retrievalRankFeatureVector,
-  retrievalRankFeaturesV1,
-  type RetrievalRankFeaturesV1
+  retrievalRankFeatures,
+  type RetrievalRankFeatures
 } from "./retrieval-rank-features.js";
 import { createFtrlProximalRanker } from "./sparse-ranking.js";
 import type { SparseVector } from "./sparse-ranking.js";
@@ -63,7 +63,7 @@ export function buildShadowRetrievalFeatures(input: {
   queryFeatures: readonly string[];
   node: GraphNode;
   evidence: readonly EvidenceSpan[];
-}): RetrievalRankFeaturesV1 {
+}): RetrievalRankFeatures {
   const nodeFeatures = new Set(input.node.features);
   const overlap = input.queryFeatures.length
     ? input.queryFeatures.filter(feature => nodeFeatures.has(feature)).length / input.queryFeatures.length
@@ -72,7 +72,7 @@ export function buildShadowRetrievalFeatures(input: {
     .map(span => trustScalar(span.trustVector))
     .filter((value): value is number => value !== undefined);
   const sourceTrust = trustValues.length ? trustValues.reduce((sum, value) => sum + value, 0) / trustValues.length : 0;
-  return retrievalRankFeaturesV1({
+  return retrievalRankFeatures({
     queryNodeOverlap: overlap,
     bm25Normalized: input.topBm25Score > 0 ? input.bm25Score / input.topBm25Score : 0,
     evidenceMass: input.node.alpha,
@@ -105,7 +105,7 @@ export async function computeFtrlShadowRanking(input: {
   candidates: readonly FtrlShadowCandidate[];
 }): Promise<FtrlShadowRanking | undefined> {
   if (!input.store || !input.candidates.length) return undefined;
-  const checkpoint = await input.store.readActive(FTRL_GRAPH_NODE_RANK_TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA_V1);
+  const checkpoint = await input.store.readActive(FTRL_GRAPH_NODE_RANK_TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA);
   if (!checkpoint) return undefined;
   return rankWithCheckpoint(checkpoint, input.hasher, input.queryFeatures, input.candidates);
 }

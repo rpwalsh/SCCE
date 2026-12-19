@@ -3,7 +3,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { RETRIEVAL_RANK_FEATURE_SCHEMA_V1 } from "../packages/kernel/dist/index.js";
+import { RETRIEVAL_RANK_FEATURE_SCHEMA } from "../packages/kernel/dist/index.js";
 import { createPostgresStorageAdapter, readScceRuntimeConfig } from "../packages/adapters-node/dist/index.js";
 
 const configPath = path.resolve(process.env.SCCE_REHEARSAL_CONFIG ?? "scce.config.json");
@@ -21,7 +21,7 @@ try {
   const verify = await storage.verify();
   check("schema.verify", verify.ok, verify.errors.join("; "));
 
-  check("readActive.no_model_yet", (await storage.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA_V1)) === undefined);
+  check("readActive.no_model_yet", (await storage.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA)) === undefined);
 
   await storage.sparseRanking.putCheckpoint(fixtureCheckpoint({ lifecycle: "candidate" }));
   check("putCheckpoint.candidate", true);
@@ -32,27 +32,27 @@ try {
   let refusedBeforeApproval = false;
   try {
     await storage.sparseRanking.putCheckpoint(fixtureCheckpoint({ modelId: "model.rehearsal.shadow-only", lifecycle: "shadow" }));
-    await storage.sparseRanking.activate({ modelId: "model.rehearsal.shadow-only", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1 });
+    await storage.sparseRanking.activate({ modelId: "model.rehearsal.shadow-only", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA });
   } catch (error) {
     refusedBeforeApproval = /only "approved" models may activate/.test(String(error?.message ?? error));
   }
   check("activate.refuses_non_approved", refusedBeforeApproval);
 
-  await storage.sparseRanking.activate({ modelId: "model.rehearsal", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1 });
+  await storage.sparseRanking.activate({ modelId: "model.rehearsal", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA });
   check("activate.approved_model", true);
 
-  const active = await storage.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA_V1);
+  const active = await storage.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA);
   check(
     "readActive.round_trip",
     active?.modelId === "model.rehearsal"
       && active?.lifecycle === "active"
-      && active?.featureSchemaId === RETRIEVAL_RANK_FEATURE_SCHEMA_V1
+      && active?.featureSchemaId === RETRIEVAL_RANK_FEATURE_SCHEMA
       && Array.isArray(active?.state?.coordinates),
     JSON.stringify(active)
   );
 
-  await storage.sparseRanking.rollback({ taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, reason: "sparse ranking rehearsal rollback" });
-  const afterRollback = await storage.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA_V1);
+  await storage.sparseRanking.rollback({ taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA, reason: "sparse ranking rehearsal rollback" });
+  const afterRollback = await storage.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA);
   check("rollback.clears_active_slot", afterRollback === undefined, JSON.stringify(afterRollback));
 } catch (error) {
   primaryError = error;
@@ -95,12 +95,12 @@ function fixtureCheckpoint(patch = {}) {
   return {
     modelId: "model.rehearsal",
     taskClass: TASK_CLASS,
-    featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+    featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
     lifecycle: "candidate",
     state: {
       schemaVersion: "scce.ftrl-proximal-ranker.v1",
       modelId: "model.rehearsal",
-      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
       hyperparameters: { alpha: 0.1, beta: 1, l1: 0, l2: 0 },
       createdAt: 1_000,
       updatedAt: 1_000,

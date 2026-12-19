@@ -66,8 +66,6 @@ function fixture(events: ScceEvent[], mouthOverride?: Mouth): {
     schema: "scce.turn_timing.v1",
     totalMs: 7,
     persistenceMode: "deferred",
-    budgetsMs: { graphSlice: 100, proof: 150, mouth: 300, total: 2500 },
-    budgetExceeded: []
   };
   const mouth: Mouth = {
     async speak() {

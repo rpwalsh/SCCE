@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { canonicalTemporalCoordinates, createHasher } from "@scce/kernel";
 import { createWikipediaInputManifest } from "../wikipedia-input-manifest.js";
-import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor } from "../wikipedia-ingestor.js";
 import * as corpusTrainer from "../language-corpus-trainer.js";
 
 describe("Wikipedia alignment target guard", () => {
@@ -49,7 +49,7 @@ describe("Wikipedia alignment target guard", () => {
         replaceLanguagePatternProjection: replaceFixtureLanguagePatternProjection,
         languageMemory: { putLanguagePatterns: vi.fn(async () => {}) }
       } as any;
-      const ingestor = createWikipediaV3Ingestor({
+      const ingestor = createWikipediaIngestor({
         storage,
         config: { runtime: { tempRoot: root, corpora: { wikipedia: { ngramShardChars: 100_000 } } } } as any
       });

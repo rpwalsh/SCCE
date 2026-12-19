@@ -33,7 +33,7 @@ export interface GutenbergCorpusTrainOptions {
   creativeEventCompiler?: CreativeEventConstructionCompiler;
   /**
    * Heap-safety checkpoint in MiB, same contract as
-   * `wikipedia-v3-ingestor.ts`'s `heapCheckpointMb`: checked before each
+   * `wikipedia-ingestor.ts`'s `heapCheckpointMb`: checked before each
    * file, and when current heap usage reaches the bound the run stops
    * gracefully with `stoppedByHeapSafetyBound` set instead of risking a
    * process OOM that loses the whole run. This trainer runs file training
@@ -101,7 +101,7 @@ export async function trainGutenbergCorpus(input: GutenbergCorpusTrainOptions): 
   ).slice(startFileIndex, startFileIndex + maxFiles);
   const reports: LanguageCorpusTrainingReport[] = [];
   const skipped: GutenbergCorpusTrainReport["filesSkipped"] = [];
-  // Same contract as wikipedia-v3-ingestor.ts: the caller-supplied bound is
+  // Same contract as wikipedia-ingestor.ts: the caller-supplied bound is
   // honored as given (no floor) -- an explicitly tiny bound is an explicit
   // request to stop immediately with a resumable report, which is honest
   // and testable, never a crash.

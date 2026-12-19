@@ -134,6 +134,8 @@ export interface SurfaceEnergyContext {
   directQuoteBindings?: readonly DirectQuoteBinding[];
   learnedPriorEvidenceIds?: readonly string[];
   directEvidenceIds?: readonly string[];
+  /** Admitted evidence. A control-id shape the corpus itself contains is that source's own text, not a leak. */
+  evidenceTexts?: readonly string[];
   calibrationModels?: CalibrationModelSet;
   calibrationTaskClass?: string;
 }
@@ -383,7 +385,7 @@ function generalCognitionSurfaceComponents(candidate: SurfaceEnergyCandidate, co
   const rhythm = generalRhythm(stats);
   const repetition = repetitionCost(candidate, context, stats);
   const contradiction = contradictionLeak(candidate, context, stats);
-  const telemetry = telemetryLeak(candidate);
+  const telemetry = telemetryLeak(candidate, context);
   const fakeFactual = generalFakeFactualAuthority(candidate, context, stats);
   const learnedPriorCitation = learnedPriorCitationRisk(candidate, context);
   return [
@@ -731,8 +733,8 @@ function generalFakeFactualAuthority(candidate: SurfaceEnergyCandidate, context:
   };
 }
 
-function telemetryLeak(candidate: SurfaceEnergyCandidate): TermScore {
-  const issues = detectCannedAnswerSpeech(candidate.text, cannedMarkersFromMetadata(candidate.metadata));
+function telemetryLeak(candidate: SurfaceEnergyCandidate, context: SurfaceEnergyContext): TermScore {
+  const issues = detectCannedAnswerSpeech(candidate.text, { ...cannedMarkersFromMetadata(candidate.metadata), evidenceTexts: context.evidenceTexts });
   const qualityTelemetry = issues.some(issue => issue.id === SURFACE_QUALITY_ISSUE_IDS.telemetry || issue.kind === "sq.kind.6b9e13d0");
   const internal = internalTelemetryHits(candidate.text);
   const metadata = recordValue(candidate.metadata);
@@ -832,7 +834,7 @@ function hardConstraintViolations(candidate: SurfaceEnergyCandidate, context: Su
   const out: SurfaceEnergyHardViolation[] = [];
   const add = (id: string, trace: JsonValue = {}) => out.push({ id, severity: "reject", trace });
   const forbidden = forbiddenSurfaceHits(candidate, context, stats);
-  const cannedSpeech = detectCannedAnswerSpeech(candidate.text, cannedMarkersFromMetadata(candidate.metadata));
+  const cannedSpeech = detectCannedAnswerSpeech(candidate.text, { ...cannedMarkersFromMetadata(candidate.metadata), evidenceTexts: context.evidenceTexts });
   // Missing required numbers/entities, a learned prior cited as evidence,
   // and a generically fake-factual-authority surface are evidentiary
   // concerns, not surface-quality/safety ones -- evidence is a citation,
@@ -862,7 +864,7 @@ function hardConstraintViolations(candidate: SurfaceEnergyCandidate, context: Su
     .filter(surface => containsSurface(stats.normalized, surface));
   if (prohibitedOutputHits.length) add("surface.reject.prohibited_output_feature", toJsonValue({ prohibitedOutputHits }));
   if (context.requirementField) {
-    const telemetry = telemetryLeak(candidate);
+    const telemetry = telemetryLeak(candidate, context);
     if (telemetry.raw > 0) add("surface.reject.telemetry_leak", telemetry.trace);
     const minimumPreservation = clamp01(context.minimumSemanticPreservation ?? 0);
     if (minimumPreservation > 0 && (candidate.semanticPreservation ?? 0) < minimumPreservation) {

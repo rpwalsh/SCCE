@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import {
   CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA, isLanguageConstructionPattern, LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA,
-  OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2
+  OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA
 } from "./language-construction-memory.js";
 import { CREATIVE_EVENT_COMPATIBILITY_MODEL_SCHEMA } from "./creative-event-compatibility.js";
 import { OPTIONAL_NULL_REALIZATION_PATTERN_SCHEMA } from "./optional-null-realization.js";
@@ -83,7 +83,7 @@ export const PREDICTION_SCORING_UNIT_METADATA_FIELDS = [
 /** Bodies compiled for other operations; prediction/scoring must not detoast or hydrate them. */
 export const PREDICTION_SCORING_DEFERRED_PATTERN_SCHEMAS = [
   LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA,
-  OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2,
+  OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA,
   CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA,
   REVERSIBLE_CONSTRUCTION_PATTERN_SCHEMA,
   PAIRED_ANTI_UNIFIED_PATTERN_SCHEMA,

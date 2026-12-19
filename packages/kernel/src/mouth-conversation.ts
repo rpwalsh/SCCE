@@ -67,7 +67,7 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { type SourceOwnedSurface } from "./source-owned-surface.js";
 
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 
@@ -136,9 +136,9 @@ export function conversationMemoryCandidate(
     Math.max(18, Math.min(72, discoursePlan.units[0]?.generationExtent ?? 36))
   );
   if (generationExtent === undefined) return undefined;
-  // Re-samples of the same discourse unit, not extra units: the call budget counts units, its deadline bounds this.
-  // Cost bound: 12 deterministic draws, stopped early by the budget's own latency deadline.
-  for (let attempt = 0; attempt < 12 && !text && Date.now() < generationWorkBudget.deadlineAtMs; attempt++) {
+  // Re-samples of the same discourse unit, not extra units: the call budget counts units.
+  // Cost bound: 12 deterministic draws.
+  for (let attempt = 0; attempt < 12 && !text; attempt++) {
     const sampled = languageMemory.generate({
       state: input.languageMemory,
       targetLanguageProfile: input.languageProfile,

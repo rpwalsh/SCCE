@@ -48,7 +48,7 @@ import { languageScore } from "./learning-acquisition-runtime.js";
 import { createLearningLoop } from "./learning-loop.js";
 import { createLearningController } from "./learning.js";
 import { validationMessageKey } from "./localization.js";
-import { createDeterministicMouth, createMouth } from "./mouth.js";
+import { createMouth } from "./mouth.js";
 import { createMultilingualAcquisitionEngine } from "./multilingual-acquisition.js";
 import {
   createTypedTemporalWalkEngine
@@ -157,7 +157,6 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
   const runtimeOrchestrator = createRuntimeOrchestrator({ hasher });
   const correctionMemory = createCorrectionMemory({ idFactory, hasher });
   const mouth = createMouth({ languageMemory: languageMemoryRuntime, correctionMemory, hashText: text => hasher.digestHex(text), hasher });
-  const deterministicMouth = createDeterministicMouth({ hashText: text => hasher.digestHex(text) });
   const policy: PolicyProfile = { ...DEFAULT_POLICY, ...(deps.policy ?? {}) };
   const turnState: ProductionTurnRuntimeState = {
     lastOutput: "",
@@ -272,7 +271,6 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     append,
     ingest: input => ingestionRuntime.ingest(input)
   });
-  const { learnHydrateReplan, runtimeMotionDeferredByDeadline } = runtimeAcquisition;
   const productionTurnRuntime = createProductionTurnRuntime({
     deps,
     languageIdentityRuntime,
@@ -292,7 +290,7 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     lifecycle: { append, withBufferedEventWrites, kernelTrace },
     engines: {
       actionGraphBuilder, alphaPersistence, answerRevision, candidates, ccr, connectorGovernance,
-      constructSubstrate, correctionMemory, counterfactual, deterministicMouth, emissionEngine, entailment,
+      constructSubstrate, correctionMemory, counterfactual, emissionEngine, entailment,
       fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual, pca, pface,
       powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
       semanticProofSystem, ssd, toolCognition, trainingOrchestrator, translationEngine, validationBuilder

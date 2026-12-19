@@ -195,6 +195,9 @@ export function createRuntimeGraphRetrieval(options: {
 
   const graphSliceCacheMaxBytes = positiveRuntimeInt("SCCE_GRAPH_SLICE_CACHE_MB", 256) * 1024 * 1024;
   const evidenceSearchInFlightMaxEntries = positiveRuntimeInt("SCCE_EVIDENCE_SEARCH_INFLIGHT", 128);
+  const evidenceSearchCacheMaxEntries = positiveRuntimeInt("SCCE_EVIDENCE_SEARCH_CACHE_ENTRIES", 128);
+  const evidenceSearchCacheMaxBytes = positiveRuntimeInt("SCCE_EVIDENCE_SEARCH_CACHE_MB", 64) * 1024 * 1024;
+  const evidenceSearchNegativeCacheMs = positiveRuntimeInt("SCCE_GRAPH_SLICE_NEGATIVE_CACHE_MS", 30_000);
 
   /**
    * Real, measured fix: a single turn's hot-neighborhood retrieval was
@@ -263,6 +266,25 @@ export function createRuntimeGraphRetrieval(options: {
     epoch: number;
     promise: Promise<Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>>;
   }>();
+  /**
+   * Completed anchor searches, kept on the same terms as the graph-slice
+   * cache above them: same TTL, same epoch invalidation on ingest, empty
+   * results on the short negative TTL. The slice cache only hits when a
+   * whole request repeats (features + topic terms + scaffolding all equal);
+   * anchor groups repeat far more often than requests do -- a follow-up, a
+   * second question about the same subject, or a creative prompt sharing a
+   * group with an earlier one re-ran up to nine limit-64 searches, each
+   * hydrating 64 spans through archive decode, for rows the process had
+   * already paid for. Bounded by entries and estimated span bytes because
+   * resident memory, not entry count, is this process's scarce resource.
+   */
+  const evidenceSearchCache = new Map<string, {
+    loadedAt: number;
+    epoch: number;
+    bytes: number;
+    value: Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>;
+  }>();
+  let evidenceSearchCacheBytes = 0;
 
 
   let runtimeCacheEpoch = 0;
@@ -326,9 +348,38 @@ export function createRuntimeGraphRetrieval(options: {
   ): Promise<Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>> {
     const epoch = runtimeCacheEpoch;
     const key = hasher.digestHex(JSON.stringify({ ...cacheIdentity, epoch, query }));
+    const cached = evidenceSearchCache.get(key);
+    if (cached && cached.epoch === epoch) {
+      const ttlMs = cached.value.length ? surfaceLanguageMemoryCacheMs : evidenceSearchNegativeCacheMs;
+      if (clock.now() - cached.loadedAt < ttlMs) {
+        // Refresh recency: eviction below is oldest-first.
+        evidenceSearchCache.delete(key);
+        evidenceSearchCache.set(key, cached);
+        return Promise.resolve(cached.value);
+      }
+      evidenceSearchCache.delete(key);
+      evidenceSearchCacheBytes -= cached.bytes;
+    }
     const resident = evidenceSearchInFlight.get(key);
     if (resident && resident.epoch === epoch) return resident.promise;
-    const promise = deps.storage.evidence.searchEvidence(query);
+    const promise = deps.storage.evidence.searchEvidence(query).then(value => {
+      if (epoch === runtimeCacheEpoch) {
+        const bytes = value.reduce((sum, item) => sum + estimateEvidenceSpanBytes(item.span) + 64, 0);
+        if (bytes <= evidenceSearchCacheMaxBytes) {
+          evidenceSearchCacheBytes -= evidenceSearchCache.get(key)?.bytes ?? 0;
+          evidenceSearchCache.delete(key);
+          evidenceSearchCache.set(key, { loadedAt: clock.now(), epoch, bytes, value });
+          evidenceSearchCacheBytes += bytes;
+          for (const [oldestKey, oldest] of evidenceSearchCache) {
+            if (evidenceSearchCache.size <= evidenceSearchCacheMaxEntries
+              && evidenceSearchCacheBytes <= evidenceSearchCacheMaxBytes) break;
+            evidenceSearchCache.delete(oldestKey);
+            evidenceSearchCacheBytes -= oldest.bytes;
+          }
+        }
+      }
+      return value;
+    });
     // Do not let a burst of unrelated turns turn single-flight into an
     // unbounded promise registry. Once full, this query still proceeds, it
     // simply does not become reusable by another concurrent turn.
@@ -973,7 +1024,9 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
           group !== quotedSentence && ordinaryIndex < ordinaryFallbackBudget,
           searchCache
         );
-        perGroupCounts.push({ group: [...group], rows: rows.length, heads: rows.slice(0, 2).map(item => String(item.span.textPreview ?? "").replace(/s+/gu, " ").slice(0, 50)) });
+        // Only read under SCCE_TRACE_GROUPS below; building the heads for
+        // every group on every turn was pure waste when tracing was off.
+        if (process.env.SCCE_TRACE_GROUPS) perGroupCounts.push({ group: [...group], rows: rows.length, heads: rows.slice(0, 2).map(item => String(item.span.textPreview ?? "").replace(/\s+/gu, " ").slice(0, 50)) });
         return rows;
       })).then(groupResults => groupResults.flat())
       : await (async () => {
@@ -2708,6 +2761,8 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
       graphSliceInFlight.clear();
       evidenceBatchInFlight.clear();
       evidenceSearchInFlight.clear();
+      evidenceSearchCache.clear();
+      evidenceSearchCacheBytes = 0;
       hotNeighborhood = undefined;
       hotNeighborhoodLoad = undefined;
       sourceAnchorEvidenceCache.clear();

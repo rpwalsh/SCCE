@@ -54,7 +54,7 @@ describe("universal creative-event compiler (Part B step 7 -- zero hardcoded lan
   it("compiles equally well for a non-Latin script corpus with the same code path (no English, no per-language rule)", () => {
     // "cat chased mouse" / "dog chased mouse" analogue in Chinese, unspaced,
     // repeated with the same real-adjacency structure the compiler measures
-    // directly from segmentUnicodeSurfaceV2 -- no script-specific branch.
+    // directly from buildSegmentationModel -- no script-specific branch.
     const text = "猫追老鼠。狗追老鼠。猫追球。狗追球。猫追老鼠。狗追球。猫追球。狗追老鼠。";
     const evidence = evidenceSpan("source.zh", text, 0);
 

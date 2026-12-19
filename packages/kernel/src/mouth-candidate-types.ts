@@ -67,7 +67,7 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { realizeSourceOwnedSurface, type SourceOwnedSurface, type SourceOwnedSurfaceRealization } from "./source-owned-surface.js";
 
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 
@@ -210,7 +210,8 @@ export type MouthProducerAuthority = FactualProducerAuthority
   | { schema: "scce.mouth.producer_authority.v1"; kind: "workspace_plan"; planId: string; authorizationGranted: false; executionState: "not_executed" }
   | { schema: "scce.mouth.producer_authority.v1"; kind: "program_artifact"; artifactIds: string[] }
   | { schema: "scce.mouth.producer_authority.v1"; kind: "translation"; sourceEvidenceIds: EvidenceId[] }
-  | { schema: "scce.mouth.producer_authority.v1"; kind: "conversation_bound"; importedPieceIds: string[]; actId?: string };
+  | { schema: "scce.mouth.producer_authority.v1"; kind: "conversation_bound"; importedPieceIds: string[]; actId?: string }
+  | { schema: "scce.mouth.producer_authority.v1"; kind: "runtime_motion"; candidateId: string };
 
 export interface SentenceCandidate {
   unitId: string;
@@ -240,7 +241,6 @@ export const DEFAULT_FACTUAL_SURFACE_EXTENT = 560;
 
 export interface MouthGenerationWorkBudget {
   readonly startedAtMs: number;
-  readonly deadlineAtMs: number;
   readonly maxExtent: number;
   remainingCalls: number;
   admittedCalls: number;
@@ -249,13 +249,11 @@ export interface MouthGenerationWorkBudget {
 
 export const MOUTH_GENERATION_EXTENT_LIMIT = 64;
 export const MOUTH_LONG_FORM_GENERATION_EXTENT_LIMIT = 256;
-export const MOUTH_GENERATION_WINDOW_MS = 2_500;
 
 export function createMouthGenerationWorkBudget(startedAtMs: number, input: SpeakInput): MouthGenerationWorkBudget {
   const maxExtent = mouthGenerationExtentLimit(input);
   return {
     startedAtMs,
-    deadlineAtMs: startedAtMs + MOUTH_GENERATION_WINDOW_MS,
     maxExtent,
     remainingCalls: mouthGenerationCallLimit(input),
     admittedCalls: 0,
@@ -363,7 +361,7 @@ export function objectEntryMass(value: JsonValue | undefined): number {
 }
 
 export function claimMouthGenerationWork(budget: MouthGenerationWorkBudget, requestedExtent: number): number | undefined {
-  if (budget.remainingCalls <= 0 || Date.now() >= budget.deadlineAtMs) {
+  if (budget.remainingCalls <= 0) {
     budget.deniedCalls += 1;
     return undefined;
   }

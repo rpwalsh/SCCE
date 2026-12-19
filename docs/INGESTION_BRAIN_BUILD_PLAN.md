@@ -175,7 +175,7 @@ parser regressions pass; unsupported coverage is visible; unrelated test
 failures are resolved or explicitly established as remaining blockers.
 
 Relevant boundaries: `wikipedia.ts`, `wikipedia-markup.ts`,
-`wikipedia-v3-ingestor.ts`, `typed-ingest.ts`, `source-family.ts` and their tests.
+`wikipedia-ingestor.ts`, `typed-ingest.ts`, `source-family.ts` and their tests.
 
 ## 2. One artifact and authority contract
 

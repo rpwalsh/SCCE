@@ -42,7 +42,7 @@ const STAGE_GROUPS = [
   ["candidates", /^candidate\./],
   ["judge", /^planner\.|^judge\./],
   ["realize", /^mouth\./],
-  ["output", /^turn\.output|^turn\.deadline|^turn\.error|^runtime\.error|^turn\.kernel/],
+  ["output", /^turn\.output|^turn\.timing|^turn\.error|^runtime\.error|^turn\.kernel/],
   ["persist", /^dialogue\.|^turn\.dialogue|^turn\.runtime\.end/]
 ];
 const groupOf = stage => STAGE_GROUPS.find(([, re]) => re.test(stage))?.[0] ?? "other";
@@ -78,8 +78,8 @@ for (const turn of turns) {
     proposal: proposal ? { proposed: proposal.counts?.proposed, planId: proposal.support?.planId ?? null, evidenceIds: proposal.support?.evidenceIds ?? [] } : null,
     candidates: score?.support?.candidates ?? [],
     selected: select?.support ? { candidateId: select.support.candidateId, kind: select.support.kind, force: select.support.force, assistantForce: select.support.assistantForce, rejected: select.support.rejected ?? [] } : null,
-    realization: mouth?.support ? { selectedCandidateId: mouth.support.selectedCandidateId, surfaceRealizationId: mouth.support.surfaceRealizationId, force: mouth.support.force, assistantForce: mouth.support.assistantForce, learnedMouthAdmitted: mouth.support.learnedMouthAdmitted } : null,
-    events: turn.events.filter(ev => ev.stage !== "runtime.deadline.check").map(ev => ({
+    realization: mouth?.support ? { selectedCandidateId: mouth.support.selectedCandidateId, surfaceRealizationId: mouth.support.surfaceRealizationId, force: mouth.support.force, assistantForce: mouth.support.assistantForce } : null,
+    events: turn.events.map(ev => ({
       t: ev.time, stage: ev.stage, group: groupOf(ev.stage), label: ev.label ?? null, durationMs: ev.durationMs ?? null,
       counts: ev.counts ?? null, support: ev.support ? compact(ev.support) : null, output: typeof ev.output === "string" ? ev.output.slice(0, 1200) : undefined
     }))

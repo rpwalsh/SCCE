@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { clamp01, toJsonValue } from './primitives.js';
 import { compileRelationHypothesisModel, inferRelationHypotheses } from './relation-hypothesis.js';
-import { segmentUnicodeSurfaceV2 } from './unicode-segmentation-v2.js';
+import { buildSegmentationModel } from './segmentation-model.js';
 import { constructionSourceExampleStorageJson as exactJson } from './construction-source-example-storage.js';
 import type { GraphBoundConstruction, GraphBoundConstructionSlot, LanguageInductionDocument, LexicalClass, SemanticFrameCandidate } from './language-induction.js';
 import type { EvidenceId, Hasher } from './types.js';
@@ -403,19 +403,19 @@ export function sentenceSegments(text: string, hasher: Hasher): string[] {
 //
 // A plain script-agnostic symbolizer (symbolizeData) is NOT an equivalent
 // substitute here, unlike in ngram-memory.ts: buildSurfaceLattice's "lexical"
-// proposal source comes directly from segmentUnicodeSurfaceV2's word-level
+// proposal source comes directly from buildSegmentationModel's word-level
 // segmentation, which resolves multi-character CJK words (e.g. "北京") that
 // symbolizeData's simpler per-symbol segmenter shatters into single Han
 // characters -- confirmed live via
 // language-induction-lexical-classes.test.ts's Chinese word-clustering case.
-// segmentUnicodeSurfaceV2 is the exact same segmentation model
+// buildSegmentationModel is the exact same segmentation model
 // buildSurfaceLattice itself calls first, before any of its expensive
 // candidate-generation/boundary-evidence/segmentation-forest machinery runs,
 // so it reproduces the same lexical sequence at a fraction of the cost
 // (measured: ~45ms for 103KB of real corpus text, vs. buildSurfaceLattice
 // OOMing past 16KB before the quadratic-cost fixes above).
 export function lexicalSurfaceSymbols(text: string, _documentId: string, hasher: Hasher): string[] {
-  return segmentUnicodeSurfaceV2(text, hasher).lexicalSegments.map(segment => segment.normalized);
+  return buildSegmentationModel(text, hasher).lexicalSegments.map(segment => segment.normalized);
 }
 
 export function topEntries(map: Map<string, number>, limit: number): Array<[string, number]> {

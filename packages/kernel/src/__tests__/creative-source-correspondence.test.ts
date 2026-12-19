@@ -13,7 +13,7 @@ import { planInventions } from "../invention-planner.js";
 import { updateDialogueState } from "../dialogue-pragmatics.js";
 import { creativeSourceUtterances } from "../creative-source-utterance.js";
 import { compileCreativeSourceCorrespondences } from "../creative-source-correspondence.js";
-import { segmentUnicodeSurfaceV2 } from "../unicode-segmentation-v2.js";
+import { buildSegmentationModel } from "../segmentation-model.js";
 import type { EvidenceSpan, JsonValue } from "../types.js";
 import type { TranscriptTurn } from "../dialogue-communicative-act-learning.js";
 import type { CreativeEventCompatibilityModel, CreativeRequestFrame } from "../creative-event-compatibility.js";
@@ -277,7 +277,7 @@ describe("declared human creative source correspondence", () => {
 
   it("does not generalize a source request whose only fixed text is punctuation", () => {
     const source = "Why are cats better than dogs?";
-    const segments = segmentUnicodeSurfaceV2(source).lexicalSegments;
+    const segments = buildSegmentationModel(source).lexicalSegments;
     const model = patterns.find(pattern => jsonRecord(pattern.patternJson).reliability === "source_observed")!;
     const value = jsonRecord(model.patternJson);
     const prerequisites = jsonRecord(value.sourceUtterancePrerequisites!);
@@ -335,8 +335,8 @@ describe("declared human creative source correspondence", () => {
     expect(compile(humanPair.turns.map(turn => ({ ...turn, ...(turn.replyToTurnIndex !== undefined ? { commitmentScope: "external" } : {}) })) as TranscriptTurn[])).toEqual([]);
     for (const row of model.sourceObservations ?? []) for (const binding of row.bindings) {
       const value = [...row.request.surface].slice(binding.requestStart, binding.requestEnd).join("");
-      const units = segmentUnicodeSurfaceV2(row.request.surface).lexicalSegments;
-      const target = segmentUnicodeSurfaceV2(value).lexicalSegments.map(unit => unit.normalized);
+      const units = buildSegmentationModel(row.request.surface).lexicalSegments;
+      const target = buildSegmentationModel(value).lexicalSegments.map(unit => unit.normalized);
       expect(units.filter((_, index) => target.every((unit, offset) => units[index + offset]?.normalized === unit))).toHaveLength(1);
     }
     const rawModel = patterns.find(pattern => (pattern.patternJson as any).reliability === "source_observed")!;
@@ -380,7 +380,7 @@ describe("declared human creative source correspondence", () => {
     const vocabulary = new Map<string, string>();
     const rename = (text: string) => {
       const points = [...text];
-      for (const unit of [...segmentUnicodeSurfaceV2(text).lexicalSegments].reverse()) {
+      for (const unit of [...buildSegmentationModel(text).lexicalSegments].reverse()) {
         let name = vocabulary.get(unit.normalized);
         if (!name) {
           let index = vocabulary.size;

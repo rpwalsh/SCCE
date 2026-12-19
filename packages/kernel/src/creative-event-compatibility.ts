@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { DurableCreativeEventConstruction } from "./language-construction-memory.js";
 import { canonicalStringify, clamp01, toJsonValue } from "./primitives.js";
-import { segmentUnicodeSurfaceV2, type LexicalSegment } from "./unicode-segmentation-v2.js";
+import { buildSegmentationModel, type LexicalSegment } from "./segmentation-model.js";
 import type { LanguagePatternRecord } from "./storage.js";
 import { CREATIVE_SOURCE_UTTERANCE_RECIPE_ID, CREATIVE_SOURCE_REFERENCE_UTTERANCE_RECIPE_ID, CREATIVE_SOURCE_SURFACE_ACQUISITION_RECIPE_ID } from "./language-training-recipe.js";
 import type { OwnedSourceReferenceBindings } from "./source-reference-bindings.js";
@@ -659,7 +659,7 @@ function interpretedRequestRoles(anchor: CreativeRequestFrameAnchor, interpreter
   for (const construction of constructions) {
     // Punctuation alone licenses only the observed request, not arbitrary slot substitutions.
     const punctuationOnly = !construction.sequence.some(part => part.kind === "literal"
-      && segmentUnicodeSurfaceV2(part.surface).lexicalSegments.length > 0);
+      && buildSegmentationModel(part.surface).lexicalSegments.length > 0);
     let roles: InterpretedSurfaceRole[] | undefined;
     if (punctuationOnly) {
       observedExamples ??= (anchor.requestRoleExamples ?? []).filter(example => interpreter.interpret({
@@ -690,7 +690,7 @@ function validRoleRange(value: { charStart: number; charEnd: number } | undefine
 }
 
 function requestLexicalSegments(text: string): LexicalSegment[] {
-  return segmentUnicodeSurfaceV2(text).lexicalSegments
+  return buildSegmentationModel(text).lexicalSegments
     .filter(segment => segment.normalized && segment.surface.trim());
 }
 

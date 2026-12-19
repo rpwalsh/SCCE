@@ -149,8 +149,8 @@ export const PUBLIC_CALIBRATIONS = Object.freeze({
    *        14      39             33       405ms     12022ms
    *        20      39             35      2419ms     17975ms
    *
-   * 10 rather than 14: the extra row 14 finds costs a 12-second worst case, and a query that eats the turn's
-   * deadline makes the mouth refuse to speak at all, which is the failure this whole change exists to remove.
+   * 10 rather than 14: the extra row 14 finds costs a 12-second worst case. No deadline will cut the
+   * query off, so the bound that keeps the turn fast has to live here.
    */
   "retrieval.quoted_sentence_query_features": 10,
 

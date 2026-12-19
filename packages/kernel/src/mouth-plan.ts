@@ -67,7 +67,7 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { realizeSourceOwnedSurface, type SourceOwnedSurface, type SourceOwnedSurfaceRealization } from "./source-owned-surface.js";
 
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 import { planTypedDiscourse } from "./typed-discourse-plan.js";

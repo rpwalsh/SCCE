@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createHasher, compileBoundaryStatistics, fitBoundaryEstimator } from "../index.js";
 import { buildSurfaceLattice, collectBoundaryTrainingObservations, type BoundaryAnchor, type SurfaceLattice } from "../surface-lattice.js";
 import { canonicalGraphemeSegmenter } from "../normalization-contract.js";
-import { dominantScriptId } from "../unicode-segmentation-v2.js";
+import { dominantScriptId } from "../segmentation-model.js";
 
 // Real Unicode grapheme-cluster segmentation -- the exact same granularity
 // buildSurfaceLattice's own graphemeCandidates() uses internally

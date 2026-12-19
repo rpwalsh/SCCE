@@ -32,7 +32,6 @@ export type SurfaceContractStageId = typeof SURFACE_CONTRACT_STAGE_IDS[keyof typ
 /** Which realization strategy produced the surface. All of them sit under the contract; none is a terminal of its own. */
 export const SURFACE_REALIZATION_STRATEGY_IDS = {
   learned: "surface.strategy.learned",
-  deterministic: "surface.strategy.deterministic",
   recitedEvidence: "surface.strategy.recited_evidence",
   extendedGeneration: "surface.strategy.extended_generation"
 } as const;

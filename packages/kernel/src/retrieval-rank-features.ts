@@ -4,10 +4,10 @@ import type { Hasher } from "./types.js";
 import { clamp01 } from "./primitives.js";
 import { createSparseVector, createTypedSparseFeatureId, type SparseVector } from "./sparse-ranking.js";
 
-export const RETRIEVAL_RANK_FEATURE_SCHEMA_V1 = "scce.retrieval_rank_features.v1";
+export const RETRIEVAL_RANK_FEATURE_SCHEMA = "scce.retrieval_rank_features.v1";
 
 /**
- * Canonical, versioned feature contract for FTRL retrieval reranking (Part
+ * Canonical feature contract for FTRL retrieval reranking (Part
  * A finding 9). Every field must be computable from information available
  * *before* the outcome of the current turn -- never from the current
  * turn's own proof/certification result (that would be leakage: the model
@@ -17,8 +17,8 @@ export const RETRIEVAL_RANK_FEATURE_SCHEMA_V1 = "scce.retrieval_rank_features.v1
  * it was trained under (`featureSchemaId`) and `createFtrlProximalRanker`
  * already refuses to restore a state under a mismatched schema.
  */
-export interface RetrievalRankFeaturesV1 {
-  schema: typeof RETRIEVAL_RANK_FEATURE_SCHEMA_V1;
+export interface RetrievalRankFeatures {
+  schema: typeof RETRIEVAL_RANK_FEATURE_SCHEMA;
   /** Fraction of query features also present on the candidate, in [0, 1]. */
   queryNodeOverlap: number;
   /** BM25 score for this candidate, normalized against the top score in the current candidate set, in [0, 1]. */
@@ -38,7 +38,7 @@ export interface RetrievalRankFeaturesV1 {
 }
 
 const FEATURE_FAMILY = "scce.retrieval-rank-feature.v1";
-const FEATURE_NAMES: ReadonlyArray<Exclude<keyof RetrievalRankFeaturesV1, "schema">> = [
+const FEATURE_NAMES: ReadonlyArray<Exclude<keyof RetrievalRankFeatures, "schema">> = [
   "queryNodeOverlap",
   "bm25Normalized",
   "evidenceMass",
@@ -49,7 +49,7 @@ const FEATURE_NAMES: ReadonlyArray<Exclude<keyof RetrievalRankFeaturesV1, "schem
   "sourceTrust"
 ];
 
-export function retrievalRankFeaturesV1(input: {
+export function retrievalRankFeatures(input: {
   queryNodeOverlap: number;
   bm25Normalized: number;
   evidenceMass: number;
@@ -58,9 +58,9 @@ export function retrievalRankFeaturesV1(input: {
   graphDistance: number;
   alpha: number;
   sourceTrust: number;
-}): RetrievalRankFeaturesV1 {
+}): RetrievalRankFeatures {
   return {
-    schema: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+    schema: RETRIEVAL_RANK_FEATURE_SCHEMA,
     queryNodeOverlap: clamp01(input.queryNodeOverlap),
     bm25Normalized: clamp01(input.bm25Normalized),
     evidenceMass: clamp01(input.evidenceMass),
@@ -73,7 +73,7 @@ export function retrievalRankFeaturesV1(input: {
 }
 
 /** Converts a typed feature record into the sparse vector shape FTRL scoring/updates require. */
-export function retrievalRankFeatureVector(features: RetrievalRankFeaturesV1, hasher: Hasher): SparseVector {
+export function retrievalRankFeatureVector(features: RetrievalRankFeatures, hasher: Hasher): SparseVector {
   return createSparseVector(
     FEATURE_NAMES
       .map(name => ({ name, value: features[name] }))

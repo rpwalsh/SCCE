@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
 import { createHasher } from "../primitives.js";
-import { RETRIEVAL_RANK_FEATURE_SCHEMA_V1, retrievalRankFeatureVector } from "../retrieval-rank-features.js";
+import { RETRIEVAL_RANK_FEATURE_SCHEMA, retrievalRankFeatureVector } from "../retrieval-rank-features.js";
 import { createFtrlProximalRanker } from "../sparse-ranking.js";
 import { FTRL_GRAPH_NODE_RANK_TASK_CLASS, buildShadowRetrievalFeatures, computeFtrlShadowRanking, type FtrlShadowCandidate } from "../sparse-ranking-shadow.js";
 import type { SparseRankingCheckpoint, SparseRankingModelStore } from "../sparse-ranking-lifecycle.js";
@@ -18,7 +18,7 @@ describe("FTRL shadow retrieval ranking", () => {
       node,
       evidence: [evidenceSpan("evidence.a", 0.7)]
     });
-    expect(features.schema).toBe(RETRIEVAL_RANK_FEATURE_SCHEMA_V1);
+    expect(features.schema).toBe(RETRIEVAL_RANK_FEATURE_SCHEMA);
     expect(features.bm25Normalized).toBeCloseTo(0.5);
     expect(features.queryNodeOverlap).toBeCloseTo(0.5);
     expect(features.alpha).toBeCloseTo(0.8);
@@ -58,12 +58,12 @@ describe("FTRL shadow retrieval ranking", () => {
     });
     expect(result).toBeUndefined();
     expect(store.requestedTaskClass).toBe(FTRL_GRAPH_NODE_RANK_TASK_CLASS);
-    expect(store.requestedFeatureSchemaId).toBe(RETRIEVAL_RANK_FEATURE_SCHEMA_V1);
+    expect(store.requestedFeatureSchemaId).toBe(RETRIEVAL_RANK_FEATURE_SCHEMA);
   });
 
   it("ranks candidates by real FTRL score against an active checkpoint and reports top-K agreement with BM25, without reordering the caller's BM25 list", async () => {
     const hasher = createHasher();
-    const trainer = createFtrlProximalRanker({ modelId: "model.shadow", featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1 });
+    const trainer = createFtrlProximalRanker({ modelId: "model.shadow", featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA });
     // Train a real preference: high-alpha, directly-evidenced candidates should outrank low-alpha, unevidenced ones.
     const strong = graphNode("node.strong", { alpha: 0.95, features: ["f1"], evidenceIds: ["evidence.strong"] });
     const weak = graphNode("node.weak", { alpha: 0.05, features: [], evidenceIds: [] });

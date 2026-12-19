@@ -15,7 +15,7 @@ vi.mock("@scce/adapters-node", async importOriginal => {
   };
 });
 
-import { createDiscourseInterpretationAdjustmentV2, createInMemoryDialogueMemoryStore, toJsonValue, type EpisodeId, type OwnerInput, type ScceEvent } from "@scce/kernel";
+import { createDiscourseInterpretationAdjustment, createInMemoryDialogueMemoryStore, toJsonValue, type EpisodeId, type OwnerInput, type ScceEvent } from "@scce/kernel";
 import { handleRequest, type ApiContext } from "../routes.js";
 
 const servers: ReturnType<typeof createServer>[] = [];
@@ -52,7 +52,7 @@ describe("turn session metadata projection", () => {
   });
 
   it("loads a persisted typed interpretation adjustment before the public turn boundary", async () => {
-    const adjustment = createDiscourseInterpretationAdjustmentV2({
+    const adjustment = createDiscourseInterpretationAdjustment({
       semanticRoleIds: ["role.fixture.subject"],
       requestedSlotIds: ["slot.fixture.subject"],
       learnedFrameIds: ["frame.fixture.lookup"],
@@ -279,11 +279,8 @@ describe("turn session metadata projection", () => {
     const runtime = metadata.runtime as Record<string, unknown>;
     expect(runtime.fastLocalEvidenceAnswer).toBe(true);
     expect(runtime.productionBoundedAnswer).toBe(true);
-    expect(runtime.initialResponseDeadline).toMatchObject({
-      schema: "scce.initial_visible_response.v1",
-      clock: "node.performance.v1",
-      budgetMs: 10_000
-    });
+    // No deadline is invented for the turn, and a client-supplied one is stripped.
+    expect(runtime).not.toHaveProperty("initialResponseDeadline");
     expect(runtime).not.toHaveProperty("deadline");
 
     const streamed = await fetch(`http://127.0.0.1:${address.port}/api/turn?stream=1`, {
@@ -305,9 +302,9 @@ describe("turn session metadata projection", () => {
     expect(streamed.headers.get("content-type")).toContain("application/x-ndjson");
     expect(frames[0]).toMatchObject({
       schema: "scce.turn_stream.v1",
-      type: "accepted",
-      initialVisibleResponseDeadlineMs: 10_000
+      type: "accepted"
     });
+    expect(frames[0]).not.toHaveProperty("initialVisibleResponseDeadlineMs");
     expect(frames[0]?.taskId).toEqual(expect.any(String));
     expect(frames[0]?.streamUrl).toContain("/api/turn/task/");
     expect(frames[0]?.cancelUrl).toContain("/api/turn/task/");

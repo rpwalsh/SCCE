@@ -30,7 +30,7 @@ import { canonicalStringify, createHasher, type InformationLabel, type Transcrip
 
 import { sourceBrainBuildReceipt, type SourceBrainBuildReceipt, type SourceBrainBuildResult } from "./source-brain-build.js";
 import { DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS } from "./config.js";
-import { planWikipediaLanguageSubShards, WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS } from "./wikipedia-v3-ingestor.js";
+import { planWikipediaLanguageSubShards, WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS } from "./wikipedia-ingestor.js";
 
 export interface StoredCorpusConstructionTrainingOptions {
   onSourceBrainTrainingComplete?: (report: StoredCorpusConstructionTrainingReport) => Promise<SourceBrainBuildResult | SourceBrainBuildReceipt | void>;

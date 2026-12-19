@@ -60,13 +60,13 @@ import {
 } from "./request-communicative-act.js";
 import { dialogueInterpretationAdjustmentsForConversation, styleProfileFromTargetProfilePatterns } from "./dialogue-learning.js";
 import {
-  createDiscoursePlanningHandoffV2,
-  resolveDiscourseStateV2,
+  createDiscoursePlanningHandoff,
+  resolveDiscourseState,
   discourseObjectStateFromMetadata
 } from "./discourse-state.js";
-import { createDialogueCognitiveMemoryV2, isDialogueCognitiveStateV2, preferDialogueCognitiveStateV2 } from "./dialogue-cognitive-memory.js";
+import { createDialogueCognitiveMemory, isDialogueCognitiveState, preferDialogueCognitiveState } from "./dialogue-cognitive-memory.js";
 import { createConversationPlanMemory } from "./conversation-plan-memory.js";
-import { projectProofBearingDialogueTurnV2 } from "./dialogue-cognitive-shadow.js";
+import { projectProofBearingDialogueTurn } from "./dialogue-cognitive-shadow.js";
 import { createSemanticEntailmentEngine } from "./entailment.js";
 import { consolidateEpisode } from "./episodic-memory-consolidation.js";
 import { EVALUATION_COMPONENT_IDS, disabledComponentsForCondition, type EvaluationComponentId } from "./evaluation-flags.js";
@@ -165,8 +165,8 @@ import {
 import { localeFromMetadata } from "./localization.js";
 import {
   DEFAULT_FACTUAL_SURFACE_EXTENT,
-  createDeterministicMouth,
   createMouth,
+  unavailableSpokenOutput,
   surfaceCarriesInternalFeatureKeys,
   withSurfaceContract,
   selectedConversationPlanForOutput,
@@ -233,8 +233,6 @@ import {readWorkspaceOwnedProgramContracts} from "./workspace-code-contracts.js"
 import { codeIntentFromDocumentation, sourceOwnedProgramBehaviorFromDocumentation, projectSourceOwnedProgramBehavior } from "./code-intent.js";
 import { runGraphRefinement } from "./graph-refinement.js";
 import { decideRuntimeCoherence } from "./runtime-coherence.js";
-import { executableRuntimeDeadlineFromMetadata, type RuntimeDeadlineDecision } from "./runtime-deadline.js";
-import { estimateAlignmentCostMs, estimateKneserNeyGenerationCostMs, estimateRetrievalCostMs } from "./runtime-cost-estimate.js";
 import { expandAdmissibleCommunity } from "./admissible-community-expansion.js";
 import { assessClaimSupport } from "./support-assessment.js";
 import { proofPathSemiring } from "./equation-operators.js";
@@ -354,13 +352,13 @@ import { capabilityBindingForRequest } from "./capability-construction.js";
 import { assembleTurnConstruct } from "./turn-construct-assembly.js";
 import { runExactComputationTurn } from "./turn-exact-computation.js";
 import {
-  applyDialogueInterpretationAdjustmentsV2,
+  applyDialogueInterpretationAdjustments,
   conversationTurnSurfacesFromMetadata,
   dialogueInterpretationAdjustmentsFromMetadata,
   preferredDialogueEvidenceForAdjustments,
-  preselectionReferentProofEvidenceIdsV2,
-  typedDialoguePreselectionV2,
-  typedDialogueTurnContextV2
+  preselectionReferentProofEvidenceIds,
+  typedDialoguePreselection,
+  typedDialogueTurnContext
 } from "./turn-dialogue-preselection.js";
 import {
   learnedSurfaceRealizesNothing,
@@ -369,12 +367,12 @@ import {
 } from "./turn-realization-contract.js";
 
 export {
-  applyDialogueInterpretationAdjustmentsV2,
+  applyDialogueInterpretationAdjustments,
   conversationTurnSurfacesFromMetadata,
   dialogueInterpretationAdjustmentsFromMetadata,
-  preselectionReferentProofEvidenceIdsV2,
-  typedDialoguePreselectionV2,
-  typedDialogueTurnContextV2
+  preselectionReferentProofEvidenceIds,
+  typedDialoguePreselection,
+  typedDialogueTurnContext
 } from "./turn-dialogue-preselection.js";
 export {
   learnedSurfaceConsultsSourceBound,
@@ -529,7 +527,6 @@ export function createProductionTurnRuntime(options: {
     constructSubstrate: ReturnType<typeof createConstructSubstratePlanner>;
     correctionMemory: ReturnType<typeof createCorrectionMemory>;
     counterfactual: ReturnType<typeof createCounterfactualCognition>;
-    deterministicMouth: ReturnType<typeof createDeterministicMouth>;
     emissionEngine: ReturnType<typeof createEmissionEngine>;
     entailment: ReturnType<typeof createSemanticEntailmentEngine>;
     fcs: ReturnType<typeof createFunctionalConsciousnessScore>;
@@ -570,12 +567,12 @@ export function createProductionTurnRuntime(options: {
   const dialogueCognitiveMemory = dialogueMemoryStore
     && typeof dialogueMemoryStore.compareAndPutInteractionState === "function"
     && typeof dialogueMemoryStore.listInteractionStates === "function"
-    ? createDialogueCognitiveMemoryV2({
+    ? createDialogueCognitiveMemory({
       store: dialogueMemoryStore as Pick<DialogueMemoryStore, "compareAndPutInteractionState" | "listInteractionStates">,
       hasher
     })
     : undefined;
-  const residentDialogueCognitiveStates = new Map<string, import("./discourse-state.js").DialogueCognitiveStateV2>();
+  const residentDialogueCognitiveStates = new Map<string, import("./discourse-state.js").DialogueCognitiveState>();
   const conversationPlanMemory = dialogueCognitiveMemory
     ? createConversationPlanMemory({ store: dialogueMemoryStore as Pick<DialogueMemoryStore, "compareAndPutInteractionState" | "listInteractionStates">, hasher }) : undefined;
   const dialogueCognitiveStateLoads = new Map<string, Promise<void>>();
@@ -597,7 +594,7 @@ export function createProductionTurnRuntime(options: {
   };
   const residentDialogueCognitiveState = (conversationId: string) => {
     const state = residentDialogueCognitiveStates.get(conversationId);
-    return state?.conversationId === conversationId && isDialogueCognitiveStateV2(state, hasher)
+    return state?.conversationId === conversationId && isDialogueCognitiveState(state, hasher)
       ? state
       : undefined;
   };
@@ -857,10 +854,10 @@ export function createProductionTurnRuntime(options: {
     }
   };
   const { activeBrainMarker, calibrationModelsCached, correctionRulesCached } = runtimeMemory;
-  const { learnHydrateReplan, runtimeMotionDeferredByDeadline, searchConsentGranted } = runtimeAcquisition;
+  const { learnHydrateReplan } = runtimeAcquisition;
   const {
     actionGraphBuilder, alphaPersistence, answerRevision, candidates, ccr, connectorGovernance,
-    constructSubstrate, correctionMemory, counterfactual, deterministicMouth, emissionEngine,
+    constructSubstrate, correctionMemory, counterfactual, emissionEngine,
     entailment, fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual,
     pca, pface, powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
     semanticProofSystem, ssd, toolCognition, trainingOrchestrator, translationEngine, validationBuilder
@@ -962,13 +959,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         timingStageStarted = now;
       };
       const buildTiming = (persistenceMode: "foreground" | "deferred"): NonNullable<TurnResult["timing"]> => {
-        const budgetsMs = { graphSlice: 100, proof: 150, mouth: 300, total: 2500 };
         const totalMs = Date.now() - turnStarted;
-        const budgetExceeded: string[] = [];
-        if ((timingParts.graphSliceMs ?? 0) > budgetsMs.graphSlice) budgetExceeded.push("graphSlice");
-        if ((timingParts.proofMs ?? 0) > budgetsMs.proof) budgetExceeded.push("proof");
-        if ((timingParts.mouthMs ?? 0) > budgetsMs.mouth) budgetExceeded.push("mouth");
-        if (totalMs > budgetsMs.total) budgetExceeded.push("total");
         return {
           schema: "scce.turn_timing.v1",
           totalMs,
@@ -982,8 +973,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           forecastMs: timingParts.forecastMs,
           maintenanceMs: timingParts.maintenanceMs,
           persistenceMode,
-          budgetsMs,
-          budgetExceeded,
           ...(measuredTurnResourceUsage(resourceStart) ?? {})
         };
       };
@@ -1062,40 +1051,18 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const repoFiles = repoFilesFromMetadata(input.metadata);
       const documentGenerationRequest = documentGenerationRequestFromMetadata(input.metadata);
       const fastRuntimeBudget = fastRuntimeBudgetRequested(input.metadata);
-      const runtimeDeadline = executableRuntimeDeadlineFromMetadata(input.metadata);
-      // First-visibility measurements do not cancel execution in either transport.
-      const initialResponseAlreadyVisible = Boolean(input.runtimeControl?.onProgress);
-      const deadlineCheckpoint = (phase: string, requiredMs: number): RuntimeDeadlineDecision | undefined => {
+      // A phase boundary reports progress and honors request cancellation.
+      // It admits nothing and refuses nothing: there is no turn deadline,
+      // invented or fitted, for work to be gated on. Timing is measured
+      // (durationMs traces, TurnTiming) and never budgeted.
+      const phaseCheckpoint = (phase: string): void => {
         input.runtimeControl?.onProgress?.({
           phase,
           observedAtMonotonicMs: performance.now()
         });
         throwIfRuntimeAborted(requestSignal, phase);
-        const measuredDecision = runtimeDeadline?.checkpoint(phase, requiredMs);
-        const initialResponseDeadline = runtimeDeadline?.purpose === "initial_response";
-        const decision = measuredDecision && initialResponseDeadline
-          ? { ...measuredDecision, allowed: true }
-          : measuredDecision;
-        const deadlineMetadata = runtimeDeadline?.metadata;
-        if (measuredDecision && deadlineMetadata) {
-          kernelTrace({
-            stage: "runtime.deadline.check",
-            label: phase,
-            durationMs: measuredDecision.observedAtMonotonicMs - deadlineMetadata.startedMonotonicMs,
-            // remainingMs is unreadable without the window it counts down from.
-            support: {
-              ...measuredDecision,
-              budgetMs: deadlineMetadata.budgetMs,
-              initialResponseAlreadyVisible,
-              cognitionContinues: initialResponseDeadline,
-              deadlinePurpose: runtimeDeadline.purpose
-            },
-            ...(decision?.allowed ? {} : { warnings: [`deadline guard did not admit ${phase}`] })
-          });
-        }
-        return decision;
       };
-      deadlineCheckpoint("kernel.turn.start", 0);
+      phaseCheckpoint("kernel.turn.start");
       const locale = localeFromMetadata(input.metadata, input.text);
       const translationTarget = translationTargetFromMetadata(input.metadata);
       const sourceLanguageAlias = sourceLanguageAliasFromMetadata(input.metadata);
@@ -1119,7 +1086,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         requestText: input.text, models: observedSourceSpeech.state.creativeEventCompatibilityModels, hasher
       }) : undefined;
       if (!deps.evaluationCondition?.flags.disableLanguageMemory && !languageIdentityRuntime.identities().length) {
-        deadlineCheckpoint("runtime.seed.language_identity.load", 0);
+        phaseCheckpoint("runtime.seed.language_identity.load");
         lazyLanguageIdentityLoad ??= languageIdentityRuntime.ensure()
           .then(() => undefined)
           .catch(error => {
@@ -1162,8 +1129,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // zero language profiles against 22,482 stored -- which starves requirement activation, and through it every
       // reasoning gate, on every request.
       if (!deps.evaluationCondition?.flags.disableLanguageMemory
-        && !selectedSurfaceCluster && fastRuntimeBudget && !sourceLanguageAlias
-        && deadlineCheckpoint("kernel.turn.language_cluster_escalation", LANGUAGE_CLUSTER_ESCALATION_MS)?.allowed !== false) {
+        && !selectedSurfaceCluster && fastRuntimeBudget && !sourceLanguageAlias) {
+        phaseCheckpoint("kernel.turn.language_cluster_escalation");
         selectedSurfaceCluster = await surfaceLanguageClusterCached(input.text, false).catch(() => undefined);
       }
       // The cluster's member that actually matches this request's surface, chosen deterministically rather than by array order.
@@ -1184,18 +1151,16 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           selectedProfileHint: selectedSurfaceProfile ? languageHintFromProfile(selectedSurfaceProfile) : null
         }
       });
-      deadlineCheckpoint("runtime.seed.surface_cluster.complete", 0);
+      phaseCheckpoint("runtime.seed.surface_cluster.complete");
       const authorityLanguageStarted = Date.now();
-      // The durable hydration is a full scan. Before a visible response exists it
-      // is budgeted; on the streamed path it may continue behind progress frames.
-      //
-      // The resident language cache is keyed by surface cluster and startup warms the clusters it saw, so the first
-      // request landing on a different cluster misses it and escalates to the durable scan. Measured cold, in three
-      // requests: turn one 2.1s, turn two 30.8s of which 30.3s was this hydration, turn three 1.4s once the durable
-      // result was cached. Every deadline checkpoint after it reported the budget already exceeded -- the runtime
-      // knew, and had no way to say so, because the escalation was inside a single stage. It is a stage boundary now:
-      // when the remaining budget cannot afford the scan the turn proceeds on resident memory alone, which is the
-      // degraded path the deadline contract calls for rather than a turn that silently runs three times over.
+      // The durable hydration is a full scan, and it runs: there is no turn
+      // budget for it to be refused by. The resident language cache is keyed
+      // by surface cluster and startup warms the clusters it saw, so the first
+      // request landing on a different cluster misses it and escalates to the
+      // durable scan. Measured cold, in three requests: turn one 2.1s, turn
+      // two 30.8s of which 30.3s was this hydration, turn three 1.4s once the
+      // durable result was cached. Speed comes from the cache, not from
+      // skipping the scan and answering on resident memory alone.
       const unscopedLanguageReason = requestProgramCluster ? "verified-request-program-source-owners"
         : selectedSurfaceCluster ? "source-cluster-selected" : "source-surface-ambiguous-or-no-signal";
       // The request's language identity, when the brain has learned identities: hydration and scoping follow it,
@@ -1240,7 +1205,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           semanticFrames: baseAuthorityLanguage.semanticFrames.length
         }
       });
-      deadlineCheckpoint("runtime.seed.language.complete", 0);
+      phaseCheckpoint("runtime.seed.language.complete");
       const exactRequestFramesStarted = Date.now();
       // A resident miss must never fail the turn -- the same rule the language-memory hydration above already
       // follows. Promoting reviewed material invalidates this cache, so the very next served request found it cold,
@@ -1252,14 +1217,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         : await requestSemanticFrames(input.text, { residentOnly: fastRuntimeBudget })
           .catch(async error => {
             if (!fastRuntimeBudget || !isResidentRuntimeNotWarmError(error)) throw error;
-            if (deadlineCheckpoint("kernel.turn.request_frames_escalation", REQUEST_SEMANTIC_FRAME_ESCALATION_MS)?.allowed === false) {
-              kernelTrace({
-                stage: "runtime.seed.request_frames.budget_exceeded",
-                label: "kernel.turn",
-                support: { budgetMs: REQUEST_SEMANTIC_FRAME_ESCALATION_MS }
-              });
-              return [];
-            }
+            phaseCheckpoint("kernel.turn.request_frames_escalation");
             return requestSemanticFrames(input.text, { residentOnly: false });
           });
       kernelTrace({
@@ -1268,7 +1226,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         durationMs: Date.now() - exactRequestFramesStarted,
         counts: { semanticFrames: exactRequestFrames.length }
       });
-      deadlineCheckpoint("runtime.seed.request_frames.complete", 0);
+      phaseCheckpoint("runtime.seed.request_frames.complete");
       const authorityLanguage = exactRequestFrames.length
         ? {
           ...baseAuthorityLanguage,
@@ -1318,7 +1276,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       ]);
       const restoredCognitiveState = residentCognitiveState ?? durableCognitiveState;
       if (restoredCognitiveState) residentDialogueCognitiveStates.set(dialogueConversationId, restoredCognitiveState);
-      const previousDialogueCognitiveState = preferDialogueCognitiveStateV2({
+      const previousDialogueCognitiveState = preferDialogueCognitiveState({
         conversationId: dialogueConversationId,
         // Resolver continuity is owned by the durable interaction-state head
         // (or the admitted resident copy). Caller metadata carries only the
@@ -1983,7 +1941,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // product's own API: asked "Who was Ada Lovelace?" against a brain holding her article, the HTTP path
       // abstained while the same kernel answered correctly in-process. A fast budget may skip the durable search
       // when the resident neighbourhood already carries usable evidence; it may not turn an unsearched corpus into
-      // an abstention. When nothing durable survives, and the deadline still allows it, the search actually runs.
+      // an abstention. When nothing durable survives, the search actually runs.
       const durableSliceEvidence = (slice: typeof graphSlice): number => slice.evidence
         .filter(span => !String(span.id).startsWith("evidence_session_") && !isCodeEvidenceSpan(span)).length;
       // "Carries evidence" is not "carries this subject". Asked "Who is Mr Darcy?", the resident neighbourhood
@@ -2015,41 +1973,29 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // request depends on is projected, not assumed -- a program request measures a source dependence of ~1e-7.
       if (!declaredEvidenceIds && fastRuntimeBudget && !discourseEvidenceBound && !residentSliceAnswersSubject && retrievalDemand.durableEscalationAllowed) {
         const escalationStarted = Date.now();
-        const allowed = deadlineCheckpoint("kernel.turn.durable_retrieval_escalation", DURABLE_RETRIEVAL_ESCALATION_MS)?.allowed !== false;
-        if (allowed) {
-          const durableSlice = await graphForText(subjectRetrievalText, {
-            allowSemanticFrameEvidence,
-            evidenceFirst: true,
-            evidenceAccess: evidenceAccessPolicy,
-            requestScaffolding: requestClosedClassWords(),
-            languageModels: authorityLanguage.state.models ?? [],
-            continuationPopulation: authorityLanguage.state.continuationPopulation,
-            sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
-            residentOnly: false
-          }).catch(() => undefined);
-          const adoption = adoptAdmittedDurableGraphSlice({ resident: graphSlice, durable: durableSlice,
-            requestText: input.text, closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
-            sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist });
-          graphSlice = adoption.slice;
-          kernelTrace({
-            stage: "graph.resolve.durable_escalation",
-            label: "kernel.turn.graph_slice",
-            durationMs: Date.now() - escalationStarted,
-            counts: { evidence: graphSlice.evidence.length, resident: adoption.residentCount, residentAdmitted: adoption.residentAdmitted,
-              durable: adoption.durableCount, durableAdmitted: adoption.durableAdmitted },
-            support: { lookupPerformed: true, adopted: adoption.adopted, escalated: adoption.adopted, deadlineAllowed: allowed }
-          });
-        } else {
-          const retained = adoptAdmittedDurableGraphSlice({ resident: graphSlice, requestText: input.text,
-            closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
-            sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist });
-          kernelTrace({
-            stage: "graph.resolve.durable_escalation",
-            label: "kernel.turn.graph_slice",
-            counts: { evidence: graphSlice.evidence.length, resident: retained.residentCount, residentAdmitted: retained.residentAdmitted, durable: 0, durableAdmitted: 0 },
-            support: { lookupPerformed: false, adopted: false, escalated: false, deadlineAllowed: false }
-          });
-        }
+        phaseCheckpoint("kernel.turn.durable_retrieval_escalation");
+        const durableSlice = await graphForText(subjectRetrievalText, {
+          allowSemanticFrameEvidence,
+          evidenceFirst: true,
+          evidenceAccess: evidenceAccessPolicy,
+          requestScaffolding: requestClosedClassWords(),
+          languageModels: authorityLanguage.state.models ?? [],
+          continuationPopulation: authorityLanguage.state.continuationPopulation,
+          sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
+          residentOnly: false
+        }).catch(() => undefined);
+        const adoption = adoptAdmittedDurableGraphSlice({ resident: graphSlice, durable: durableSlice,
+          requestText: input.text, closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
+          sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist });
+        graphSlice = adoption.slice;
+        kernelTrace({
+          stage: "graph.resolve.durable_escalation",
+          label: "kernel.turn.graph_slice",
+          durationMs: Date.now() - escalationStarted,
+          counts: { evidence: graphSlice.evidence.length, resident: adoption.residentCount, residentAdmitted: adoption.residentAdmitted,
+            durable: adoption.durableCount, durableAdmitted: adoption.durableAdmitted },
+          support: { lookupPerformed: true, adopted: adoption.adopted, escalated: adoption.adopted }
+        });
       }
       // Ingestion already knows which spans it admitted. A bounded retrieval
       // index can legitimately miss those spans immediately after a fetch;
@@ -2367,8 +2313,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         evidence: admissibleEvidence,
         nodes: graph.nodes
       });
-      // The deadline is asked about retrieval with retrieval's own measured cost, priced for this pool, not a literal.
-      deadlineCheckpoint("retrieval.learned-semantics", estimateRetrievalCostMs(admissibleEvidence.length));
+      phaseCheckpoint("retrieval.learned-semantics");
       const semanticRetrieval = evaluationComponent(
         "learned-semantics",
         "retrieval.learned-semantics",
@@ -2532,7 +2477,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         support: discourseObjectTrace ? { discourseObject: discourseObjectTrace, queryConcatenationUsed: false } : { queryConcatenationUsed: false }
       });
       markTiming("graphSliceMs");
-      deadlineCheckpoint("runtime.graph_slice.complete", 0);
+      phaseCheckpoint("runtime.graph_slice.complete");
       // Always computed regardless of requestedAuthority: a creative-authority
       // turn can still embed a factual claim that needs real evidence and a
       // real proof verdict (Valid(Y) = ∧ᵢ Valid(yᵢ | force(yᵢ))), and a
@@ -3083,7 +3028,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         earlyLearningNeeds = [...earlyLearningNeeds, ...uniqueKernelStrings(relevantPastEpisodes.flatMap(row => row.episode.lessons)).map(lesson => ({ needId: TURN_LEARNING_NEED_IDS.priorLesson, subject: lesson }))];
       }
       markTiming("proofMs");
-      deadlineCheckpoint("runtime.proof.complete", 0);
+      phaseCheckpoint("runtime.proof.complete");
       const semanticProofContradiction = typeof semanticProof.contradiction === "number"
         && Number.isFinite(semanticProof.contradiction)
         ? semanticProof.contradiction
@@ -3107,7 +3052,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // ranker picked -- the old order resolved the value from the evidence the answer had already chosen, which
       // on the Ada Lovelace lead is the span the wrong sentence dropped. The resolver list is what the turn has;
       // this call knows nothing about what kind of value comes back.
-      const dialoguePreselection = typedDialoguePreselectionV2({
+      const dialoguePreselection = typedDialoguePreselection({
         conversationId: authorityDialogueState.conversationId,
         turnId: String(episodeId),
         turnIndex: (previousDialogueCognitiveState?.turnIndex ?? 0) + 1,
@@ -3309,13 +3254,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           (bundle.creativeEvents?.length ?? 0) > 0
         )
       );
-      // Explicit execution budgets can defer hydration; cache warmth cannot decide answerability.
-      const candidateHydrateDecision = deadlineCheckpoint("runtime.candidates.language_hydrate", 5_000);
+      phaseCheckpoint("runtime.candidates.language_hydrate");
       // An admitted exact quotation needs no additional generation state.
       const turnSequences = turnSignals.sentenceSequences;
       const nearDuplicateTurn = turnSequences.length > 0
         && selectedEvidence.some(span => spanContainsRequestNearDuplicateSentence(span, turnSequences));
-      const candidateHydrateResidentOnly = (nearDuplicateTurn && Boolean(answerProposal)) || candidateHydrateDecision?.allowed === false;
+      const candidateHydrateResidentOnly = nearDuplicateTurn && Boolean(answerProposal);
       const evidenceOutputLanguage = !sourceSpeech && evidenceSurfaceCluster
         && (evidenceSurfaceCluster.id !== selectedSurfaceCluster?.id || authorityLanguage.hydrationPurpose !== "realization"
           || !authorityLanguage.state.models.length)
@@ -3893,7 +3837,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         // real storage, real durable event -- just after this turn's
         // response, not blocking it. A later turn's persistedPersonaEvents
         // read genuinely sees it, same as if it had run synchronously here.
-        // CRITICAL fix, v2: an in-process concurrency counter alone only
+        // CRITICAL fix: an in-process concurrency counter alone only
         // bounds *how many* of these run at once -- it does not stop any
         // single one from holding a real, potentially large `graph` in the
         // *main process's own heap* for its whole real 30-45s runtime, on a
@@ -4401,10 +4345,10 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         creativeContinuationCandidates,
         // Per-referent candidates only matter to a typed adjustment, so uncorrected turns keep their field.
         ...(dialogueInterpretationAdjustments.length
-          ? { referentProofEvidenceIds: preselectionReferentProofEvidenceIdsV2(dialoguePreselection.candidates) }
+          ? { referentProofEvidenceIds: preselectionReferentProofEvidenceIds(dialoguePreselection.candidates) }
           : {})
       });
-      const candidateField = applyDialogueInterpretationAdjustmentsV2({
+      const candidateField = applyDialogueInterpretationAdjustments({
         field: generatedCandidateField,
         candidates: dialoguePreselection.candidates,
         adjustments: dialogueInterpretationAdjustments
@@ -4457,10 +4401,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         const trigger = candidateMotionTrigger ?? inheritedRuntimeMotion?.trigger ?? "coherence_support_failure";
         let motion = inheritedRuntimeMotion;
         if (!motion) {
-          const recoveryDecision = deadlineCheckpoint("runtime.replan.acquire", 5_000);
-          // An unsatisfied claim still needs acquisition when its retrieved spans are irrelevant.
-          const consentStanding = searchConsentGranted(input.text);
-          if (recoveryDecision?.allowed !== false || consentStanding) {
+          phaseCheckpoint("runtime.replan.acquire");
+          {
             motion = await learnHydrateReplan({
               ownerInput: input,
               onProgress: input.runtimeControl?.onProgress,
@@ -4479,25 +4421,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               }, motion);
             }
           }
-          // Only when the acquisition never ran. This overwrote the real motion unconditionally, so an attempt that
-          // searched and simply found nothing was recorded as "unavailable / deadline_guard:not_started" -- the
-          // report said the turn never tried, when it had tried and come back empty. Two different facts, and the
-          // one that reached the log was the false one.
-          motion = performedRuntimeMotion ?? await runtimeMotionDeferredByDeadline({
-            episodeId,
-            requestedAuthority,
-            trigger,
-            requestText: input.text,
-            connectorConfigured: Boolean(deps.connectors),
-            decision: recoveryDecision
-          });
           events.push(await append(eventFactory.create({
             episodeId,
             typeId: "ActionPrepared",
             payload: toJsonValue({
               runtimeMotion: motion,
-              deadlineDecision: recoveryDecision,
-              acquisitionStarted: false
+              acquisitionStarted: true
             })
           })));
         }
@@ -4748,7 +4677,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         }
       });
       markTiming("candidateMs");
-      deadlineCheckpoint("runtime.candidates.complete", 0);
+      phaseCheckpoint("runtime.candidates.complete");
       const answerEntailment = selectedCandidateEntailment(answerEntailmentSeed, judged.selected);
       // The contradiction that gates the spoken answer is the selected candidate's own.
       //
@@ -5199,7 +5128,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       if (construct.program) events.push(await append(eventFactory.create({ episodeId, typeId: "ProgramGraphBuilt", payload: construct.program })));
       if (construct.artifacts.length) events.push(await append(eventFactory.create({ episodeId, typeId: "FileGraphBuilt", payload: { files: construct.artifacts.map(file => ({ path: file.path, contentHash: file.contentHash, role: file.role })) } })));
       markTiming("planningMs");
-      deadlineCheckpoint("runtime.planning.complete", 0);
+      phaseCheckpoint("runtime.planning.complete");
       const mouthStarted = Date.now();
       // Faithfulness is judged the same way the turn judges its own claim: put the wording back through
       // entailment against this turn's evidence. That is what lets the mouth say it in its own words instead
@@ -5272,7 +5201,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         requestTurnId: String(episodeId),
         previousConversationPlan,
         requestCommunicativeAct: requestAct,
-        dialoguePlanningHandoff: createDiscoursePlanningHandoffV2({
+        dialoguePlanningHandoff: createDiscoursePlanningHandoff({
           state: previousDialogueCognitiveState,
           dialogueDependence: requirementField.dialogueDependence,
           inferentialDepth: requirementField.inferentialDepth,
@@ -5296,31 +5225,23 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             authority: requestedAuthority
           })
       };
-      const learnedMouthDecision = deadlineCheckpoint("mouth.realize.learned", estimateKneserNeyGenerationCostMs(64));
+      phaseCheckpoint("mouth.realize.learned");
       kernelTrace({
         stage: "mouth.realize.decision",
         label: "kernel.turn",
         support: {
-          learnedMouthAllowed: learnedMouthDecision?.allowed !== false,
-          deadlinePurpose: runtimeDeadline?.purpose ?? null,
-          decision: toJsonValue(learnedMouthDecision ?? null),
           hasSemanticConstruct: Boolean(semanticAnswerConstructFacts(spokenConstructGraph))
         }
       });
-      // Hard deadline: when the learned mouth is not admitted by the
-      // deadline checkpoint, the turn still answers -- with the
-      // deterministic mouth's partial (request-window/exact-span) surface
-      // -- instead of running the learned realization past the deadline
-      // or returning nothing. The decision was computed and traced but
-      // never routed on.
-      const realizeOnce = (realizationInput: SpeakInput) => learnedMouthDecision?.allowed === false
-        ? deterministicMouth.speak(realizationInput)
-        : evaluationComponent(
-          "learned-mouth",
-          "mouth.realize",
-          () => mouth.speak(realizationInput),
-          () => deterministicMouth.speak(realizationInput)
-        );
+      // One realizer. The learned mouth speaks, however long realization
+      // takes; the only bypass is the evaluation ablation, which speaks
+      // nothing rather than falling back to a second realizer.
+      const realizeOnce = (realizationInput: SpeakInput) => evaluationComponent(
+        "learned-mouth",
+        "mouth.realize",
+        () => mouth.speak(realizationInput),
+        () => Promise.resolve(unavailableSpokenOutput(realizationInput, text => hasher.digestHex(text), "learned_mouth_disabled"))
+      );
       // Plan items 221-228, live routing: a turn whose own learned
       // requirement field demands extended generation must not collapse
       // into one realization call. It produces a real multi-section plan,
@@ -5462,17 +5383,10 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           castSubjectIds: creativeCastSubjectIds,
           contentTerms: creativeContentTerms
         });
-        // A creative turn reaches generation only after retrieval and a cold role hydration, by which time the
-        // initial-response budget is spent and every section was refused ("empty realization", live 2026-09-10).
-        // The visible response has already been streamed; the story itself gets its own bounded allowance.
-        const extendedGenerationStarted = Date.now();
         extendedGenerationRun = await runExtendedGeneration({
           session: extendedSession,
           realizeSection: async (section, _index, priorSectionTexts, conditioning) => {
-            const sectionDecision = deadlineCheckpoint("runtime.mouth.extended_section", 1_000);
-            const creativeAllowance = requestedAuthority === "creative" && runtimeDeadline?.purpose !== "execution"
-              && Date.now() - extendedGenerationStarted < CREATIVE_GENERATION_ALLOWANCE_MS;
-            if (sectionDecision?.allowed === false && !creativeAllowance) return { text: "" };
+            phaseCheckpoint("runtime.mouth.extended_section");
             // The real established-facts conditioning (narrative-state.ts)
             // tells this section which cast members already appeared --
             // still-unintroduced members are boosted harder so the whole
@@ -5571,40 +5485,37 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       let spoken = extendedGenerationRun?.answer
         ? withSurfaceContract(speakInput, { ...primarySpoken, text: extendedGenerationRun.answer }, SURFACE_REALIZATION_STRATEGY_IDS.extendedGeneration)
         : primarySpoken;
-      deadlineCheckpoint("runtime.mouth.primary.complete", 0);
+      phaseCheckpoint("runtime.mouth.primary.complete");
       // A stub ("It", "The", an echoed request unit) recovers like an empty surface; brevity alone does not.
       const emptyAuthoritySurface = learnedSurfaceRealizesNothing({ learnedSurface: spoken.text, requestText: input.text, closedClassWords: corpusFunctionSymbols() })
         && (requestedAuthority === "factual" || requestedAuthority === "reasoned")
         && !runtimeDiagnosticRequested;
       if (emptyAuthoritySurface && !inheritedRuntimeMotion && !performedRuntimeMotion) {
-        const recoveryDecision = deadlineCheckpoint("runtime.replan.empty_mouth", 5_000);
-        if (recoveryDecision?.allowed !== false) {
-          const motion = await learnHydrateReplan({
-            ownerInput: input,
-            onProgress: input.runtimeControl?.onProgress,
-            adversarialSearch: counterclaimSearchForAcquisition(),
-            episodeId,
-            requestedAuthority,
-            trigger: "coherence_support_failure",
-            events,
-            priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
-          });
-          performedRuntimeMotion = motion;
-          if (runtimeMotionAddedEvidence(motion)) {
-            runtimeState.lastField = undefined;
-            return turn({
-              ...input,
-              metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
-            }, motion);
-          }
+        phaseCheckpoint("runtime.replan.empty_mouth");
+        const motion = await learnHydrateReplan({
+          ownerInput: input,
+          onProgress: input.runtimeControl?.onProgress,
+          adversarialSearch: counterclaimSearchForAcquisition(),
+          episodeId,
+          requestedAuthority,
+          trigger: "coherence_support_failure",
+          events,
+          priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
+        });
+        performedRuntimeMotion = motion;
+        if (runtimeMotionAddedEvidence(motion)) {
+          runtimeState.lastField = undefined;
+          return turn({
+            ...input,
+            metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
+          }, motion);
         }
         events.push(await append(eventFactory.create({
           episodeId,
           typeId: "ActionPrepared",
           payload: toJsonValue({
-            runtimeMotion: "not_started",
-            reason: "runtime-deadline-reserve",
-            deadlineDecision: recoveryDecision
+            runtimeMotion: performedRuntimeMotion,
+            reason: "runtime-motion-added-no-evidence"
           })
         })));
       }
@@ -5741,8 +5652,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           semanticPlanId: spoken.realizationTrace.selected.semanticPlanId ?? null,
           surfaceRealizationId: spoken.realizationTrace.selected.surfaceRealizationId ?? spoken.realizationTrace.selected.id,
           force: spoken.force,
-          assistantForce: mouthAssistantForce.force,
-          learnedMouthAdmitted: learnedMouthDecision?.allowed ?? true
+          assistantForce: mouthAssistantForce.force
         }
       });
       timingParts.mouthMs = Date.now() - mouthStarted;
@@ -5783,10 +5693,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         && !deps.evaluationCondition
         && !sourceStructuralCreativeSurface
       );
-      const answerRevisionDecision = answerRevisionEligible
-        ? deadlineCheckpoint("answer.revision", 900)
-        : undefined;
-      if (selectedProposal && answerRevisionEligible && answerRevisionDecision?.allowed !== false) {
+      if (answerRevisionEligible) phaseCheckpoint("answer.revision");
+      if (selectedProposal && answerRevisionEligible) {
         const revisionArtifacts = new Map<string, { spoken: SpokenOutput; validation: TurnResult["validationGraph"]; pca: ReturnType<typeof pca.certify> }>();
         const baselineVersion = revisionAnswerVersion({
           id: "revision:" + String(episodeId) + ":baseline",
@@ -5940,48 +5848,35 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         && !inheritedRuntimeMotion
         && !performedRuntimeMotion
       ) {
-        const recoveryDecision = deadlineCheckpoint("runtime.replan.coherence", 5_000);
-        if (recoveryDecision?.allowed !== false) {
-          const motion = await learnHydrateReplan({
-            ownerInput: input,
-            onProgress: input.runtimeControl?.onProgress,
-            adversarialSearch: counterclaimSearchForAcquisition(),
-            episodeId,
-            requestedAuthority,
-            trigger: "coherence_support_failure",
-            events,
-            priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
-          });
-          performedRuntimeMotion = motion;
-          if (runtimeMotionAddedEvidence(motion)) {
-            runtimeState.lastField = undefined;
-            return turn({
-              ...input,
-              metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
-            }, motion);
-          }
-          events.push(await append(eventFactory.create({
-            episodeId,
-            typeId: "ActionPrepared",
-            payload: toJsonValue({
-              runtimeMotion: motion,
-              reason: "runtime-motion-added-no-evidence",
-              replanSkipped: true,
-              coherence: runtimeCoherenceTrace
-            })
-          })));
-        } else {
-          events.push(await append(eventFactory.create({
-            episodeId,
-            typeId: "ActionPrepared",
-            payload: toJsonValue({
-              runtimeMotion: "not_started",
-              reason: "runtime-deadline-reserve",
-              deadlineDecision: recoveryDecision,
-              coherence: runtimeCoherenceTrace
-            })
-          })));
+        phaseCheckpoint("runtime.replan.coherence");
+        const motion = await learnHydrateReplan({
+          ownerInput: input,
+          onProgress: input.runtimeControl?.onProgress,
+          adversarialSearch: counterclaimSearchForAcquisition(),
+          episodeId,
+          requestedAuthority,
+          trigger: "coherence_support_failure",
+          events,
+          priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
+        });
+        performedRuntimeMotion = motion;
+        if (runtimeMotionAddedEvidence(motion)) {
+          runtimeState.lastField = undefined;
+          return turn({
+            ...input,
+            metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
+          }, motion);
         }
+        events.push(await append(eventFactory.create({
+          episodeId,
+          typeId: "ActionPrepared",
+          payload: toJsonValue({
+            runtimeMotion: motion,
+            reason: "runtime-motion-added-no-evidence",
+            replanSkipped: true,
+            coherence: runtimeCoherenceTrace
+          })
+        })));
       }
       markValidationWindow("replan");
       await deps.storage.constructs.putValidation(validation);
@@ -6102,7 +5997,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // The response is visible before this durable cognitive transition
       // begins. The projection itself only admits proof-selected graph
       // identities, so a fluent surface can never become a dialogue fact.
-      const dialogueProjection = projectProofBearingDialogueTurnV2({
+      const dialogueProjection = projectProofBearingDialogueTurn({
         conversationId: authorityDialogueState.conversationId,
         turnId: String(episodeId),
         turnIndex: (previousDialogueCognitiveState?.turnIndex ?? 0) + 1,
@@ -6121,7 +6016,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         hasher
       });
       if (dialogueProjection.status === "observed") {
-        const dialogueResolution = resolveDiscourseStateV2({
+        const dialogueResolution = resolveDiscourseState({
           observation: dialogueProjection.observation,
           previousState: previousDialogueCognitiveState,
           referents: dialogueProjection.referents,
@@ -6130,7 +6025,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           provenanceBindings: dialogueProjection.provenanceBindings,
           interpretationAdjustments: dialogueInterpretationAdjustments,
           ...(dialogueInterpretationAdjustments.length
-            ? { interpretationContext: typedDialogueTurnContextV2(dialoguePreselection.candidates) }
+            ? { interpretationContext: typedDialogueTurnContext(dialoguePreselection.candidates) }
             : {}),
           hasher
         });
@@ -6181,7 +6076,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       markValidationWindow("appendEmission");
       kernelTrace({ stage: "runtime.validation.window", label: "kernel.turn", durationMs: Date.now() - validationWindowStarted, counts: validationWindow });
       markTiming("validationMs");
-      deadlineCheckpoint("runtime.validation.complete", 0);
+      phaseCheckpoint("runtime.validation.complete");
       const actionGraph = actionGraphBuilder.build({ episodeId, plans: capabilityPlans, emission, policy });
       const afterTurnMaintenance = afterTurnMaintenanceDecision({ translationTarget, construct, capabilityPlans, assistantForce: emission.assistantForce });
       const incrementalLearningDisabled = deps.evaluationCondition?.flags.disableIncrementalLearning === true;
@@ -6215,7 +6110,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: {
             episodeId: String(episodeId),
             timing,
-            budgetExceeded: timing.budgetExceeded,
             capabilities: turnCapabilityManifest({ field: runtimeState.lastField, hydratedModels: surfaceLanguageMemory.models?.length ?? 0 })
           }
         });
@@ -6368,7 +6262,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         support: {
             episodeId: String(episodeId),
             timing,
-            budgetExceeded: timing.budgetExceeded,
             capabilities: turnCapabilityManifest({ field: runtimeState.lastField, hydratedModels: surfaceLanguageMemory.models?.length ?? 0 })
           }
       });
@@ -6783,11 +6676,6 @@ function evidenceInSubjectCommunity(
   return inside.length ? inside : [...evidence];
 }
 
-/** What the language cluster escalation must be able to spend before the deadline guard refuses it. */
-const LANGUAGE_CLUSTER_ESCALATION_MS = 900;
-/** What a cold semantic-frame fallback must be able to spend before it is admitted. */
-const REQUEST_SEMANTIC_FRAME_ESCALATION_MS = 900;
-
 /** Calibration steps to accumulate before one write. Learning is per turn; persistence is not. */
 // Flush cadence for the fitted turn-requirement model: every few learned
 // steps or half a minute, whichever first. Sixteen steps meant a short
@@ -6795,11 +6683,6 @@ const REQUEST_SEMANTIC_FRAME_ESCALATION_MS = 900;
 // from bootstrap forever.
 const TURN_REQUIREMENT_FLUSH_STEPS = 4;
 const TURN_REQUIREMENT_FLUSH_MS = 30_000;
-
-/** What the durable retrieval escalation must be able to spend before the deadline guard refuses it. */
-const DURABLE_RETRIEVAL_ESCALATION_MS = 1_200;
-/** How long a creative turn may keep realizing sections after the initial-response budget is spent. Bounded. */
-const CREATIVE_GENERATION_ALLOWANCE_MS = 12_000;
 
 /** A completed durable lookup changes the turn only through the existing source-admission authority. */
 export function adoptAdmittedDurableGraphSlice(input: {
@@ -6878,16 +6761,6 @@ function trimToSentenceBoundary(text: string, limit: number): string {
 }
 
 
-/**
- * A stage that overruns its budget yields to a bounded alternative; the slow work keeps running and warms its cache.
- *
- * The turn deadline is checked between stages, which cannot help when one stage overruns its own estimate by twenty
- * times: a durable language-memory hydration measured at 30.3s inside a 10s turn, with every checkpoint after it
- * correctly reporting the budget already exceeded and nothing able to act on that. Racing the stage against its budget
- * makes it a boundary. The original promise is not cancelled -- there is nothing to cancel a database scan with -- so
- * it is left to finish and populate the cache the next turn will hit, with its rejection absorbed so a late failure
- * cannot surface as an unhandled rejection long after the turn returned.
- */
 
 /**
  * What cognition actually ran this turn, read from what the turn observed rather than from what exists.

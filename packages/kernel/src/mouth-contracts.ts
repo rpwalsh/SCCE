@@ -4,7 +4,7 @@ import type { CorrectionRuleRecord, LanguagePatternRecord } from "./storage.js";
 import type { CreativeRequestFrame } from "./creative-event-compatibility.js";
 import type { NarrativeConditioning } from "./document-generation-session.js";
 import type { CandidateSurface } from "./candidate.js";
-import type { DiscoursePlanningHandoffV2 } from "./discourse-state.js";
+import type { DiscoursePlanningHandoff } from "./discourse-state.js";
 import type { CognitiveProposal, PlannedClaim } from "./cognitive-planner.js";
 import type {
   ConstructGraph,
@@ -156,8 +156,8 @@ export interface SpeakInput {
   conversationTurns?: readonly ConversationTurnSurface[];
   /** The induced act this request classified as. An active, non-neutral act is what licenses the conversation-bound lane. */
   requestCommunicativeAct?: RequestCommunicativeActClassification;
-  /** Proof-bearing V2 continuity from the canonical production turn. */
-  dialoguePlanningHandoff?: DiscoursePlanningHandoffV2;
+  /** Proof-bearing discourse continuity from the canonical production turn. */
+  dialoguePlanningHandoff?: DiscoursePlanningHandoff;
   semanticInput?: MouthSemanticInput;
   /** Lets a short bound value (a bare date/time/name the request's own subject+relation demanded, e.g. "20:17"
    *  for "when did X land") satisfy coverage without lexically restating the request -- see coversRequest below. */

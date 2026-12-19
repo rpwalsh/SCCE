@@ -67,7 +67,7 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { realizeSourceOwnedSurface, type SourceOwnedSurface, type SourceOwnedSurfaceRealization } from "./source-owned-surface.js";
 
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 
@@ -76,12 +76,14 @@ import { calibrated } from "./calibrations/prod-calibrations.js";
  * Mouth facade + createMouth (item 75 split). Lanes: mouth-candidate-types
  * (barrier: candidate/plan types and shared state), mouth-plan,
  * mouth-producers, mouth-creative, mouth-conversation, mouth-assembly,
- * mouth-admission, mouth-repair, mouth-deterministic. SpeakInput and the
- * surface types re-export from mouth-contracts/mouth-types as before.
+ * mouth-admission, mouth-repair. SpeakInput and the surface types
+ * re-export from mouth-contracts/mouth-types as before. There is one
+ * realizer: the learned mouth. No deterministic fallback speaks in its
+ * place, on a deadline or otherwise.
  */
 import { admissibleMouthSurface, appliesFactualSurfaceControl, applySurfacePlanCorrections, dominantForce, finalFormattedSurface, finalTransformationBaseline, forbiddenSurfaceHits, importedSurfacePieces, isCreativeRequested, languagePriorLeakageHits, mouthClosedClass, mouthEchoQuestionText, outputEvidenceRefs, ownerConversationInput, preservationFloor, preserveRequiredSurfaceValues, preserveSurfaceExtent, programBehaviorPreservation, questionEchoHits, recomposedFromSource, repairPreservation, semanticAnswerDriftHits, semanticPreservation, sessionAssertionTurn, speakCommitmentInventory, stripInternalSurfaceArtifacts, surfaceEnergyCandidate, unanchoredImportedPriorHits, uncertaintyMarkers, unlicensedCommitmentHits, walshSurfaceEnergyContext } from "./mouth-admission.js";
 import { GRACEFUL_DENIAL_STYLE, constructAnchoredCandidate, governedActionPreviewCandidate, gracefulDegradationCandidate, inventionConstructState, isGracefulDegradationCandidate, isWorkspaceKernelSpeakInput, mouthSourceSurfaces, narrativeConditioningCandidateCoverage, planHash, selectedSourceSynthesisCandidate, singleCoreFact, sourceExcerptContentCandidate, supportBoundaryCandidate, uniquePriorBoundFacts, uniqueStrings } from "./mouth-assembly.js";
-import { DEFAULT_FACTUAL_SURFACE_EXTENT, MOUTH_GENERATION_WINDOW_MS, SELECTED_MOUTH_PRODUCER_TOKEN, SurfaceRepairResult, createMouthGenerationWorkBudget, mouthClosedClassScopes, selectedMouthProducerContracts, selectedMouthProducerInvocationByToken, withSurfaceContract } from "./mouth-candidate-types.js";
+import { DEFAULT_FACTUAL_SURFACE_EXTENT, SELECTED_MOUTH_PRODUCER_TOKEN, SurfaceRepairResult, createMouthGenerationWorkBudget, mouthClosedClassScopes, selectedMouthProducerContracts, selectedMouthProducerInvocationByToken, withSurfaceContract } from "./mouth-candidate-types.js";
 import { constructionFormLiterals, conversationMemoryCandidate } from "./mouth-conversation.js";
 import { directCreativeSectionCandidate, selectedNonEventCreativeMouthHandoff, selectedStructuralCreativeCandidate, structuralCreativeLanguageScore, structuralCreativeSelectionBindingFromSurface } from "./mouth-creative.js";
 import { applyProofSurfaceMarker, buildDiscoursePlan, buildSurfacePlan, discoursePlanSummary, importedIdsFrom, proofGateVerdict, proofSurfaceMarker, realizationFrameSummary, selectedImportedIds, sentenceSummary, surfacePlanSummary } from "./mouth-plan.js";
@@ -327,19 +329,32 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
       ];
       const rawCandidates = rawCandidatePool.filter(candidate => {
         const codeCandidate = candidate.id.startsWith("candidate:generated:code:");
+        // The terminal runtime-motion surface is composed from the request's
+        // own anchors and asserts nothing: echo, entity-roster and
+        // commitment pre-filters would refuse it for the shape that makes
+        // it a clarification. The surface contract's commitment stage is
+        // the gate that decides whether its units are licensed.
+        const terminalMotionCandidate = Boolean(input.selectedCandidate
+          && candidate.id === input.selectedCandidate.id
+          && isTerminalNonAssertiveRuntimeMotionCandidate(input.selectedCandidate));
         let rejectionReason: string | undefined;
-        if (codeCandidate ? !candidate.text.trim().length : !admissibleMouthSurface(candidate.text, undefined, input)) {
+        // Admissibility is checked on the extent-bounded form that will
+        // actually be emitted: a candidate's untrimmed tail past maxLength
+        // can trip the repeated-ngram detector even though that material
+        // would never reach the surface.
+        if (codeCandidate ? !candidate.text.trim().length : !admissibleMouthSurface(preserveSurfaceExtent(candidate.text, input.maxLength, plan), undefined, input)) {
           rejectionReason = "inadmissible_surface";
-        } else if (!nearDuplicatePreservation && !sessionAssertionTurn(input) && !codeCandidate && candidate.producerAuthority?.kind !== "verified_computation" && surfaceRepeatsPrompt(candidate.text, input.requestText ?? "")) {
+        } else if (!terminalMotionCandidate && !nearDuplicatePreservation && !sessionAssertionTurn(input) && !codeCandidate && candidate.producerAuthority?.kind !== "verified_computation" && surfaceRepeatsPrompt(candidate.text, input.requestText ?? "")) {
           // An echo of the request is never an answer, grounded or not; a quotation the corpus holds is recall, not an echo.
           rejectionReason = "surface_repeats_prompt";
-        } else if (candidate.evidenceIds.length === 0 && isEntitySaladSurface(candidate.text)) {
+        } else if (!terminalMotionCandidate && candidate.evidenceIds.length === 0 && isEntitySaladSurface(candidate.text)) {
           // A candidate that cites nothing, in a turn that promoted nothing, asserts on air: only surfaces that do not
           // assert survive it (the proof boundary, a clarification, compiler-owned code, this session's own memory).
           // A run of proper nouns with almost no lowercase between them, citing nothing, is the entity roster this guard
           // was written for. A cited sentence about people and works is not, however many capitals it carries.
           rejectionReason = "entity_salad_surface";
-        } else if (!(groundedSurfaceAvailable
+        } else if (!(terminalMotionCandidate
+          || groundedSurfaceAvailable
           || candidate.evidenceIds.length > 0
           || candidate.id === supportBoundary?.id
           || codeCandidate
@@ -415,6 +430,7 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
         const exactConstraintHits = protectedCandidateSurface
           ? exactSurfaceConstraintHits(candidate.text, input, plan, pendingExactCorrections)
           : [];
+        const terminalMotionCandidate = candidate.producerAuthority?.kind === "runtime_motion";
         const conversationMemoryCandidate = candidate.id === "candidate:generated:conversation-memory";
         const conversationContextCandidate = conversationMemoryCandidate && !candidate.generation;
         // Conversation-bound speech answers the turn, not a source: what licenses it is its own units' authority.
@@ -431,6 +447,8 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
             ...(structuralCreativeCandidateBound ? [] : creativeSemanticDriftHits(bounded, input))
           ])
           : learnedCodeCandidate
+            ? forbiddenSurfaceHits(bounded, plan)
+          : terminalMotionCandidate
             ? forbiddenSurfaceHits(bounded, plan)
           : candidate.style === GRACEFUL_DENIAL_STYLE
             ? uniqueStrings([
@@ -751,6 +769,7 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
           commitmentsWereChecked: selected.style === "surface.path.generated.conversational_act_binding"
             || isGracefulDegradationCandidate(selected)
             || Boolean(selected.contentPlan)
+            || authority.kind === "runtime_motion"
             || authority.kind === "construct_artifact_creative"
             || authority.kind === "learned_code"
             || authority.kind === "verified_computation",
@@ -861,7 +880,6 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
                 // always equals whatever that computed limit was.
                 callLimit: generationWorkBudget.admittedCalls + generationWorkBudget.remainingCalls,
                 extentLimit: generationWorkBudget.maxExtent,
-                windowMs: MOUTH_GENERATION_WINDOW_MS,
                 admittedCalls: generationWorkBudget.admittedCalls,
                 deniedCalls: generationWorkBudget.deniedCalls,
                 remainingCalls: generationWorkBudget.remainingCalls
@@ -945,18 +963,66 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
   };
 }
 
+
 /**
- * Deterministic evaluation realizer. It consumes the kernel-selected
- * candidate and the same proof-aware surface plan, but never reads or scores
- * language memory, imported surface pieces, or learned correction rules.
+ * The evaluation ablation's bypass when the learned mouth is disabled
+ * (`no_learned_mouth`): no surface at all, honestly unavailable. There is
+ * no second realizer to fall back to, so ablating the mouth measures
+ * exactly what the mouth contributes. Production turns never call this.
  */
-/**
- * Every answer-role point, in order, when the planned force is that the sources contradict each other.
- *
- * Returns nothing for any other force, so the single-fact surfaces below remain the normal path.
- */
+export function unavailableSpokenOutput(
+  input: SpeakInput,
+  hashText: (text: string) => string,
+  reasonId: string
+): SpokenOutput {
+  const noLearnedInfluence: CorrectionStyleInfluence = {
+    styleTags: [],
+    preferredTerms: [],
+    audit: toJsonValue({ source: "mouth.unavailable", learnedInfluence: false })
+  };
+  const plan = buildSurfacePlan({ ...input, correctionRules: [] }, noLearnedInfluence, hashText);
+  const discoursePlan = buildDiscoursePlan(plan, hashText);
+  const preservation = semanticPreservation({ text: "", plan, entailment: input.entailment });
+  const planId = planHash(plan, hashText);
+  const spoken: SpokenOutput = {
+    text: "",
+    realizationAvailability: { status: "realization_unavailable", reasonId, eligibleCandidateCount: 0 },
+    language: plan.targetLanguage,
+    force: dominantForce(plan),
+    evidenceRefs: [],
+    surfaceValid: true,
+    hardSurfaceViolationIds: [],
+    uncertainty: uncertaintyMarkers(plan, preservation, input.construct),
+    inspectRefs: [
+      { kind: "proof", id: String(input.entailment.proof.id) },
+      { kind: "construct", id: String(input.construct.id) },
+      { kind: "surface", id: planId }
+    ],
+    realizationTrace: {
+      planHash: planId,
+      surfacePlan: surfacePlanSummary(plan),
+      discoursePlan: discoursePlanSummary(discoursePlan),
+      realizationFrames: realizationFrameSummary(plan),
+      candidates: [],
+      selected: {
+        id: "candidate:unavailable:continuation-required",
+        path: "generated",
+        textHash: hashText(""),
+        languageActivation: 0,
+        semanticPreservation: Number(preservation.score.toFixed(6))
+      },
+      languageMemory: toJsonValue({ bypassed: true, reason: reasonId }),
+      brainInfluence: toJsonValue({ importedSurfacePiecesUsed: 0 }),
+      corrections: toJsonValue({ bypassed: true, applied: [] }),
+      preservation: preservation.audit,
+      surfaceRepair: toJsonValue({ changed: false }),
+      walshSurfaceEnergy: toJsonValue({ bypassed: true })
+    },
+    surfacePlan: plan
+  };
+  return withSurfaceContract(input, spoken, SURFACE_REALIZATION_STRATEGY_IDS.learned);
+}
 
 export { inferConstructForces, surfaceCarriesInternalFeatureKeys } from "./mouth-admission.js";
 export { DEFAULT_FACTUAL_SURFACE_EXTENT, selectedConversationPlanForOutput, withSurfaceContract } from "./mouth-candidate-types.js";
 export { creativeSurfaceSentenceUnits, creativeRequestFrameContentTerms, resolveLearnedCreativeGenerationExtent } from "./mouth-creative.js";
-export { createDeterministicMouth } from "./mouth-deterministic.js";

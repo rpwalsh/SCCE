@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
 import { segmentUnicodeSurface, reconstructUnicodeSurface, type UnicodeSurfaceSegment } from "../unicode-segmentation.js";
-import { segmentUnicodeSurfaceV2, reconstructFromSegmentationModel } from "../unicode-segmentation-v2.js";
+import { buildSegmentationModel, reconstructFromSegmentationModel } from "../segmentation-model.js";
 
 // Plan items 80, 82: property tests proving base-unit coverage is
 // gap-free/duplicate-free/legally nested, and Unicode torture tests
@@ -59,11 +59,11 @@ describe("segmentUnicodeSurface -- coverage is gap-free, duplicate-free, and coo
   }
 });
 
-describe("segmentUnicodeSurfaceV2 -- reconstruction and coordinate integrity survive the v2 wrapper", () => {
+describe("buildSegmentationModel -- reconstruction and coordinate integrity survive the model wrapper", () => {
   for (const { name, text } of TORTURE_CASES) {
     it(name, () => {
-      const model = segmentUnicodeSurfaceV2(text);
-      // v2's surfaceSegments layer is untouched v1 output -- same gap-free guarantee applies.
+      const model = buildSegmentationModel(text);
+      // The model's surfaceSegments layer is untouched surface output -- same gap-free guarantee applies.
       assertGapFreeCoverage(text, model.surfaceSegments);
       expect(reconstructFromSegmentationModel(model)).toBe(text);
 

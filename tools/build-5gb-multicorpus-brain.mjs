@@ -815,7 +815,7 @@ function codeTrainingReadiness(lane) {
 
 async function trainWikipediaBatch(options, state, api, maxPages) {
   const lane = state.lanes.wikipedia;
-  const ingestor = api.adapters.createWikipediaV3Ingestor({ storage: api.storage, config: api.config });
+  const ingestor = api.adapters.createWikipediaIngestor({ storage: api.storage, config: api.config });
   // Stratified selection (item 15): one stratum block per batch, spread over
   // the whole dump, instead of dump-order first pages. With a remote
   // descriptor each block is one HTTP Range fetch (item 16).

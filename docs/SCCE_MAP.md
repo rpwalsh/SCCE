@@ -190,7 +190,7 @@ surface returns control for bounded recovery/replanning and is not a final respo
   index enforces at most one ACTIVE lifecycle row.
 - `runtime.ts`, `config.ts`, `secrets.ts`: runtime construction, strict configuration,
   and redaction.
-- `document.ts`, `files.ts`, `wikipedia-v3-ingestor.ts`, `scce2/*`,
+- `document.ts`, `files.ts`, `wikipedia-ingestor.ts`, `scce2/*`,
   `hydration-runtime.ts`: bounded source ingestion and brain import.
 - `workspace-runtime.ts`, `repo-intelligence-folder.ts`, `code-graph.ts`: workspace
   inspection and source-backed project context.

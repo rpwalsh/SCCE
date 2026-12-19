@@ -310,8 +310,8 @@ export function createTrainingRuntime(options: {
           ...(groupSnapshot ? { graphSnapshot: groupSnapshot } : {})
         }
       });
-      // What this group's alignment work is expected to cost, priced by the same measured estimator the turn deadline
-      // uses, so a slow training pass is visible as a number rather than a stall.
+      // What this group's alignment work is expected to cost, priced by the measured estimator,
+      // so a slow training pass is visible as a number rather than a stall.
       estimatedAlignmentCostMs += estimateAlignmentCostMs(text.length);
       groupProbe("compiled", { g: groupsProcessed, estimatedAlignmentCostMs: Math.round(estimatedAlignmentCostMs) });
       const groupProfile = profile;

@@ -50,7 +50,6 @@ function signals(row: typeof LIVE_EPISODES[number]): CreditRuntimeSignals {
     contradictionMass: row.contradictionMass,
     obligationCount: row.obligationCount,
     unresolvedObligationCount: row.unresolvedObligationCount,
-    budgetExceededCount: 3,
     evidenceCount: 2
   };
 }

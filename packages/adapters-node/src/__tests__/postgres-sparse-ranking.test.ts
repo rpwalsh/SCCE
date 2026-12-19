@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { afterEach, describe, expect, it } from "vitest";
-import { RETRIEVAL_RANK_FEATURE_SCHEMA_V1, type SparseRankingCheckpoint } from "@scce/kernel";
+import { RETRIEVAL_RANK_FEATURE_SCHEMA, type SparseRankingCheckpoint } from "@scce/kernel";
 import { createPostgresStorageAdapter, type PostgresStorageAdapter } from "../postgres.js";
 
 const adapters: PostgresStorageAdapter[] = [];
@@ -16,12 +16,12 @@ function checkpoint(patch: Partial<SparseRankingCheckpoint> = {}): SparseRanking
   return {
     modelId: "model.fixture",
     taskClass: TASK_CLASS,
-    featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+    featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
     lifecycle: "candidate",
     state: {
       schemaVersion: "scce.ftrl.v1" as never,
       modelId: "model.fixture",
-      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
       hyperparameters: { alpha: 0.1, beta: 1, l1: 0, l2: 0 },
       createdAt: 1_000,
       updatedAt: 1_000,
@@ -112,57 +112,57 @@ function fixture(rowsByModelId: Map<string, Record<string, unknown>>, activeByTa
 describe("Postgres sparse ranking model store", () => {
   it("readActive returns undefined when no model has ever been activated for a task class", async () => {
     const { adapter } = fixture(new Map(), new Map());
-    expect(await adapter.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA_V1)).toBeUndefined();
+    expect(await adapter.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA)).toBeUndefined();
   });
 
   it("refuses to activate a model that has not been marked approved", async () => {
     const rows = new Map<string, Record<string, unknown>>();
-    rows.set("model.candidate", { model_id: "model.candidate", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, lifecycle: "shadow" });
+    rows.set("model.candidate", { model_id: "model.candidate", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA, lifecycle: "shadow" });
     const { adapter } = fixture(rows, new Map());
 
-    await expect(adapter.sparseRanking.activate({ modelId: "model.candidate", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1 }))
+    await expect(adapter.sparseRanking.activate({ modelId: "model.candidate", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA }))
       .rejects.toThrow(/only "approved" models may activate/);
   });
 
   it("activates an approved model and demotes the previously active one back to approved", async () => {
     const rows = new Map<string, Record<string, unknown>>();
-    rows.set("model.old", { model_id: "model.old", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, lifecycle: "active" });
-    rows.set("model.new", { model_id: "model.new", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, lifecycle: "approved" });
-    const active = new Map([[`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA_V1}`, "model.old"]]);
+    rows.set("model.old", { model_id: "model.old", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA, lifecycle: "active" });
+    rows.set("model.new", { model_id: "model.new", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA, lifecycle: "approved" });
+    const active = new Map([[`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA}`, "model.old"]]);
     const { adapter } = fixture(rows, active);
 
-    await adapter.sparseRanking.activate({ modelId: "model.new", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1 });
+    await adapter.sparseRanking.activate({ modelId: "model.new", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA });
 
     expect(rows.get("model.new")!.lifecycle).toBe("active");
     expect(rows.get("model.old")!.lifecycle).toBe("approved");
-    expect(active.get(`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA_V1}`)).toBe("model.new");
+    expect(active.get(`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA}`)).toBe("model.new");
   });
 
   it("rolls back to the previously active model when one is recorded", async () => {
     const rows = new Map<string, Record<string, unknown>>();
-    rows.set("model.old", { model_id: "model.old", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, lifecycle: "approved" });
-    rows.set("model.bad", { model_id: "model.bad", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, lifecycle: "active", previous_active_model_id: "model.old" });
-    const active = new Map([[`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA_V1}`, "model.bad"]]);
+    rows.set("model.old", { model_id: "model.old", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA, lifecycle: "approved" });
+    rows.set("model.bad", { model_id: "model.bad", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA, lifecycle: "active", previous_active_model_id: "model.old" });
+    const active = new Map([[`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA}`, "model.bad"]]);
     const { adapter } = fixture(rows, active);
 
-    await adapter.sparseRanking.rollback({ taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, reason: "regressed recall@50" });
+    await adapter.sparseRanking.rollback({ taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA, reason: "regressed recall@50" });
 
     expect(rows.get("model.bad")!.lifecycle).toBe("rolled_back");
     expect(rows.get("model.bad")!.rollback_reason).toBe("regressed recall@50");
     expect(rows.get("model.old")!.lifecycle).toBe("active");
-    expect(active.get(`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA_V1}`)).toBe("model.old");
+    expect(active.get(`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA}`)).toBe("model.old");
   });
 
   it("clears the active slot on rollback when there is no previous model to fall back to", async () => {
     const rows = new Map<string, Record<string, unknown>>();
-    rows.set("model.only", { model_id: "model.only", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, lifecycle: "active" });
-    const active = new Map([[`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA_V1}`, "model.only"]]);
+    rows.set("model.only", { model_id: "model.only", task_class: TASK_CLASS, feature_schema_id: RETRIEVAL_RANK_FEATURE_SCHEMA, lifecycle: "active" });
+    const active = new Map([[`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA}`, "model.only"]]);
     const { adapter } = fixture(rows, active);
 
-    await adapter.sparseRanking.rollback({ taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1, reason: "no baseline available" });
+    await adapter.sparseRanking.rollback({ taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA, reason: "no baseline available" });
 
     expect(rows.get("model.only")!.lifecycle).toBe("rolled_back");
-    expect(active.has(`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA_V1}`)).toBe(false);
+    expect(active.has(`${TASK_CLASS}:${RETRIEVAL_RANK_FEATURE_SCHEMA}`)).toBe(false);
   });
 
   it("putCheckpoint records a call the store can be queried back through readActive once activated", async () => {
@@ -176,12 +176,12 @@ describe("Postgres sparse ranking model store", () => {
     expect(insert!.params[3]).toBe("candidate");
 
     await adapter.sparseRanking.putCheckpoint(checkpoint({ modelId: "model.new", lifecycle: "approved" }));
-    await adapter.sparseRanking.activate({ modelId: "model.new", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1 });
-    const active = await adapter.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA_V1);
+    await adapter.sparseRanking.activate({ modelId: "model.new", taskClass: TASK_CLASS, featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA });
+    const active = await adapter.sparseRanking.readActive(TASK_CLASS, RETRIEVAL_RANK_FEATURE_SCHEMA);
     expect(active).toMatchObject({
       modelId: "model.new",
       taskClass: TASK_CLASS,
-      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
       lifecycle: "active",
       examplesSeen: 0
     });

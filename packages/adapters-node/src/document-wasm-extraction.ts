@@ -12,7 +12,7 @@ import { resolveOcrProfile, type ResolvedOcrProfile } from "./ocr-profile.js";
 export type BundledOcrProfile = string;
 
 export type DocumentWasmExtractionRequest =
-  | { kind: "pdf-text"; bytes: Uint8Array; maxOutputBytes: number; ocrProfile?: BundledOcrProfile; softDeadlineMs?: number }
+  | { kind: "pdf-text"; bytes: Uint8Array; maxOutputBytes: number; ocrProfile?: BundledOcrProfile }
   | { kind: "image-ocr"; bytes: Uint8Array; maxOutputBytes: number; ocrProfile: BundledOcrProfile };
 
 export interface DocumentWasmExtractionResult {
@@ -23,7 +23,7 @@ export interface DocumentWasmExtractionResult {
   boundary?: "embedded_text_absent/ocr_unavailable";
   boundaryCause?: { stage: ScannedPdfOcrStage; message: string };
   /** Present when OCR stopped before the last page: what was read is kept, and this says what was not. */
-  partial?: { pagesRead: number; pagesTotal: number; stoppedBy: "pixel_budget" | "deadline"; message: string };
+  partial?: { pagesRead: number; pagesTotal: number; stoppedBy: "pixel_budget"; message: string };
   /** Pages that failed individually; the pages around them are still read. */
   skippedPages?: Array<{ page: number; stage: ScannedPdfOcrStage; message: string }>;
 }
@@ -46,11 +46,11 @@ const SCANNED_PDF_RENDER_SCALE = 2;
  */
 export async function extractDocumentWasm(request: DocumentWasmExtractionRequest): Promise<DocumentWasmExtractionResult> {
   return request.kind === "pdf-text"
-    ? extractPdfText(request.bytes, request.maxOutputBytes, request.ocrProfile, request.softDeadlineMs)
+    ? extractPdfText(request.bytes, request.maxOutputBytes, request.ocrProfile)
     : extractImageText(request.bytes, request.maxOutputBytes, request.ocrProfile);
 }
 
-async function extractPdfText(bytes: Uint8Array, maxOutputBytes: number, ocrProfile?: BundledOcrProfile, softDeadlineMs?: number): Promise<DocumentWasmExtractionResult> {
+async function extractPdfText(bytes: Uint8Array, maxOutputBytes: number, ocrProfile?: BundledOcrProfile): Promise<DocumentWasmExtractionResult> {
   const task = loadPdf(bytes);
   const pdf = await task.promise;
   let text = "";
@@ -70,7 +70,7 @@ async function extractPdfText(bytes: Uint8Array, maxOutputBytes: number, ocrProf
   } finally {
     await task.destroy();
   }
-  return extractScannedPdfText(bytes, maxOutputBytes, ocrProfile, softDeadlineMs);
+  return extractScannedPdfText(bytes, maxOutputBytes, ocrProfile);
 }
 
 async function extractImageText(bytes: Uint8Array, maxOutputBytes: number, profileId: BundledOcrProfile): Promise<DocumentWasmExtractionResult> {
@@ -200,17 +200,17 @@ function readUint32Le(bytes: Uint8Array, offset: number): number { return bytes[
 function readInt32Le(bytes: Uint8Array, offset: number): number { const value = readUint32Le(bytes, offset); return value > 0x7fffffff ? value - 0x100000000 : value; }
 function ascii(bytes: Uint8Array, start: number, end: number): string { return String.fromCharCode(...bytes.subarray(start, end)); }
 
-async function extractScannedPdfText(bytes: Uint8Array, maxOutputBytes: number, ocrProfile?: BundledOcrProfile, softDeadlineMs?: number): Promise<DocumentWasmExtractionResult> {
+async function extractScannedPdfText(bytes: Uint8Array, maxOutputBytes: number, ocrProfile?: BundledOcrProfile): Promise<DocumentWasmExtractionResult> {
   const task = loadPdf(bytes);
   const pdf = await task.promise;
   try {
-    return await renderScannedPdfText(pdf, maxOutputBytes, ocrProfile, softDeadlineMs);
+    return await renderScannedPdfText(pdf, maxOutputBytes, ocrProfile);
   } finally {
     await task.destroy();
   }
 }
 
-async function renderScannedPdfText(pdf: PDFDocumentProxy, maxOutputBytes: number, ocrProfile?: BundledOcrProfile, softDeadlineMs?: number): Promise<DocumentWasmExtractionResult> {
+async function renderScannedPdfText(pdf: PDFDocumentProxy, maxOutputBytes: number, ocrProfile?: BundledOcrProfile): Promise<DocumentWasmExtractionResult> {
   if (!ocrProfile) return { text: "", boundary: "embedded_text_absent/ocr_unavailable", boundaryCause: { stage: "load", message: "no OCR profile is configured and the installation carries no single packaged profile" } };
   const profile = bundledOcrProfile(ocrProfile);
   let worker: Tesseract.Worker | undefined;
@@ -218,20 +218,15 @@ async function renderScannedPdfText(pdf: PDFDocumentProxy, maxOutputBytes: numbe
   try {
     worker = await createOcrWorker(profile);
     const output = new BoundedUtf8Text(maxOutputBytes);
-    // Pages already OCR'd are kept. The pixel budget and the deadline stop FURTHER work; they do not throw away
+    // Pages already OCR'd are kept. The pixel budget stops FURTHER work; it does not throw away
     // work already done, and one unreadable page skips itself rather than aborting the document -- the same
     // rule the language sharder now follows. An empty result means page one produced nothing, not that the
     // reader gave up partway with text in hand.
-    const deadlineAt = softDeadlineMs && softDeadlineMs > 0 ? Date.now() + softDeadlineMs : undefined;
     const skippedPages: Array<{ page: number; stage: ScannedPdfOcrStage; message: string }> = [];
     let pixelsUsed = 0;
     let pagesRead = 0;
     let partial: DocumentWasmExtractionResult["partial"];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-      if (deadlineAt && Date.now() >= deadlineAt) {
-        partial = { pagesRead, pagesTotal: pdf.numPages, stoppedBy: "deadline", message: `OCR soft deadline reached after page ${pagesRead} of ${pdf.numPages}` };
-        break;
-      }
       stage = "render";
       const page = await pdf.getPage(pageNumber);
       try {

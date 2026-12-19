@@ -8,7 +8,7 @@ import {
   LANGUAGE_CONSTRUCTION_MEMORY_REJECTION_IDS,
   LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA,
   SOURCE_EXAMPLE_CONSTRUCTION_STORAGE,
-  OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2,
+  OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA,
   compileUniversalCreativeEventConstructionPattern,
   compileLanguageConstructionPattern,
   compileLanguageConstructionPatterns,
@@ -460,8 +460,8 @@ describe("source-verified universal creative argument frames", () => {
     const obsolete = structuredClone(compiled.pattern);
     const patternJson = obsolete.patternJson as Record<string, JsonValue>;
     const bundle = patternJson.bundle as Record<string, JsonValue>;
-    patternJson.schema = OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2;
-    bundle.schema = OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2;
+    patternJson.schema = OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA;
+    bundle.schema = OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA;
 
     const hydrated = hydrateLanguageConstructionPatterns({
       patterns: [obsolete],
@@ -469,10 +469,10 @@ describe("source-verified universal creative argument frames", () => {
       hasher
     });
     expect(CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA)
-      .not.toBe(OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2);
+      .not.toBe(OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA);
     expect(hydrated.bundles).toEqual([]);
     expect(hydrated.rejected).toEqual([expect.objectContaining({
-      code: LANGUAGE_CONSTRUCTION_MEMORY_REJECTION_IDS.obsoleteCreativeV2
+      code: LANGUAGE_CONSTRUCTION_MEMORY_REJECTION_IDS.obsoleteCreative
     })]);
   });
 });

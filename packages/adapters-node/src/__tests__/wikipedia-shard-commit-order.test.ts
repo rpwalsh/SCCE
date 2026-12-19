@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { canonicalTemporalCoordinates, createHasher, createIngestStageTracer, validatePooledLanguageProfileOwnership, type LanguageProfile, type SourceInductionBatchExecution } from "@scce/kernel";
 import { createWikipediaInputManifest } from "../wikipedia-input-manifest.js";
-import { commitWikipediaLanguageSubShards, createWikipediaV3Ingestor, planWikipediaLanguageSubShards } from "../wikipedia-v3-ingestor.js";
+import { commitWikipediaLanguageSubShards, createWikipediaIngestor, planWikipediaLanguageSubShards } from "../wikipedia-ingestor.js";
 import { corpusSegmentationInputRecipe } from "../corpus-segmentation-producer.js";
 import { rawCorpusSegmentationFixture } from "../../../kernel/src/__tests__/fixtures/raw-corpus-segmentation.js";
 import * as boundary from "../../../kernel/src/boundary-estimator.js";
@@ -86,7 +86,7 @@ describe("Wikipedia shard graph dependency validation", () => {
           putLanguagePatterns: async () => {}, putSemanticFrames: async () => {}
         }
       } as any;
-      const ingestor = createWikipediaV3Ingestor({ storage,
+      const ingestor = createWikipediaIngestor({ storage,
         config: { runtime: { tempRoot: root, corpusSegmentation: declaration, ...(workers ? { sourceInductionExecution: executionPolicy } : {}),
           corpora: { wikipedia: { ngramShardChars: 100_000, ngramMaxOrder: 2, ngramVocabularyLimit: 32 } } } } as any });
       const samples = Array.from({ length: 80 }, (_, index) => {

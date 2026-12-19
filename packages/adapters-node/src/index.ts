@@ -16,7 +16,7 @@ export * from "./fetched-source.js";
 export * from "./spreadsheet.js";
 export * from "./wikipedia.js";
 export * from "./wikipedia-remote-source.js";
-export * from "./wikipedia-v3-ingestor.js";
+export * from "./wikipedia-ingestor.js";
 export * from "./wikipedia-publication-finalization.js";
 export * from "./source-text-replay-binding-set-store.js";
 export * from "./alignment-event-artifacts.js";

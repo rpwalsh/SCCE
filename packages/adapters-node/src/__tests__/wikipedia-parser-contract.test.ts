@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { createClock, createEvidenceExtractor, createHasher, createIdFactory, createLanguageAcquisitionEngine, createTypedIngestProjector } from "@scce/kernel";
 import { normalizeWikiText, streamWikipediaMultistream, wikipediaLanguageSurface, wikiPageStructure, type ResolvedWikipediaCorpus } from "../wikipedia.js";
 import { decodeWikiEntities, type WikiNormalizationDiagnostics } from "../wikipedia-markup.js";
-import { wikipediaSourceVersionIdentities } from "../wikipedia-v3-ingestor.js";
+import { wikipediaSourceVersionIdentities } from "../wikipedia-ingestor.js";
 import { pythonCommand } from "./fixtures/native-toolchain.js";
 
 const captured: Array<{ title: string; revision: string; raw: string }> = JSON.parse(readFileSync(

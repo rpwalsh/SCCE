@@ -13,7 +13,7 @@ export const CONDITION_IDS = Object.freeze([
   "no_graph",
   "lexical_only",
   "no_support_engine",
-  "deterministic_mouth",
+  "no_learned_mouth",
   "no_language_memory",
   "no_incremental_learning",
   "no_shard_router"
@@ -42,7 +42,7 @@ const ENABLED = Object.freeze({
   lexicalOnly: false,
   disableLearnedSemantics: false,
   disableSupportEngine: false,
-  deterministicMouth: false,
+  disableLearnedMouth: false,
   disableLanguageMemory: false,
   disableIncrementalLearning: false,
   disableShardRouter: false
@@ -65,7 +65,7 @@ const matrix = Object.freeze({
     disableGraphRefinement: true
   }),
   no_support_engine: featureFlags({ disableSupportEngine: true }),
-  deterministic_mouth: featureFlags({ deterministicMouth: true }),
+  no_learned_mouth: featureFlags({ disableLearnedMouth: true }),
   no_language_memory: featureFlags({ disableLanguageMemory: true }),
   no_incremental_learning: featureFlags({ disableIncrementalLearning: true }),
   no_shard_router: featureFlags({ disableShardRouter: true })
@@ -190,7 +190,7 @@ function disabledComponents(value) {
     ["disableGraph", "graph"],
     ["disableLearnedSemantics", "learned-semantics"],
     ["disableSupportEngine", "support-engine"],
-    ["deterministicMouth", "learned-mouth"],
+    ["disableLearnedMouth", "learned-mouth"],
     ["disableLanguageMemory", "language-memory"],
     ["disableIncrementalLearning", "incremental-learning"],
     ["disableShardRouter", "shard-router"]

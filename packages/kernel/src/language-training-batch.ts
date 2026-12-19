@@ -129,7 +129,7 @@ import type {
   SemanticFrameRecord
 } from "./storage.js";
 import type { ScceStorage } from "./storage.js";
-import { dominantScriptId, reconstructFromSegmentationModel, segmentUnicodeSurfaceV2 } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, reconstructFromSegmentationModel, buildSegmentationModel } from "./segmentation-model.js";
 import { isSourceRoleProjectionBlankCodePoint } from "./unicode-segmentation.js";
 import type { InformationLabel } from "./types.js";
 import { segmentationAggregateInformationLabel, segmentationAggregateKeyId, segmentationAggregateSpacedRatio } from "./segmentation-aggregate.js";
@@ -1025,7 +1025,7 @@ export interface PreparedLanguageTrainingSegmentation {
     corpusRole: string;
     activeImportVersion: string;
   };
-  model: ReturnType<typeof segmentUnicodeSurfaceV2>;
+  model: ReturnType<typeof buildSegmentationModel>;
   observedAt: number;
   principals: readonly string[];
 }
@@ -1040,7 +1040,7 @@ export function prepareLanguageTrainingSegmentation(input: {
   principals?: readonly string[];
 }): PreparedLanguageTrainingSegmentation | undefined {
   if (input.corpusRole === CORPUS_ROLE_IDS.softwareSymbolic || !input.batch.text.trim()) return undefined;
-  const model = segmentUnicodeSurfaceV2(input.batch.text, input.hasher);
+  const model = buildSegmentationModel(input.batch.text, input.hasher);
   if (input.hasher.digestHex(reconstructFromSegmentationModel(model)) !== model.reconstructionHash) {
     throw new Error("segmentation model does not reconstruct its own surface; refusing to fold it into the corpus aggregate");
   }

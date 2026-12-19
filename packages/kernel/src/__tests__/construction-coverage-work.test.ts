@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { evaluateHeldOutConstructionCoverage, prepareConstructionInduction } from "../graph-surface-alignment.js";
 import { createHasher } from "../primitives.js";
-import * as segmentation from "../unicode-segmentation-v2.js";
+import * as segmentation from "../segmentation-model.js";
 import * as induction from "../language-induction.js";
 
 describe("held-out construction work", () => {
@@ -31,7 +31,7 @@ describe("held-out construction work", () => {
       "cat pushed cart.", "dog pushed cart.", "cat pushed box.", "dog pushed box."
     ].join(" ");
     const heldOut = "cat chased ball. dog pushed cart.";
-    const segment = vi.spyOn(segmentation, "segmentUnicodeSurfaceV2");
+    const segment = vi.spyOn(segmentation, "buildSegmentationModel");
     try {
       const coverage = evaluateHeldOutConstructionCoverage({
         trainDocuments: [{ id: "train", text: train, evidenceIds: ["evidence.train" as never] }],

@@ -67,13 +67,13 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { type SourceOwnedSurface } from "./source-owned-surface.js";
 import { realizeReversibleConstruction } from "./reversible-construction.js";
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 
 
 /** Split from mouth.ts (item 75): mouth-producers. mouth.ts holds createMouth and the facade re-exports. */
-import { admissibleLearnedSurface, admissibleMouthSurface, admittedSemanticSlotSurface, containsInternalSurfaceArtifact, containsStructuredCandidateTelemetry, containsSurfaceRealizerTelemetry, dominantConstructForce, exactSourceExcerptOwners, hasStructuredSurfaceShape, isCreativeRequested, looksLikeInternalDiagnosticCode, mouthEchoQuestionText, mouthSubjectText, partiallyCoveringLearnedSurface, questionEchoHits, semanticPreservation, sourceClaimForRealizedFact, sourceQuoteCoversRequest, stripInternalSurfaceArtifacts } from "./mouth-admission.js";
+import { admissibleLearnedSurface, admissibleMouthSurface, admittedSemanticSlotSurface, containsInternalSurfaceArtifact, containsStructuredCandidateTelemetry, containsSurfaceRealizerTelemetry, dominantConstructForce, exactSourceExcerptOwners, hasStructuredSurfaceShape, isCreativeRequested, looksLikeInternalDiagnosticCode, mouthEchoQuestionText, mouthSubjectText, preserveSurfaceExtent, partiallyCoveringLearnedSurface, questionEchoHits, semanticPreservation, sourceClaimForRealizedFact, sourceQuoteCoversRequest, stripInternalSurfaceArtifacts } from "./mouth-admission.js";
 import { admissibleOwnedCandidateText, aggregateLanguageGeneration, assembleDiscourseSentences, ensureSurfaceSentence, framesForDiscourseUnit, generatedConstructSurface, generationImportedPriorIds, importSummaryCaveatSurface, inventionConstructState, isWorkspaceKernelSpeakInput, mouthSourceSurfaces, preserveImportSummaryCoverage, renderOwnedCandidateAlternatives, requiredTermsForDiscourseUnit, rhetoricalLatticeCandidateFromFrames, shouldAttemptGenerated, singleCoreFact, stringFrom, uniqueEvidenceIds, uniquePriorBoundFacts, uniqueStrings } from "./mouth-assembly.js";
 import { ImportedSurfacePiece, LOCAL_ANSWER_RELATION_IDS, MouthGenerationWorkBudget, SentenceCandidate, SurfaceCandidate, claimMouthGenerationWork, counterexampleContentPlans, sourceContentPlans } from "./mouth-candidate-types.js";
 import { constructionFormLiterals, conversationMemoryCandidate, conversationalActBindingCandidate, learnedTemporalCounterexampleCandidate, semanticTemporalCounterexampleSurface } from "./mouth-conversation.js";
@@ -1114,9 +1114,11 @@ export function kernelCandidateSurfaceAdmissible(candidate: CandidateSurface, in
   if (containsSurfaceRealizerTelemetry(answer)) return false;
   if (containsInternalSurfaceArtifact(answer)) return false;
   if (containsStructuredCandidateTelemetry(answer)) return false;
-  if (!admissibleMouthSurface(answer, undefined, input)) return false;
+  // Admissibility is checked on the extent-bounded form that will
+  // actually be emitted, not on material destined to be clipped away.
+  if (!admissibleMouthSurface(preserveSurfaceExtent(answer, input.maxLength), undefined, input)) return false;
   if (looksLikeInternalDiagnosticCode(answer.toLocaleLowerCase())) return false;
-  if (candidate.kind !== "creative-candidate" && input.requestedAuthority !== "creative" && questionEchoHits(answer, mouthEchoQuestionText(input)).length && !evidenceBoundQuestionOverlapAllowed(candidate, input)) return false;
+  if (candidate.kind !== "creative-candidate" && input.requestedAuthority !== "creative" && !isTerminalNonAssertiveRuntimeMotionCandidate(candidate) && questionEchoHits(answer, mouthEchoQuestionText(input)).length && !evidenceBoundQuestionOverlapAllowed(candidate, input)) return false;
   return true;
 }
 

@@ -547,6 +547,29 @@ describe("runtime hot graph retrieval", () => {
     expect(new Set(fixture.searchEvidence.mock.calls.map(call => JSON.stringify(call))).size).toBe(9);
   });
 
+  it("reuses a completed anchor search across different requests until invalidated", async () => {
+    const source = evidenceSpan("evidence:babbage", "Charles Babbage", "Charles Babbage designed the Analytical Engine.");
+    const fixture = runtimeFixture(graphSlice([], [], []), [source]);
+    fixture.searchEvidence.mockResolvedValue([{ span: source, score: 1, reason: "fixture" }]);
+
+    await fixture.runtime.graphForText("What was Charles Babbage known for?", { sourceAnchoringRequired: true });
+    const firstCalls = fixture.searchEvidence.mock.calls.map(call => JSON.stringify(call));
+    expect(firstCalls.length).toBeGreaterThan(0);
+
+    // A different request about the same subject shares anchor groups with
+    // the first; those searches must not be re-issued to storage.
+    await fixture.runtime.graphForText("When was Charles Babbage born?", { sourceAnchoringRequired: true });
+    const secondCalls = fixture.searchEvidence.mock.calls.slice(firstCalls.length).map(call => JSON.stringify(call));
+    expect(secondCalls.filter(call => firstCalls.includes(call))).toEqual([]);
+
+    // Ingest invalidation drops the cached searches with every other cache.
+    fixture.runtime.invalidate();
+    await fixture.runtime.graphForText("What was Charles Babbage known for?", { sourceAnchoringRequired: true });
+    const thirdCalls = fixture.searchEvidence.mock.calls
+      .slice(firstCalls.length + secondCalls.length).map(call => JSON.stringify(call));
+    expect(thirdCalls.some(call => firstCalls.includes(call))).toBe(true);
+  });
+
   it("does not reuse a graph slice across cache identities", async () => {
     const source = evidenceSpan("evidence:identity", "Clock", "The clock has an identity-bound mechanism.");
     const node = graphNode("node:identity", ["sym:clock"], [String(source.id)]);

@@ -67,7 +67,7 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { type SourceOwnedSurface } from "./source-owned-surface.js";
 
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 
@@ -430,6 +430,16 @@ export function mouthProducerAuthority(
       binding: artifactBinding
     };
   }
+  // The terminal runtime-motion surface is composed by the runtime from
+  // this turn's own anchors and asserts nothing; the commitment stage
+  // still decides whether its units are licensed (see withSurfaceContract).
+  // An insufficient-support construct is the turn saying it cannot answer:
+  // the motion fragment does not override that verdict.
+  if (input.selectedCandidate && candidate.id === input.selectedCandidate.id
+    && isTerminalNonAssertiveRuntimeMotionCandidate(input.selectedCandidate)
+    && !insufficientSupportConstructState(input.construct)) {
+    return { schema: "scce.mouth.producer_authority.v1", kind: "runtime_motion", candidateId: candidate.id };
+  }
   const factual = factualProducerAuthority(candidate, input);
   if (factual) return factual;
   const priorState = semanticAnswerConstructState(input.construct);
@@ -518,6 +528,11 @@ export function mouthProducerAuthorityAllows(candidate: SurfaceCandidate, input:
         && authority.artifactIds.every(id => input.construct.artifacts.some(artifact => String(artifact.artifactId) === id));
     case "translation":
       return input.requestedAuthority === "translation" && authority.sourceEvidenceIds.every(id => candidate.evidenceIds.map(String).includes(String(id)));
+    case "runtime_motion":
+      return Boolean(input.selectedCandidate && candidate.id === authority.candidateId
+        && candidate.id === input.selectedCandidate.id
+        && isTerminalNonAssertiveRuntimeMotionCandidate(input.selectedCandidate)
+        && !insufficientSupportConstructState(input.construct));
     case "conversation_bound":
       return (authority.importedPieceIds.length > 0 || Boolean(authority.actId))
         && (candidate.style === "surface.path.generated.conversational_act_binding"

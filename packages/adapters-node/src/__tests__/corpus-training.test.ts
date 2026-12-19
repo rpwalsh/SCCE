@@ -50,7 +50,7 @@ import { prepareLanguageCorpusTraining, commitLanguageCorpusTraining, readComple
 import { LANGUAGE_TRAINING_BATCH_RECIPE_ID } from "../../../kernel/src/language-training-recipe.js";
 import { blobContentHash } from "../postgres.js";
 import { OSS_CONTRACT_CLOSURE_RECIPE } from "../oss-owned-contract-closure.js";
-import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor } from "../wikipedia-ingestor.js";
 import { readWikipediaArchiveBlob } from "../wikipedia.js";
 import * as corpusTrainer from "../language-corpus-trainer.js";
 import { MIN_WIKIPEDIA_MAX_ARTICLE_CHARS } from "../config.js";
@@ -2861,7 +2861,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const config = { runtime: { tempRoot: root, maxChunkBytes: 65536, corpora: { wikipedia: { enabled: true, dumpPath, indexPath,
       maxPagesPerRun: 0, maxBlocksPerRun: 0, ngramShardChars: 100000, memorySafetyBoundMb: 100000,
       ngramMaxOrder: 4, ngramMaxCountersPerOrder: 12000, ngramVocabularyLimit: 24000 } } } } as any;
-    const ingestor = createWikipediaV3Ingestor({ storage: fixture.storage, config });
+    const ingestor = createWikipediaIngestor({ storage: fixture.storage, config });
     const publish = vi.spyOn(ingestor as any, "registerActiveWikipediaImport").mockResolvedValue(undefined);
     try {
       const acquired = await ingestor.ingest({ dumpPath, acquireOnly: true });
@@ -2937,7 +2937,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const config = { runtime: { tempRoot: root, maxChunkBytes: 65536, corpora: { wikipedia: { enabled: true, dumpPath, indexPath,
       maxPagesPerRun: 0, maxBlocksPerRun: 0, ngramShardChars: 100000, memorySafetyBoundMb: 100000,
       ...(maxArticleChars === undefined ? {} : { maxArticleChars }) } } } } as any;
-    const ingestor = createWikipediaV3Ingestor({ storage: fixture.storage, config });
+    const ingestor = createWikipediaIngestor({ storage: fixture.storage, config });
     const publish = vi.spyOn(ingestor as any, "registerActiveWikipediaImport").mockResolvedValue(undefined);
     const prepare = vi.spyOn(corpusTrainer, "prepareLanguageCorpusTraining");
     const commit = vi.spyOn(corpusTrainer, "commitLanguageCorpusTraining");

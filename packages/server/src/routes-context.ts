@@ -9,7 +9,7 @@ import { createStaleWhileRevalidateCache, type StaleWhileRevalidateCache } from 
 
 /** Split from routes.ts (item 74): routes-context. routes.ts is the facade; branch order and behavior unchanged. */
 
-import type { persistDialogueCognitiveShadowV2 } from "./routes-turn.js";
+import type { persistDialogueCognitiveShadow } from "./routes-turn.js";
 
 export interface ApiContext {
   /** Path of scce.config.json; settings routes write back through the shared schema. */
@@ -38,7 +38,7 @@ export type HydratedRuntimeMarker = {
   readonly activeImportRunIds: string[];
 };
 
-export type DialogueShadowPersistence = Awaited<ReturnType<typeof persistDialogueCognitiveShadowV2>>;
+export type DialogueShadowPersistence = Awaited<ReturnType<typeof persistDialogueCognitiveShadow>>;
 export type TurnPersistence = {
   readonly cognitiveShadow: DialogueShadowPersistence;
   readonly sessionAudit?: JsonValue;
@@ -48,10 +48,8 @@ export type TurnProgress = Parameters<NonNullable<NonNullable<OwnerInput["runtim
 export type ScceTraceHandle = Parameters<typeof traceEvent>[0];
 
 export const HYDRATED_RUNTIME_READY_TTL_MS = 5 * 60 * 1000;
-// The owner's per-turn contract is ten seconds; the earlier 5s budget was spent before the mouth ran on every
-// served turn (measured 2026-09-10: "mouth.realize.learned ... response_deadline_elapsed" on all twelve probes).
-export const INITIAL_VISIBLE_RESPONSE_DEADLINE_MS = 10_000;
-export const INITIAL_VISIBLE_RESPONSE_SCHEMA = "scce.initial_visible_response.v1" as const;
+// No per-turn deadline exists: turns are timed (RequestTiming, trace
+// durationMs) and never budgeted, fitted or otherwise.
 export const hydratedRuntimeReadyByStorage = new WeakMap<object, { marker: HydratedRuntimeMarker; verifiedAt: number; epoch: number }>();
 export const hydratedRuntimeEpochByStorage = new WeakMap<object, number>();
 export const dialoguePersistenceTails = new Map<string, Promise<void>>();
@@ -85,14 +83,5 @@ export interface RequestTiming {
   turnExecution?: NonNullable<OwnerInput["runtimeControl"]>;
 }
 
-export interface ProductionTurnDeadline {
-  readonly schema: typeof INITIAL_VISIBLE_RESPONSE_SCHEMA;
-  readonly clock: "node.performance.v1";
-  readonly budgetMs: number;
-  readonly budgetSource?: "otsu_fit_observed_turns" | "bootstrap";
-  readonly budgetObservations?: number;
-  readonly startedMonotonicMs: number;
-  readonly deadlineMonotonicMs: number;
-}
 
 

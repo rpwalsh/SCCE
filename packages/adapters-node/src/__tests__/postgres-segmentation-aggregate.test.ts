@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { afterEach, describe, expect, it } from "vitest";
-import { SEGMENTATION_SCHEMA_V2, segmentUnicodeSurfaceV2, type SegmentationAggregateKey } from "@scce/kernel";
+import { SEGMENTATION_SCHEMA, buildSegmentationModel, type SegmentationAggregateKey } from "@scce/kernel";
 import { createPostgresStorageAdapter, type PostgresStorageAdapter } from "../postgres.js";
 
 const adapters: PostgresStorageAdapter[] = [];
@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 const KEY: SegmentationAggregateKey = {
-  segmentationVersion: SEGMENTATION_SCHEMA_V2,
+  segmentationVersion: SEGMENTATION_SCHEMA,
   languageCluster: "script:Hani",
   tenantId: "tenant.fixture",
   corpusRole: "role.fixture",
@@ -42,20 +42,20 @@ describe("Postgres segmentation aggregate store", () => {
 
   it("observeDocument inserts a fresh aggregate row on the first observation", async () => {
     const { adapter, calls } = fixture(undefined);
-    const model = segmentUnicodeSurfaceV2("我爱北京天安门广场太阳升");
+    const model = buildSegmentationModel("我爱北京天安门广场太阳升");
 
     const result = await adapter.segmentationAggregates.observeDocument({ key: KEY, model, observedAt: 1_000 });
 
     expect(result.documentsObserved).toBe(1);
     const insert = calls.find(c => c.sql.includes("INSERT INTO") && c.sql.includes("segmentation_aggregates"));
     expect(insert).toBeDefined();
-    expect(insert!.params[0]).toBe(SEGMENTATION_SCHEMA_V2);
+    expect(insert!.params[0]).toBe(SEGMENTATION_SCHEMA);
     expect(insert!.params[5]).toBe(1); // documents_observed
   });
 
   it("observeDocument folds onto the existing row rather than resetting the count", async () => {
     const existingRow = {
-      segmentation_version: SEGMENTATION_SCHEMA_V2,
+      segmentation_version: SEGMENTATION_SCHEMA,
       language_cluster: "script:Hani",
       tenant_id: "tenant.fixture",
       corpus_role: "role.fixture",
@@ -68,7 +68,7 @@ describe("Postgres segmentation aggregate store", () => {
       last_observed_at: new Date(900)
     };
     const { adapter, calls } = fixture(existingRow);
-    const model = segmentUnicodeSurfaceV2("我们一起去公园散步吧朋友");
+    const model = buildSegmentationModel("我们一起去公园散步吧朋友");
 
     const result = await adapter.segmentationAggregates.observeDocument({ key: KEY, model, observedAt: 2_000 });
 

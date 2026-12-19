@@ -95,7 +95,7 @@ describe("round trip decides withholding (35)", () => {
   it("withholds a surface that mutates a quantity, even when commitments do not decide", () => {
     const result = evaluateSurfaceContract({
       surface: "the pump moves 99 litres",
-      strategyId: SURFACE_REALIZATION_STRATEGY_IDS.deterministic,
+      strategyId: SURFACE_REALIZATION_STRATEGY_IDS.learned,
       material,
       commitmentsDecide: false
     });
@@ -108,7 +108,7 @@ describe("round trip decides withholding (35)", () => {
   it("emits a faithful surface", () => {
     const result = evaluateSurfaceContract({
       surface: "the pump moves 42 litres",
-      strategyId: SURFACE_REALIZATION_STRATEGY_IDS.deterministic,
+      strategyId: SURFACE_REALIZATION_STRATEGY_IDS.learned,
       material,
       commitmentsDecide: true
     });

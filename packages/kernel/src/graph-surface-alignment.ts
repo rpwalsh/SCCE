@@ -6,7 +6,7 @@ import type { SourceBoundLanguageConstructionTrainingSet, SourceConstructionGrap
 import { graphNodeSurface } from "./semantic-proof-adapter.js";
 import { type GraphBoundConstruction, type InducedLanguageModel, type LanguageInductionDocument } from "./language-induction.js";
 import { buildSurfaceLattice, buildSourceAlignmentSurfaceLattice, validateSurfaceLattice, type SurfaceLattice, type SourceAlignmentSurfaceLattice, type SurfaceLatticeUnit } from "./surface-lattice.js";
-import { segmentUnicodeSurfaceV2, type LexicalSegment } from "./unicode-segmentation-v2.js";
+import { buildSegmentationModel, type LexicalSegment } from "./segmentation-model.js";
 import { compileSourceInductionWindows, compileSourceInductionWindowsAsync, compileSourceInductionWindowsFromCorpus, sourceInductionInputDigest, sourceInductionBatches } from "./source-window-induction.js";
 import type { SourceInductionBatchExecution } from "./source-induction-execution.js";
 import type { CorpusSegmentationBatchLoader } from "./corpus-segmentation-cursor.js";
@@ -278,7 +278,7 @@ export function induceGraphSurfaceAlignments(input: {
   for (const doc of input.documents) {
     const evidenceIds = (doc.evidenceIds ?? []).map(String);
     if (!evidenceIds.length) continue;
-    const lexical = segmentUnicodeSurfaceV2(doc.text, input.hasher).lexicalSegments;
+    const lexical = buildSegmentationModel(doc.text, input.hasher).lexicalSegments;
     const sentenceRanges = surfaceSentenceRanges(doc.text);
     if (!lexical.some(segment => {
       return (constructionsByPredicate.get(segment.normalized) ?? []).some(construction =>
@@ -426,7 +426,7 @@ export function induceSourceBoundConstructionTrainingSets(input: {
   for (const canonicalSpan of promoted) {
     const span = { ...canonicalSpan, text: documentsById.get(String(canonicalSpan.id))!.text };
     const evidenceIds = [String(span.id)];
-    const lexical = segmentUnicodeSurfaceV2(span.text, input.hasher).lexicalSegments;
+    const lexical = buildSegmentationModel(span.text, input.hasher).lexicalSegments;
     const sentenceRanges = surfaceSentenceRanges(span.text);
     if (!lexical.some(segment => {
       return (constructionsByPredicate.get(segment.normalized) ?? []).some(construction =>
@@ -562,7 +562,7 @@ export function evaluateHeldOutConstructionCoverage(input: {
     postOccurrences: number;
   }>();
   for (const doc of input.heldOutDocuments) {
-    const lexical = segmentUnicodeSurfaceV2(doc.text, input.hasher).lexicalSegments;
+    const lexical = buildSegmentationModel(doc.text, input.hasher).lexicalSegments;
     for (let index = 1; index < lexical.length; index++) {
       const predicate = lexical[index]!.normalized;
       if (!predicates.has(predicate)) continue;

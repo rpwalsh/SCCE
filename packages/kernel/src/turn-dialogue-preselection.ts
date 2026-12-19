@@ -2,13 +2,13 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { CandidateField } from "./candidate.js";
 import {
-  createDiscourseTurnObservationV2,
-  interpretationAdjustmentSelectionForTypedCandidateV2,
-  isDiscourseInterpretationAdjustmentV2,
-  type DialogueCognitiveStateV2,
-  type DiscourseInterpretationAdjustmentV2,
-  type DiscoursePreselectionCandidateV2,
-  type DiscourseTurnObservationV2
+  createDiscourseTurnObservation,
+  interpretationAdjustmentSelectionForTypedCandidate,
+  isDiscourseInterpretationAdjustment,
+  type DialogueCognitiveState,
+  type DiscourseInterpretationAdjustment,
+  type DiscoursePreselectionCandidate,
+  type DiscourseTurnObservation
 } from "./discourse-state.js";
 import type { ConversationTurnSurface } from "./language-construction.js";
 import { jsonRecord, kernelString, uniqueKernelStrings } from "./kernel-answer-primitives.js";
@@ -41,27 +41,27 @@ export function conversationTurnSurfacesFromMetadata(metadata: JsonValue | undef
 
 export function dialogueInterpretationAdjustmentsFromMetadata(
   metadata: JsonValue | undefined,
-  previousState?: DialogueCognitiveStateV2,
-  durableAdjustments: readonly DiscourseInterpretationAdjustmentV2[] = []
-): DiscourseInterpretationAdjustmentV2[] {
+  previousState?: DialogueCognitiveState,
+  durableAdjustments: readonly DiscourseInterpretationAdjustment[] = []
+): DiscourseInterpretationAdjustment[] {
   const dialogue = jsonRecord(jsonRecord(metadata).dialogue);
-  const byId = new Map<string, DiscourseInterpretationAdjustmentV2>();
+  const byId = new Map<string, DiscourseInterpretationAdjustment>();
   for (const value of previousState?.interpretationAdjustments ?? []) {
-    if (isDiscourseInterpretationAdjustmentV2(value)) byId.set(value.id, value);
+    if (isDiscourseInterpretationAdjustment(value)) byId.set(value.id, value);
   }
   for (const value of durableAdjustments) {
-    if (isDiscourseInterpretationAdjustmentV2(value)) byId.set(value.id, value);
+    if (isDiscourseInterpretationAdjustment(value)) byId.set(value.id, value);
   }
   const incoming = Array.isArray(dialogue.interpretationAdjustments) ? dialogue.interpretationAdjustments : [];
   for (const value of incoming) {
-    if (!isDiscourseInterpretationAdjustmentV2(value)) continue;
+    if (!isDiscourseInterpretationAdjustment(value)) continue;
     byId.delete(value.id);
     byId.set(value.id, value);
   }
   return [...byId.values()].slice(-128);
 }
 
-export function typedDialoguePreselectionV2(input: {
+export function typedDialoguePreselection(input: {
   conversationId: string;
   turnId: string;
   turnIndex: number;
@@ -71,11 +71,11 @@ export function typedDialoguePreselectionV2(input: {
   entailment: TurnResult["entailment"];
   graph: GraphSnapshot;
   selectedEvidence: readonly EvidenceSpan[];
-  previousState?: DialogueCognitiveStateV2;
+  previousState?: DialogueCognitiveState;
   hasher: ReturnType<typeof createHasher>;
 }): {
-  observation: DiscourseTurnObservationV2;
-  candidates: DiscoursePreselectionCandidateV2[];
+  observation: DiscourseTurnObservation;
+  candidates: DiscoursePreselectionCandidate[];
 } {
   const selectedEvidenceIds = new Set(input.selectedEvidence.map(span => String(span.id)));
   const proofEvidenceIds = new Set(input.entailment.evidenceIds.map(String).filter(id => selectedEvidenceIds.has(id)));
@@ -85,7 +85,7 @@ export function typedDialoguePreselectionV2(input: {
     (input.previousState?.referents ?? []).flatMap(referent => referent.nodeIds.map(nodeId => [String(nodeId), referent] as const))
   );
   const graphNodeById = new Map(input.graph.nodes.map(node => [String(node.id), node] as const));
-  const previousByEvidenceId = new Map<string, DialogueCognitiveStateV2["referents"][number] | undefined>();
+  const previousByEvidenceId = new Map<string, DialogueCognitiveState["referents"][number] | undefined>();
   for (const referent of input.previousState?.referents ?? []) {
     for (const evidenceId of referent.evidenceIds) {
       const key = String(evidenceId);
@@ -124,7 +124,7 @@ export function typedDialoguePreselectionV2(input: {
       scopeIds: sourceVersionIds
     }];
   });
-  const observation = createDiscourseTurnObservationV2({
+  const observation = createDiscourseTurnObservation({
     conversationId: input.conversationId,
     turnId: input.turnId,
     turnIndex: input.turnIndex,
@@ -136,7 +136,7 @@ export function typedDialoguePreselectionV2(input: {
     scopeIds: uniqueKernelStrings(mentions.flatMap(mention => mention.scopeIds)),
     mentions
   }, input.hasher);
-  const candidates: DiscoursePreselectionCandidateV2[] = [];
+  const candidates: DiscoursePreselectionCandidate[] = [];
   for (const mention of mentions) {
     for (const referentId of mention.candidateReferentIds) {
       const nodeIds = mention.candidateNodeIds.filter(nodeId => {
@@ -162,7 +162,7 @@ export function typedDialoguePreselectionV2(input: {
   return { observation, candidates };
 }
 
-export function typedDialogueTurnContextV2(candidates: readonly DiscoursePreselectionCandidateV2[]): Pick<DiscoursePreselectionCandidateV2, "semanticRoleIds" | "requestedSlotIds" | "learnedFrameIds" | "scopeIds"> {
+export function typedDialogueTurnContext(candidates: readonly DiscoursePreselectionCandidate[]): Pick<DiscoursePreselectionCandidate, "semanticRoleIds" | "requestedSlotIds" | "learnedFrameIds" | "scopeIds"> {
   return {
     semanticRoleIds: uniqueKernelStrings(candidates.flatMap(context => context.semanticRoleIds)),
     requestedSlotIds: uniqueKernelStrings(candidates.flatMap(context => context.requestedSlotIds)),
@@ -171,7 +171,7 @@ export function typedDialogueTurnContextV2(candidates: readonly DiscoursePresele
   };
 }
 
-export function preselectionReferentProofEvidenceIdsV2(candidates: readonly DiscoursePreselectionCandidateV2[]): string[][] {
+export function preselectionReferentProofEvidenceIds(candidates: readonly DiscoursePreselectionCandidate[]): string[][] {
   const byReferent = new Map<string, Set<string>>();
   for (const candidate of candidates) {
     const ids = byReferent.get(candidate.referentId) ?? new Set<string>();
@@ -182,18 +182,18 @@ export function preselectionReferentProofEvidenceIdsV2(candidates: readonly Disc
 }
 
 export function preferredDialogueEvidenceForAdjustments(
-  candidates: readonly DiscoursePreselectionCandidateV2[],
-  adjustments: readonly DiscourseInterpretationAdjustmentV2[]
+  candidates: readonly DiscoursePreselectionCandidate[],
+  adjustments: readonly DiscourseInterpretationAdjustment[]
 ): ReadonlySet<string> | undefined {
   if (!adjustments.length) return undefined;
-  const context = typedDialogueTurnContextV2(candidates);
+  const context = typedDialogueTurnContext(candidates);
   const owners = new Map<string, Set<string>>();
   for (const candidate of candidates) {
     const ids = owners.get(candidate.referentId) ?? new Set<string>();
     for (const id of candidate.proofEvidenceIds) ids.add(id);
     owners.set(candidate.referentId, ids);
   }
-  const ranked = [...owners].map(([referentId, evidenceIds]) => ({ evidenceIds, selection: interpretationAdjustmentSelectionForTypedCandidateV2({
+  const ranked = [...owners].map(([referentId, evidenceIds]) => ({ evidenceIds, selection: interpretationAdjustmentSelectionForTypedCandidate({
     candidate: { referentId, ...context, proofEvidenceIds: [...evidenceIds] }, adjustments
   }) })).sort((left, right) => right.selection.delta - left.selection.delta);
   const first = ranked[0];
@@ -201,14 +201,14 @@ export function preferredDialogueEvidenceForAdjustments(
     ? first.evidenceIds : undefined;
 }
 
-export function applyDialogueInterpretationAdjustmentsV2(input: {
+export function applyDialogueInterpretationAdjustments(input: {
   field: CandidateField;
-  candidates: readonly DiscoursePreselectionCandidateV2[];
-  adjustments: readonly DiscourseInterpretationAdjustmentV2[];
+  candidates: readonly DiscoursePreselectionCandidate[];
+  adjustments: readonly DiscourseInterpretationAdjustment[];
 }): CandidateField {
   if (!input.adjustments.length || !input.candidates.length) return input.field;
   // A field candidate answers the whole request, so its typed context is the turn's, not one mention's source.
-  const turnContext = typedDialogueTurnContextV2(input.candidates);
+  const turnContext = typedDialogueTurnContext(input.candidates);
   let adjustedCount = 0;
   const candidates = input.field.candidates.map(candidate => {
     const evidenceIds = new Set(candidate.evidenceIds.map(String));
@@ -217,7 +217,7 @@ export function applyDialogueInterpretationAdjustmentsV2(input: {
     // A candidate carrying evidence for multiple typed referents is ambiguous;
     // leave it neutral rather than letting feedback choose among unresolved proof.
     if (referentIds.length !== 1) return candidate;
-    const selection = interpretationAdjustmentSelectionForTypedCandidateV2({
+    const selection = interpretationAdjustmentSelectionForTypedCandidate({
       candidate: { referentId: referentIds[0]!, ...turnContext, proofEvidenceIds: uniqueKernelStrings(contexts.flatMap(context => context.proofEvidenceIds)) },
       adjustments: input.adjustments
     });

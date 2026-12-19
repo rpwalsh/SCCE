@@ -21,8 +21,6 @@ import {
   compileLanguageTrainingBatch,
   CORPUS_SOURCE_SYSTEM_IDS,
   CORPUS_ROLE_IDS,
-  PRODUCTION_INITIAL_VISIBLE_RESPONSE_SCHEMA,
-  RUNTIME_DEADLINE_SCHEMA,
   toJsonValue,
   createLanguageMemoryRuntime,
   deriveClosedClassWords,
@@ -183,11 +181,9 @@ vi.mock("../evaluation-runtime-bypass.js", async importOriginal => {
 
 describe("kernel local evidence source anchoring", () => {
   it.each([
-    { streamed: false, executionDeadline: false },
-    { streamed: true, executionDeadline: false },
-    { streamed: false, executionDeadline: true },
-    { streamed: true, executionDeadline: true }
-  ])("keeps cold learned language available after first visibility expires, with explicit execution limits preserved: %j", async ({ streamed, executionDeadline }) => {
+    { streamed: false },
+    { streamed: true }
+  ])("keeps cold learned language available with no turn deadline to expire, streamed or not: %j", async ({ streamed }) => {
     const clock = createClock({ fixedTime: 6_050, stepMs: 1 });
     const hasher = createHasher();
     const ids = createIdFactory({ clock, hasher, deterministicReplay: true });
@@ -285,20 +281,20 @@ describe("kernel local evidence source anchoring", () => {
     const previousTrace = globals.__sccTrace;
     globals.__sccTrace = { traceId: "cold-language-realization", file: traceFile };
     try {
+      // Even a client-supplied expired deadline in metadata gates nothing:
+      // there is no deadline machinery left to read it.
       const startedMonotonicMs = performance.now() - 6_000;
       const result = await kernel.turn({ text: "Who was Ada Lovelace?", requestedAuthority: "factual",
         ...(streamed ? { runtimeControl: { onProgress: () => undefined } } : {}),
         metadata: { runtime: { fastLocalEvidenceAnswer: true, productionBoundedAnswer: true,
-          [executionDeadline ? "deadline" : "initialResponseDeadline"]: {
-            schema: executionDeadline ? RUNTIME_DEADLINE_SCHEMA : PRODUCTION_INITIAL_VISIBLE_RESPONSE_SCHEMA,
+          deadline: {
+            schema: "scce.runtime_deadline.v1",
             clock: "node.performance.v1", budgetMs: 5_000, startedMonotonicMs, deadlineMonotonicMs: startedMonotonicMs + 5_000
           } } } });
       const stages = readFileSync(traceFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
-      const mouth = stages.find(stage => stage.stage === "mouth.realize.decision");
-      expect(mouth?.support.learnedMouthAllowed).toBe(!executionDeadline);
-      const start = stages.find(stage => stage.stage === "runtime.deadline.check");
-      expect(start?.support.deadlinePurpose).toBe(executionDeadline ? "execution" : "initial_response");
-      if (!executionDeadline) {
+      expect(stages.some(stage => stage.stage === "runtime.deadline.check")).toBe(false);
+      {
+
         const language = stages.find(stage => stage.stage === "candidate.language.hydrate");
         expect(language?.counts.models).toBeGreaterThan(0);
         expect(modelScopes.length).toBeGreaterThan(0);
@@ -2775,8 +2771,8 @@ describe("kernel evaluation conditions use production component boundaries", () 
     expect(ablated.trace).toContainEqual(expect.objectContaining({ event: "componentBypassed", component: "support-engine", boundary: "proof.support-engine" }));
   });
 
-  it("uses the deterministic realizer without learned Mouth or language-memory inspect refs", async () => {
-    const ablated = await evaluationTurn("deterministic_mouth");
+  it("speaks nothing without the learned Mouth, with no fallback realizer and no language-memory inspect refs", async () => {
+    const ablated = await evaluationTurn("no_learned_mouth");
     const mouth = ablated.result.mouth as { trace?: { languageMemory?: { bypassed?: boolean } }; inspectRefs?: Array<{ kind?: string }> };
 
     expect(verifyEvaluationTrace(ablated.condition, ablated.trace).valid).toBe(true);
@@ -2806,7 +2802,7 @@ describe("kernel evaluation conditions use production component boundaries", () 
       "no_graph",
       "lexical_only",
       "no_support_engine",
-      "deterministic_mouth",
+      "no_learned_mouth",
       "no_language_memory",
       "no_incremental_learning",
       "no_shard_router"

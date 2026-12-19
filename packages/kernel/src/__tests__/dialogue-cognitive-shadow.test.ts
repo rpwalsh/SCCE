@@ -1,9 +1,9 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
-import { projectProofBearingDialogueTurnV2 } from "../dialogue-cognitive-shadow.js";
-import { resolveDiscourseStateV2 } from "../discourse-state.js";
-import { createDialogueCognitiveMemoryV2, dialogueCognitiveStateInteractionRecordV2 } from "../dialogue-cognitive-memory.js";
+import { projectProofBearingDialogueTurn } from "../dialogue-cognitive-shadow.js";
+import { resolveDiscourseState } from "../discourse-state.js";
+import { createDialogueCognitiveMemory, dialogueCognitiveStateInteractionRecord } from "../dialogue-cognitive-memory.js";
 import { createInMemoryDialogueMemoryStore } from "../dialogue-learning.js";
 import { createHasher } from "../primitives.js";
 import type { GraphSlice, TurnResult } from "../types.js";
@@ -11,7 +11,7 @@ import type { GraphSlice, TurnResult } from "../types.js";
 describe("proof-bearing dialogue cognitive shadow projection", () => {
   it("projects only proof-selected evidence linked to a durable graph node", () => {
     const hasher = createHasher();
-    const projection = projectProofBearingDialogueTurnV2({
+    const projection = projectProofBearingDialogueTurn({
       conversationId: "conversation.01",
       sessionId: "session.01",
       turnId: "turn.01",
@@ -49,7 +49,7 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
       sourceVersionIds: ["source.01"]
     })]);
 
-    const resolution = resolveDiscourseStateV2({
+    const resolution = resolveDiscourseState({
       observation: projection.observation,
       referents: projection.referents,
       topics: projection.topics,
@@ -57,12 +57,12 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
       provenanceBindings: projection.provenanceBindings,
       hasher
     });
-    expect(() => dialogueCognitiveStateInteractionRecordV2({ state: resolution.state, createdAt: 7, hasher })).not.toThrow();
+    expect(() => dialogueCognitiveStateInteractionRecord({ state: resolution.state, createdAt: 7, hasher })).not.toThrow();
     expect(JSON.stringify(resolution)).not.toContain("opaque surface");
   });
 
   it("returns not_observed instead of fabricating a referent when a proof graph node is absent", () => {
-    const projection = projectProofBearingDialogueTurnV2({
+    const projection = projectProofBearingDialogueTurn({
       conversationId: "conversation.01",
       turnId: "turn.01",
       turnIndex: 1,
@@ -80,8 +80,8 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
   it("persists a proof-bearing state and restores it for the next turn", async () => {
     const hasher = createHasher();
     const store = createInMemoryDialogueMemoryStore();
-    const memory = createDialogueCognitiveMemoryV2({ store, hasher });
-    const first = projectProofBearingDialogueTurnV2({
+    const memory = createDialogueCognitiveMemory({ store, hasher });
+    const first = projectProofBearingDialogueTurn({
       conversationId: "conversation.persisted",
       turnId: "turn.01",
       turnIndex: 1,
@@ -93,7 +93,7 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
     });
     expect(first.status).toBe("observed");
     if (first.status !== "observed") return;
-    const firstResolution = resolveDiscourseStateV2({
+    const firstResolution = resolveDiscourseState({
       observation: first.observation,
       referents: first.referents,
       topics: first.topics,
@@ -103,9 +103,9 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
     });
     expect((await memory.persist(firstResolution.state, 7, null)).result.stored).toBe(true);
 
-    const restored = await createDialogueCognitiveMemoryV2({ store, hasher }).latest("conversation.persisted");
+    const restored = await createDialogueCognitiveMemory({ store, hasher }).latest("conversation.persisted");
     expect(restored?.id).toBe(firstResolution.state.id);
-    const second = projectProofBearingDialogueTurnV2({
+    const second = projectProofBearingDialogueTurn({
       conversationId: "conversation.persisted",
       turnId: "turn.02",
       turnIndex: 2,
@@ -118,7 +118,7 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
     });
     expect(second.status).toBe("observed");
     if (second.status !== "observed" || !restored) return;
-    const secondResolution = resolveDiscourseStateV2({
+    const secondResolution = resolveDiscourseState({
       observation: second.observation,
       previousState: restored,
       referents: second.referents,
@@ -138,7 +138,7 @@ describe("proof-bearing dialogue cognitive shadow projection", () => {
   it("returns not_observed when the chosen answer lacks a proof-certificate evidence receipt", () => {
     const result = proofBearingResult();
     result.proofCarryingAnswer = { citedSpanIds: [] };
-    const projection = projectProofBearingDialogueTurnV2({
+    const projection = projectProofBearingDialogueTurn({
       conversationId: "conversation.01",
       turnId: "turn.01",
       turnIndex: 1,

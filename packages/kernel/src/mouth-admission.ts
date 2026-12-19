@@ -68,7 +68,7 @@ import { learnedScriptIdForCharacter, rankLanguageProfilesForSurface } from "./l
 import { realizeSourceOwnedSurface, type SourceOwnedSurface, type SourceOwnedSurfaceRealization } from "./source-owned-surface.js";
 
 
-import { dominantScriptId, joinLexicalSurfaces } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, joinLexicalSurfaces } from "./segmentation-model.js";
 import { interpretAntiUnifiedConstruction, realizeAntiUnifiedConstruction, type AntiUnifiedBinding } from "./paired-anti-unification.js";
 import { decideOptionalNullRealization, optionalComponentKey, optionalConstructionContextId, optionalPopulationContextId } from "./optional-null-realization.js";
 
@@ -169,6 +169,7 @@ export function walshSurfaceEnergyContext(
     directQuoteBindings: directQuoteBindingsFromPlan(plan),
     learnedPriorEvidenceIds: input.evidence.filter(span => evidenceForceClass(span).startsWith("learned_")).map(span => String(span.id)),
     directEvidenceIds: input.evidence.filter(span => evidenceForceClass(span) === "direct_evidence").map(span => String(span.id)),
+    evidenceTexts: admittedEvidenceTexts(input),
     calibrationModels: input.calibrationModels,
     calibrationTaskClass: input.calibrationTaskClass ?? (isCreativeRequested(input, plan) ? CALIBRATION_TASK_CLASS_IDS.creativeGeneration : CALIBRATION_TASK_CLASS_IDS.sourceBoundQa)
   };
@@ -866,7 +867,11 @@ export function admissibleMouthSurface(text: string, evidenceTexts?: readonly st
   if (isDegenerateBareSurface(clean) && !exactSourceSpan) return false;
   if (containsUnresolvedSurfaceKey(clean)) return false;
   if (containsSurfaceRealizerTelemetry(clean) || containsInternalSurfaceArtifact(clean) || containsStructuredCandidateTelemetry(clean)) return false;
-  return detectCannedAnswerSpeech(clean, evidenceTexts?.length ? { evidenceTexts } : {}).length === 0;
+  // A control-id shape the admitted corpus itself contains is source text,
+  // not a leak; only a shape no admitted span contains is refused. Callers
+  // that hand over the input have already named that corpus.
+  const licensingTexts = evidenceTexts?.length ? evidenceTexts : input ? admittedEvidenceTexts(input) : undefined;
+  return detectCannedAnswerSpeech(clean, licensingTexts?.length ? { evidenceTexts: licensingTexts } : {}).length === 0;
 }
 
 /** The text of every span this turn admitted, so a control-id shape the corpus itself contains is not a leak. */

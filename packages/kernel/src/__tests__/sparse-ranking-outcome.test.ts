@@ -5,7 +5,7 @@ import { createClock, createHasher } from "../primitives.js";
 import { createRuntimeGraphRetrieval } from "../runtime-graph-retrieval.js";
 import { updateFtrlFromTurnOutcome } from "../sparse-ranking-outcome.js";
 import { FTRL_GRAPH_NODE_RANK_TASK_CLASS } from "../sparse-ranking-shadow.js";
-import { RETRIEVAL_RANK_FEATURE_SCHEMA_V1 } from "../retrieval-rank-features.js";
+import { RETRIEVAL_RANK_FEATURE_SCHEMA } from "../retrieval-rank-features.js";
 import type { SparseRankingCheckpoint, SparseRankingModelStore } from "../sparse-ranking-lifecycle.js";
 import type {
   EvidenceId,
@@ -118,12 +118,12 @@ function seedCheckpoint(): SparseRankingCheckpoint {
   return {
     modelId: "model:test",
     taskClass: FTRL_GRAPH_NODE_RANK_TASK_CLASS,
-    featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+    featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
     lifecycle: "shadow",
     state: {
       schemaVersion: "scce.ftrl-proximal-ranker.v1",
       modelId: "model:test",
-      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
       hyperparameters: { alpha: 0.1, beta: 1, l1: 0.1, l2: 1 },
       createdAt: 0,
       updatedAt: 0,

@@ -1259,13 +1259,6 @@ export interface TurnTiming {
   forecastMs?: number;
   maintenanceMs?: number;
   persistenceMode: "foreground" | "deferred";
-  budgetsMs: {
-    graphSlice: number;
-    proof: number;
-    mouth: number;
-    total: number;
-  };
-  budgetExceeded: string[];
   /** Measured, not estimated: what this turn actually consumed. */
   resourceUsage?: {
     cpuUserMs: number;

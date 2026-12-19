@@ -19,7 +19,7 @@ import {
   type SourceCompletionHydrationRecord
 } from "@scce/kernel";
 import { buildScce2BrainShardIndex, type Scce2BrainShardIndex, type Scce2ShardIndexEntry } from "./scce2/brain-shard-index.js";
-import { createScce2ToV3Importer } from "./scce2/scce2-to-v3-importer.js";
+import { createScce2Importer } from "./scce2/scce2-importer.js";
 import { readScce2LanguageProfile, type Scce2ProfileFileEvidence } from "./scce2/scce2-ingest-manifest.js";
 
 export interface HydrationPlanOptions {
@@ -181,7 +181,7 @@ export async function importHydrationPlan(storage: ScceStorage, rootPath: string
   }
   const before = await storage.brainImports.listLedger({ limit: 100000 });
   const beforeIds = new Set(before.map(row => row.id));
-  const importer = createScce2ToV3Importer({ storage });
+  const importer = createScce2Importer({ storage });
   const imported = await importer.import(path.resolve(rootPath), options);
   const after = await storage.brainImports.listLedger({ importRunId: imported.importRunId, limit: 100000 });
   const insertedLedgerRows = after.filter(row => !beforeIds.has(row.id)).length;

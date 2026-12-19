@@ -271,7 +271,7 @@ The terminal creative policy is not a fabrication fallback. Empty connector, gra
 ```text
 packages/cli/src/index.ts
 -> packages/adapters-node/src/scce2/*
--> packages/adapters-node/src/scce2/scce2-to-v3-importer.ts
+-> packages/adapters-node/src/scce2/scce2-importer.ts
 -> PostgreSQL brain_import_lifecycle
 ```
 

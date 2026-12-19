@@ -6,14 +6,14 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { assertHydratedRuntimeReady, collectRepoFilesForCognition, createWorkspaceRuntime, executeWorkspacePatchTransaction, verifiedCompilerPlansForTurn, type StructuredPatchValidationPolicy, type StructuredPatchValidationProvider } from "@scce/adapters-node";
 import type { BenchmarkInput, ConversationTurnRecord, DialogueInterpretationCorrectionInput, EventLedger, GraphSlice, JsonValue, OwnerInput, RequestedAuthority, TrainInput, TurnResult } from "@scce/kernel";
-import { createProgramBehaviorValidationLedger, buildCognitiveCreditRecord, cognitiveCreditObservations, type CognitiveCreditRecord, CALIBRATION_IDS, COGNITIVE_CREDIT_SCHEMA, persistCreativeContinuationOffer, creativeContinuationDecisionFromJson, summarizeForTrace, createFrontierBroadCapabilityTasks, FRONTIER_BROAD_CAPABILITY_SUITE_ID, CALIBRATION_TASK_CLASS_IDS, buildDiscourseObjectState, buildTurnDialogueBridge, measureRequestCorpusSubject, createClock, createDialogueCognitiveMemoryV2, createHasher, dialogueOutcomeMemoryForConversation, dialogueInterpretationAdjustmentsForConversation, latestDialoguePragmaticsFromMemory, latestDialogueStyleProfile, persistDialogueTurn, projectProofBearingDialogueTurnV2, resolveDiscourseStateV2, toJsonValue, traceEvent, withheldSurfaceForTurn } from "@scce/kernel";
+import { createProgramBehaviorValidationLedger, buildCognitiveCreditRecord, cognitiveCreditObservations, type CognitiveCreditRecord, CALIBRATION_IDS, COGNITIVE_CREDIT_SCHEMA, persistCreativeContinuationOffer, creativeContinuationDecisionFromJson, summarizeForTrace, createFrontierBroadCapabilityTasks, FRONTIER_BROAD_CAPABILITY_SUITE_ID, CALIBRATION_TASK_CLASS_IDS, buildDiscourseObjectState, buildTurnDialogueBridge, measureRequestCorpusSubject, createClock, createDialogueCognitiveMemory, createHasher, dialogueOutcomeMemoryForConversation, dialogueInterpretationAdjustmentsForConversation, latestDialoguePragmaticsFromMemory, latestDialogueStyleProfile, persistDialogueTurn, projectProofBearingDialogueTurn, resolveDiscourseState, toJsonValue, traceEvent, withheldSurfaceForTurn } from "@scce/kernel";
 import { resolveWorkspaceActionContext } from "@scce/adapters-node";
 import { programResponseReadiness } from "./program-response-readiness.js";
 import { HttpError } from "./http-error.js";
 
 /** Split from routes.ts (item 74): routes-turn. routes.ts is the facade; branch order and behavior unchanged. */
 import { compactTurnDialogue, compactTurnResult, isRecord, optionalStringArray, previewText, stringArray, turnAnswerHasSpeech, uniqueServerStrings } from "./routes-compact.js";
-import { ApiContext, DialogueShadowPersistence, HYDRATED_RUNTIME_READY_TTL_MS, HydratedRuntimeMarker, INITIAL_VISIBLE_RESPONSE_DEADLINE_MS, INITIAL_VISIBLE_RESPONSE_SCHEMA, ProductionTurnDeadline, RequestTiming, ScceTraceHandle, TurnPersistence, calibrationModelsCache, dialoguePersistenceTails, hydratedRuntimeEpochByStorage, hydratedRuntimeReadyByStorage } from "./routes-context.js";
+import { ApiContext, DialogueShadowPersistence, HYDRATED_RUNTIME_READY_TTL_MS, HydratedRuntimeMarker, RequestTiming, ScceTraceHandle, TurnPersistence, calibrationModelsCache, dialoguePersistenceTails, hydratedRuntimeEpochByStorage, hydratedRuntimeReadyByStorage } from "./routes-context.js";
 import { json, jsonRecord } from "./routes-http.js";
 import { boundedBoolean, boundedNumber, boundedString, boundedStringArray, validateJsonValue } from "./routes-validate.js";
 import { WORKSPACE_CODING_PATCH_PLAN_REQUEST_SCHEMA, WorkspacePatchApiResponse, awaitDialoguePersistence, executeWorkspaceCodingTurnPlan, parseTurnWorkspaceCodingRequest, planWorkspaceCodingPatchApiRequest, resolveWorkspacePatchValidationPolicy, workspaceCodingInputForProgramGraph, workspaceCodingPlanInput, workspacePatchValidationApprovalBinding } from "./routes-workspace-patch.js";
@@ -34,8 +34,6 @@ export async function executeApplicationTurn(
       const originalRuntime = isRecord(originalMetadata.runtime) ? originalMetadata.runtime as Record<string, JsonValue> : {};
       const workspaceActionScope = originalMetadata.workspaceActionContext === undefined ? undefined
         : await resolveWorkspaceActionContext({ storage: context.runtime.storage, config: context.config }, originalMetadata.workspaceActionContext);
-      const productionDeadline = createProductionTurnDeadline(requestTiming.startedMonotonicMs);
-      const productionDeadlineRuntime = productionTurnDeadlineMetadata(productionDeadline);
       const workspaceCodingInput = parseTurnWorkspaceCodingRequest(
         isRecord(body) ? body.workspaceCoding : undefined,
         turn.text,
@@ -77,7 +75,7 @@ export async function executeApplicationTurn(
         latestDialogueStyleProfile(context.runtime.storage.dialogueMemory, conversationId),
         dialogueOutcomeMemoryForConversation(context.runtime.storage.dialogueMemory, conversationId),
         latestDialoguePragmaticsFromMemory(context.runtime.storage.dialogueMemory, { conversationId }),
-        createDialogueCognitiveMemoryV2({
+        createDialogueCognitiveMemory({
           store: context.runtime.storage.dialogueMemory,
           hasher: createHasher()
         }).latest(conversationId).catch(() => undefined),
@@ -155,7 +153,6 @@ export async function executeApplicationTurn(
             ...trustedOriginalRuntime,
             fastLocalEvidenceAnswer: true,
             productionBoundedAnswer: true,
-            initialResponseDeadline: productionDeadlineRuntime,
             ...(sparseSessionFollowup ? { sessionContextEvidence: true } : {}),
             workspacePlans: workspacePlans.map(plan => toJsonValue(plan)),
             ...(workspaceActionScope ? { workspaceActionScope: toJsonValue(workspaceActionScope) } : {})
@@ -331,7 +328,7 @@ export async function executeApplicationTurn(
             answerGraphHash: dialogue.answerGraphHash,
             now: Date.now()
           })),
-          timed("cognitiveShadowMs", persistDialogueCognitiveShadowV2({
+          timed("cognitiveShadowMs", persistDialogueCognitiveShadow({
             context,
             conversationId,
             sessionId,
@@ -392,19 +389,19 @@ export async function executeApplicationTurn(
         : undefined;
       const turnResponse = full ? result : compactTurnResult(result);
       const dialogueResponse = compactTurnDialogue(dialogue);
-      const deadlineStatus = productionTurnDeadlineStatus(
-        productionDeadline,
-        requestTiming.firstVisibleFrameMonotonicMs ?? performance.now()
-      );
-      // Only turns that answered teach the budget. A turn that produced nothing says what failure costs, and
-      // fitting to failure would widen the deadline every time the system could not answer.
-      observeAnsweringTurnDuration(Number(deadlineStatus.elapsedMs), Boolean(String(result.answer ?? "").trim()));
+      // Measured, never budgeted: how long the turn took and when its
+      // first frame became visible. Nothing is fitted to these numbers
+      // and no later turn is gated on them.
+      const turnElapsedMs = Math.max(0, performance.now() - requestTiming.startedMonotonicMs);
       traceEvent(trace, {
-        stage: "turn.deadline.observed",
+        stage: "turn.timing.observed",
         label: "api.turn",
-        durationMs: Number(deadlineStatus.elapsedMs),
-        support: deadlineStatus,
-        ...(deadlineStatus.status === "exceeded" ? { warnings: ["production turn exceeded its first-visible-frame deadline"] } : {})
+        durationMs: turnElapsedMs,
+        support: {
+          elapsedMs: turnElapsedMs,
+          firstVisibleFrameMs: Math.max(0,
+            (requestTiming.firstVisibleFrameMonotonicMs ?? performance.now()) - requestTiming.startedMonotonicMs)
+        }
       });
       const baseResponse = {
         ...turnResponse,
@@ -415,7 +412,6 @@ export async function executeApplicationTurn(
             : result.constructGraph.program?.files ?? []
         } : {}),
         dialogue: dialogueResponse,
-        deadline: deadlineStatus,
         persistence: {
           schema: "scce.turn_persistence.v1",
           dialogue: {
@@ -614,123 +610,6 @@ export function invalidatesHydratedRuntimeReadiness(method: string | undefined, 
 }
 
 /**
- * What a turn is given to answer in, fitted to what answering has actually cost.
- *
- * This was a declared ten seconds. A deadline that is invented rather than measured is wrong in both directions at
- * once: it refuses work the system needed in order to answer, and it waits on work that was never going to finish.
- * The server already knows what an answer costs, because it times every turn it completes.
- *
- * Durations of turns that produced an answer are split into two classes by Otsu -- the same parameter-free split
- * used for corpus concentration and language membership -- and the budget is the boundary. That admits the
- * population that answers and cuts the tail that does not, without anyone choosing a percentile. Until enough turns
- * have been observed the bootstrap below is used, and it is reported as a bootstrap rather than as a measurement.
- */
-export const answeringTurnDurationsMs: number[] = [];
-/** Cost bound on the observation window, not a modeling parameter: the fit reads recent behaviour, not all history. */
-export const ANSWERING_TURN_WINDOW = 256;
-/** Below this many observations the split is noise, so the bootstrap stands. Two classes need members on both sides. */
-export const ANSWERING_TURN_MINIMUM = 24;
-
-export function observeAnsweringTurnDuration(totalMs: number, answered: boolean): void {
-  if (!answered || !Number.isFinite(totalMs) || totalMs <= 0) return;
-  answeringTurnDurationsMs.push(totalMs);
-  if (answeringTurnDurationsMs.length > ANSWERING_TURN_WINDOW) answeringTurnDurationsMs.shift();
-}
-
-export function fittedTurnBudgetMs(): { budgetMs: number; source: "otsu_fit_observed_turns" | "bootstrap"; observations: number } {
-  const observations = answeringTurnDurationsMs.length;
-  if (observations < ANSWERING_TURN_MINIMUM) {
-    return { budgetMs: INITIAL_VISIBLE_RESPONSE_DEADLINE_MS, source: "bootstrap", observations };
-  }
-  const split = otsuSplit(answeringTurnDurationsMs);
-  // The boundary must still admit the slowest turn of the fast class, which is what the split means.
-  const admitted = answeringTurnDurationsMs.filter(value => value <= split);
-  const budgetMs = Math.ceil(Math.max(split, ...admitted));
-  return { budgetMs, source: "otsu_fit_observed_turns", observations };
-}
-
-/** Otsu's threshold: the split maximizing between-class variance of the observed values. Parameter-free. */
-export function otsuSplit(values: readonly number[]): number {
-  const bins = 256;
-  let ceiling = 0;
-  for (const value of values) if (value > ceiling) ceiling = value;
-  if (!(ceiling > 0)) return INITIAL_VISIBLE_RESPONSE_DEADLINE_MS;
-  const histogram = new Array<number>(bins).fill(0);
-  for (const value of values) {
-    const bin = Math.min(bins - 1, Math.floor((value / ceiling) * bins));
-    histogram[bin] = (histogram[bin] ?? 0) + 1;
-  }
-  let weighted = 0;
-  for (let bin = 0; bin < bins; bin += 1) weighted += bin * (histogram[bin] ?? 0);
-  let belowWeight = 0;
-  let belowWeighted = 0;
-  let best = -1;
-  let bestBin = 0;
-  for (let bin = 0; bin < bins; bin += 1) {
-    belowWeight += histogram[bin] ?? 0;
-    if (!belowWeight) continue;
-    const aboveWeight = values.length - belowWeight;
-    if (!aboveWeight) break;
-    belowWeighted += bin * (histogram[bin] ?? 0);
-    const belowMean = belowWeighted / belowWeight;
-    const aboveMean = (weighted - belowWeighted) / aboveWeight;
-    const between = belowWeight * aboveWeight * (belowMean - aboveMean) * (belowMean - aboveMean);
-    if (between > best) { best = between; bestBin = bin; }
-  }
-  return ((bestBin + 1) / bins) * ceiling;
-}
-
-export function createProductionTurnDeadline(startedMonotonicMs: number): ProductionTurnDeadline {
-  const fitted = fittedTurnBudgetMs();
-  const deadlineMonotonicMs = startedMonotonicMs + fitted.budgetMs;
-  return {
-    schema: INITIAL_VISIBLE_RESPONSE_SCHEMA,
-    clock: "node.performance.v1",
-    budgetMs: fitted.budgetMs,
-    budgetSource: fitted.source,
-    budgetObservations: fitted.observations,
-    startedMonotonicMs,
-    deadlineMonotonicMs
-  };
-}
-
-export function productionTurnDeadlineMetadata(deadline: ProductionTurnDeadline): Record<string, JsonValue> {
-  const propagatedAtMonotonicMs = performance.now();
-  return {
-    schema: deadline.schema,
-    clock: deadline.clock,
-    budgetMs: deadline.budgetMs,
-    startedMonotonicMs: deadline.startedMonotonicMs,
-    deadlineMonotonicMs: deadline.deadlineMonotonicMs,
-    propagatedAtMonotonicMs,
-    remainingMs: Math.max(0, deadline.deadlineMonotonicMs - propagatedAtMonotonicMs)
-  };
-}
-
-export function productionTurnDeadlineStatus(
-  deadline: ProductionTurnDeadline,
-  firstVisibleFrameMonotonicMs: number
-): Record<string, JsonValue> {
-  const observedAtMonotonicMs = performance.now();
-  const elapsedMs = Math.max(0, observedAtMonotonicMs - deadline.startedMonotonicMs);
-  const firstVisibleFrameMs = Math.max(
-    0,
-    firstVisibleFrameMonotonicMs - deadline.startedMonotonicMs
-  );
-  return {
-    schema: deadline.schema,
-    budgetMs: deadline.budgetMs,
-    elapsedMs,
-    firstVisibleFrameMs,
-    completionMs: elapsedMs,
-    remainingMs: Math.max(0, deadline.deadlineMonotonicMs - firstVisibleFrameMonotonicMs),
-    status: firstVisibleFrameMonotonicMs <= deadline.deadlineMonotonicMs ? "met" : "exceeded",
-    contract: "time_to_first_visible_frame",
-    outputSource: "runtime"
-  };
-}
-
-/**
  * CRITICAL fix: `dialoguePersistenceTails` self-cleans each entry once its
  * chain resolves, so it is bounded by concurrent in-flight conversations,
  * not total historical ones -- but a burst of many distinct, attacker- or
@@ -839,7 +718,7 @@ export function writeDeferredPersistenceError(error: string): void {
   process.stderr.write(`SCCE deferred dialogue persistence failed: ${String(summarizeForTrace(error, 2000))}\n`);
 }
 
-export async function persistDialogueCognitiveShadowV2(input: {
+export async function persistDialogueCognitiveShadow(input: {
   context: ApiContext;
   conversationId: string;
   sessionId?: string;
@@ -849,7 +728,7 @@ export async function persistDialogueCognitiveShadowV2(input: {
 }): Promise<{ counts: Record<string, number>; support: Record<string, unknown>; warning?: string }> {
   try {
     const hasher = createHasher();
-    const memory = createDialogueCognitiveMemoryV2({
+    const memory = createDialogueCognitiveMemory({
       store: input.context.runtime.storage.dialogueMemory,
       hasher
     });
@@ -892,7 +771,7 @@ export async function persistDialogueCognitiveShadowV2(input: {
       })
       : { nodes: [], edges: [], hyperedges: [], bounded: true, query: { evidenceIds: [] } };
     phase("sliceMs");
-    const projection = projectProofBearingDialogueTurnV2({
+    const projection = projectProofBearingDialogueTurn({
       conversationId: input.conversationId,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       turnId: String(input.result.episodeId),
@@ -916,7 +795,7 @@ export async function persistDialogueCognitiveShadowV2(input: {
         }
       };
     }
-    const resolution = resolveDiscourseStateV2({
+    const resolution = resolveDiscourseState({
       observation: projection.observation,
       previousState,
       referents: projection.referents,
@@ -1103,7 +982,7 @@ export async function validatedInterpretationCorrection(input: {
     ? value.preferredReferentId.trim()
     : undefined;
   if (!mentionId || !preferredReferentId) throw new HttpError(422, "interpretationCorrection requires mentionId and preferredReferentId");
-  const memory = createDialogueCognitiveMemoryV2({ store: input.store, hasher: createHasher() });
+  const memory = createDialogueCognitiveMemory({ store: input.store, hasher: createHasher() });
   const [state, replay] = await Promise.all([
     memory.latest(input.conversationId),
     latestDialoguePragmaticsFromMemory(input.store, { conversationId: input.conversationId, turnId: input.turnId })

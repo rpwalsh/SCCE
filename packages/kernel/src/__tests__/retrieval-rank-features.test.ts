@@ -1,13 +1,13 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
-import { RETRIEVAL_RANK_FEATURE_SCHEMA_V1, retrievalRankFeatureVector, retrievalRankFeaturesV1 } from "../retrieval-rank-features.js";
+import { RETRIEVAL_RANK_FEATURE_SCHEMA, retrievalRankFeatureVector, retrievalRankFeatures } from "../retrieval-rank-features.js";
 import { createFtrlProximalRanker } from "../sparse-ranking.js";
 import { createClock, createHasher } from "../primitives.js";
 
-describe("retrieval rank feature contract v1", () => {
+describe("retrieval rank feature contract", () => {
   it("clamps every field into [0, 1] and stamps the schema tag", () => {
-    const features = retrievalRankFeaturesV1({
+    const features = retrievalRankFeatures({
       queryNodeOverlap: 1.4,
       bm25Normalized: -0.2,
       evidenceMass: 0.5,
@@ -19,7 +19,7 @@ describe("retrieval rank feature contract v1", () => {
     });
 
     expect(features).toMatchObject({
-      schema: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+      schema: RETRIEVAL_RANK_FEATURE_SCHEMA,
       queryNodeOverlap: 1,
       bm25Normalized: 0,
       contradictionMass: 1,
@@ -31,11 +31,11 @@ describe("retrieval rank feature contract v1", () => {
     const hasher = createHasher();
     const ranker = createFtrlProximalRanker({
       modelId: "model.fixture",
-      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+      featureSchemaId: RETRIEVAL_RANK_FEATURE_SCHEMA,
       clock: createClock({ fixedTime: 1_000, stepMs: 1 })
     });
 
-    const strong = retrievalRankFeatureVector(retrievalRankFeaturesV1({
+    const strong = retrievalRankFeatureVector(retrievalRankFeatures({
       queryNodeOverlap: 0.9,
       bm25Normalized: 0.9,
       evidenceMass: 0.8,
@@ -45,7 +45,7 @@ describe("retrieval rank feature contract v1", () => {
       alpha: 0.9,
       sourceTrust: 0.9
     }), hasher);
-    const weak = retrievalRankFeatureVector(retrievalRankFeaturesV1({
+    const weak = retrievalRankFeatureVector(retrievalRankFeatures({
       queryNodeOverlap: 0.1,
       bm25Normalized: 0.1,
       evidenceMass: 0.1,
@@ -66,7 +66,7 @@ describe("retrieval rank feature contract v1", () => {
 
   it("omits zero-valued features from the sparse vector rather than storing explicit zeros", () => {
     const hasher = createHasher();
-    const vector = retrievalRankFeatureVector(retrievalRankFeaturesV1({
+    const vector = retrievalRankFeatureVector(retrievalRankFeatures({
       queryNodeOverlap: 0,
       bm25Normalized: 0,
       evidenceMass: 0,

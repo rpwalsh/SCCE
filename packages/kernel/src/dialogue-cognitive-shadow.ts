@@ -1,27 +1,27 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import {
-  createDiscourseProvenanceBindingV2,
-  createDiscourseTurnObservationV2,
-  type DialogueCognitiveStateV2,
-  type DiscourseProvenanceBindingV2,
-  type DiscourseReferentV2,
-  type DiscourseRouteSignalV2,
-  type DiscourseTopicV2,
-  type DiscourseTurnObservationV2
+  createDiscourseProvenanceBinding,
+  createDiscourseTurnObservation,
+  type DialogueCognitiveState,
+  type DiscourseProvenanceBinding,
+  type DiscourseReferent,
+  type DiscourseRouteSignal,
+  type DiscourseTopic,
+  type DiscourseTurnObservation
 } from "./discourse-state.js";
 import { canonicalStringify, clamp01, toJsonValue } from "./primitives.js";
 import type { GraphEdge, GraphNode, GraphSlice, Hasher, JsonValue, TurnResult } from "./types.js";
 
-export type DialogueCognitiveShadowProjectionV2 =
+export type DialogueCognitiveShadowProjection =
   | {
     schema: "scce.dialogue_cognitive_shadow_projection.v2";
     status: "observed";
-    observation: DiscourseTurnObservationV2;
-    referents: DiscourseReferentV2[];
-    topics: DiscourseTopicV2[];
-    routeSignals: DiscourseRouteSignalV2[];
-    provenanceBindings: DiscourseProvenanceBindingV2[];
+    observation: DiscourseTurnObservation;
+    referents: DiscourseReferent[];
+    topics: DiscourseTopic[];
+    routeSignals: DiscourseRouteSignal[];
+    provenanceBindings: DiscourseProvenanceBinding[];
     audit: JsonValue;
   }
   | {
@@ -31,18 +31,18 @@ export type DialogueCognitiveShadowProjectionV2 =
     audit: JsonValue;
   };
 
-export type ProofBearingDialogueTurnResultV2 = Pick<TurnResult, "entailment" | "field" | "evidence" | "requirementField" | "selectedCandidate" | "proofCarryingAnswer">;
+export type ProofBearingDialogueTurnResult = Pick<TurnResult, "entailment" | "field" | "evidence" | "requirementField" | "selectedCandidate" | "proofCarryingAnswer">;
 
-export interface ProjectProofBearingDialogueTurnV2Input {
+export interface ProjectProofBearingDialogueTurnInput {
   conversationId: string;
   sessionId?: string;
   turnId: string;
   turnIndex: number;
   roleId: string;
   surfaceHash: string;
-  result: ProofBearingDialogueTurnResultV2;
+  result: ProofBearingDialogueTurnResult;
   graph: GraphSlice;
-  previousState?: DialogueCognitiveStateV2;
+  previousState?: DialogueCognitiveState;
   hasher: Hasher;
 }
 
@@ -50,9 +50,9 @@ export interface ProjectProofBearingDialogueTurnV2Input {
  * Projects only identities already admitted by the selected proof/candidate and
  * linked to durable graph nodes. It never receives or interprets surface text.
  */
-export function projectProofBearingDialogueTurnV2(
-  input: ProjectProofBearingDialogueTurnV2Input
-): DialogueCognitiveShadowProjectionV2 {
+export function projectProofBearingDialogueTurn(
+  input: ProjectProofBearingDialogueTurnInput
+): DialogueCognitiveShadowProjection {
   const proof = input.result.entailment.proof;
   if (!proof.id || !proof.claimId || String(proof.claimId) !== String(input.result.entailment.claim.id)) {
     return notObserved("proof_identity_missing", { turnId: input.turnId });
@@ -107,7 +107,7 @@ export function projectProofBearingDialogueTurnV2(
     semanticRoleIds: typedRouteIds.semanticRoleIds,
     learnedFrameIds: typedRouteIds.learnedFrameIds
   }));
-  const referentByNodeId = new Map<string, DiscourseReferentV2>();
+  const referentByNodeId = new Map<string, DiscourseReferent>();
   for (const referent of referents) {
     for (const nodeId of referent.nodeIds) referentByNodeId.set(nodeId, referent);
   }
@@ -153,7 +153,7 @@ export function projectProofBearingDialogueTurnV2(
       scopeIds: sourceVersionIds
     }];
   });
-  const observation = createDiscourseTurnObservationV2({
+  const observation = createDiscourseTurnObservation({
     conversationId: input.conversationId,
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     turnId: input.turnId,
@@ -166,8 +166,8 @@ export function projectProofBearingDialogueTurnV2(
     scopeIds: canonicalIds(referents.flatMap(referent => referent.sourceVersionIds)),
     mentions: mentionDrafts
   }, input.hasher);
-  const routeSignals: DiscourseRouteSignalV2[] = [];
-  const provenanceBindings: DiscourseProvenanceBindingV2[] = [];
+  const routeSignals: DiscourseRouteSignal[] = [];
+  const provenanceBindings: DiscourseProvenanceBinding[] = [];
   for (const mention of observation.mentions) {
     for (const referentId of mention.candidateReferentIds) {
       const referent = referents.find(candidate => candidate.id === referentId);
@@ -185,7 +185,7 @@ export function projectProofBearingDialogueTurnV2(
         contradictionPressure: referent.contradictionMass,
         scopeFit: clamp01(sourceVersionIds.length / Math.max(1, mention.scopeIds.length))
       });
-      provenanceBindings.push(createDiscourseProvenanceBindingV2({
+      provenanceBindings.push(createDiscourseProvenanceBinding({
         observationId: observation.id,
         mentionId: mention.id,
         referentId: referent.id,
@@ -221,7 +221,7 @@ export function projectProofBearingDialogueTurnV2(
   };
 }
 
-function selectedProofEvidenceIds(result: ProofBearingDialogueTurnResultV2): string[] {
+function selectedProofEvidenceIds(result: ProofBearingDialogueTurnResult): string[] {
   const proofIds = result.entailment.proof.evidenceIds.map(String);
   const entailmentIds = result.entailment.evidenceIds.map(String);
   const resultIds = result.evidence.map(span => String(span.id));
@@ -239,15 +239,15 @@ function graphNodeReferent(input: {
   graphEdges: readonly GraphEdge[];
   graphHyperedges: GraphSlice["hyperedges"];
   selectedEvidenceSet: ReadonlySet<string>;
-  evidenceById: ReadonlyMap<string, ProofBearingDialogueTurnResultV2["evidence"][number]>;
-  result: ProofBearingDialogueTurnResultV2;
-  previous?: DiscourseReferentV2;
-  previousTopics: ReadonlyMap<string, DiscourseTopicV2>;
+  evidenceById: ReadonlyMap<string, ProofBearingDialogueTurnResult["evidence"][number]>;
+  result: ProofBearingDialogueTurnResult;
+  previous?: DiscourseReferent;
+  previousTopics: ReadonlyMap<string, DiscourseTopic>;
   turnId: string;
   turnIndex: number;
   semanticRoleIds: readonly string[];
   learnedFrameIds: readonly string[];
-}): DiscourseReferentV2 {
+}): DiscourseReferent {
   const nodeId = String(input.node.id);
   const evidenceIds = canonicalIds(input.node.evidenceIds.map(String).filter(id => input.selectedEvidenceSet.has(id)));
   const sourceVersionIds = canonicalIds(evidenceIds.map(id => String(input.evidenceById.get(id)?.sourceVersionId ?? "")));
@@ -303,11 +303,11 @@ function graphNodeReferent(input: {
 }
 
 function graphNodeTopic(input: {
-  referent: DiscourseReferentV2;
-  previous?: DiscourseTopicV2;
+  referent: DiscourseReferent;
+  previous?: DiscourseTopic;
   proofClaimId: string;
   turnIndex: number;
-}): DiscourseTopicV2 {
+}): DiscourseTopic {
   return {
     schema: "scce.discourse_topic.v2",
     id: input.referent.topicId,
@@ -323,8 +323,8 @@ function graphNodeTopic(input: {
   };
 }
 
-function mergeProjectedTopics(topics: readonly DiscourseTopicV2[]): DiscourseTopicV2[] {
-  const byId = new Map<string, DiscourseTopicV2>();
+function mergeProjectedTopics(topics: readonly DiscourseTopic[]): DiscourseTopic[] {
+  const byId = new Map<string, DiscourseTopic>();
   for (const topic of topics) {
     const previous = byId.get(topic.id);
     byId.set(topic.id, previous ? {
@@ -342,10 +342,10 @@ function mergeProjectedTopics(topics: readonly DiscourseTopicV2[]): DiscourseTop
 }
 
 function graphRouteCoherence(
-  referent: DiscourseReferentV2,
+  referent: DiscourseReferent,
   graphNodes: readonly GraphNode[],
   graphEdges: readonly GraphEdge[],
-  result: ProofBearingDialogueTurnResultV2
+  result: ProofBearingDialogueTurnResult
 ): number {
   const nodeIds = new Set(referent.nodeIds);
   return clamp01(Math.max(
@@ -357,8 +357,8 @@ function graphRouteCoherence(
   ));
 }
 
-function canonicalSlotBindings(bindings: DiscourseReferentV2["slotBindings"]): DiscourseReferentV2["slotBindings"] {
-  const bySlot = new Map<string, DiscourseReferentV2["slotBindings"][number]>();
+function canonicalSlotBindings(bindings: DiscourseReferent["slotBindings"]): DiscourseReferent["slotBindings"] {
+  const bySlot = new Map<string, DiscourseReferent["slotBindings"][number]>();
   for (const binding of bindings) {
     const previous = bySlot.get(binding.slotId);
     bySlot.set(binding.slotId, {
@@ -372,7 +372,7 @@ function canonicalSlotBindings(bindings: DiscourseReferentV2["slotBindings"]): D
 }
 
 /** Read only the kernel's typed requirement activations; never derive route IDs from surface text. */
-function typedDialogueRouteIds(result: ProofBearingDialogueTurnResultV2): { semanticRoleIds: string[]; learnedFrameIds: string[] } {
+function typedDialogueRouteIds(result: ProofBearingDialogueTurnResult): { semanticRoleIds: string[]; learnedFrameIds: string[] } {
   const field = result.requirementField && typeof result.requirementField === "object" && !Array.isArray(result.requirementField)
     ? result.requirementField as Record<string, unknown>
     : {};
@@ -395,9 +395,9 @@ function typedDialogueRouteIds(result: ProofBearingDialogueTurnResultV2): { sema
 }
 
 function notObserved(
-  reasonId: Extract<DialogueCognitiveShadowProjectionV2, { status: "not_observed" }>["reasonId"],
+  reasonId: Extract<DialogueCognitiveShadowProjection, { status: "not_observed" }>["reasonId"],
   audit: Record<string, JsonValue>
-): DialogueCognitiveShadowProjectionV2 {
+): DialogueCognitiveShadowProjection {
   return {
     schema: "scce.dialogue_cognitive_shadow_projection.v2",
     status: "not_observed",

@@ -48,12 +48,6 @@ describe("runtime acquisition reports who refused the network", () => {
     const planned = f.events.find(event => event.typeId === "RuntimeMotionPlanned");
     expect(JSON.stringify(planned?.payload)).toContain("SCCE_ALLOW_AUTOMATIC_WEB");
 
-    const deferred = await f.acquisition.runtimeMotionDeferredByDeadline({
-      requestText: "α β γ", episodeId: f.episodeId, requestedAuthority: "reasoned", trigger: "coherence_support_failure", connectorConfigured: true
-    });
-    expect(deferred.status).toBe("disabled_explicitly");
-    expect(deferred.disabled).toEqual(GATE);
-    expect(deferred.failures).not.toContain("owner-consent-refused");
   });
 
   it("still reports an owner decline as refused by the owner", async () => {

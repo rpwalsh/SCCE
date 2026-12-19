@@ -1,27 +1,27 @@
 import { describe, expect, it } from "vitest";
 import {
-  createDiscourseProvenanceBindingV2,
-  createDiscourseInterpretationAdjustmentV2,
-  createDiscourseTurnObservationV2,
+  createDiscourseProvenanceBinding,
+  createDiscourseInterpretationAdjustment,
+  createDiscourseTurnObservation,
   dialogueInterpretationAdjustmentsForConversation,
-  isDialogueCognitiveStateV2,
-  resolveDiscourseStateV2,
+  isDialogueCognitiveState,
+  resolveDiscourseState,
   userCorrectionFromOutcome,
   createInMemoryDialogueMemoryStore
 } from "../index.js";
 import {
-  applyDialogueInterpretationAdjustmentsV2,
+  applyDialogueInterpretationAdjustments,
   dialogueInterpretationAdjustmentsFromMetadata,
-  typedDialoguePreselectionV2
+  typedDialoguePreselection
 } from "../production-turn-runtime.js";
-import { createDialogueCognitiveMemoryV2 } from "../dialogue-cognitive-memory.js";
+import { createDialogueCognitiveMemory } from "../dialogue-cognitive-memory.js";
 import { createJudge } from "../judge.js";
 import { DEFAULT_POLICY } from "../safety.js";
 import { createHasher } from "../primitives.js";
 import type { EvidenceSpan, GraphSnapshot, JsonValue, TurnResult } from "../types.js";
 import type { CandidateField } from "../candidate.js";
 import type { ConversationOutcomeRecord } from "../storage.js";
-import type { DiscourseReferentV2, DiscourseTopicV2, DiscourseInterpretationAdjustmentV2 } from "../discourse-state.js";
+import type { DiscourseReferent, DiscourseTopic, DiscourseInterpretationAdjustment } from "../discourse-state.js";
 import type { TurnRequirementField } from "../turn-requirements.js";
 
 describe("causal dialogue interpretation feedback", () => {
@@ -114,18 +114,18 @@ describe("causal dialogue interpretation feedback", () => {
     const reloaded = createInMemoryDialogueMemoryStore({
       corrections: await durable.listUserCorrections!({ conversationId: outcome.conversationId })
     });
-    const adjustments = (await dialogueInterpretationAdjustmentsForConversation(reloaded, outcome.conversationId)) as DiscourseInterpretationAdjustmentV2[];
+    const adjustments = (await dialogueInterpretationAdjustmentsForConversation(reloaded, outcome.conversationId)) as DiscourseInterpretationAdjustment[];
     const persistedAdjustmentId = adjustments[0]!.id;
     // Persist the original ambiguous resolver state through the same durable
     // interaction-state contract used by production turns. A fresh memory
     // instance models a process restart; it must restore the typed referent
     // context before the equivalent later mention is resolved.
-    const cognitiveMemory = createDialogueCognitiveMemoryV2({
+    const cognitiveMemory = createDialogueCognitiveMemory({
       store: durable,
       hasher: createHasher()
     });
     await cognitiveMemory.persist(first.state, 12, null);
-    const coldState = await createDialogueCognitiveMemoryV2({
+    const coldState = await createDialogueCognitiveMemory({
       store: durable,
       hasher: createHasher()
     }).latest(outcome.conversationId);
@@ -137,7 +137,7 @@ describe("causal dialogue interpretation feedback", () => {
     // path and preserve the persisted adjustment identity for tracing.
     const restartedAdjustments = dialogueInterpretationAdjustmentsFromMetadata(undefined, undefined, adjustments);
     expect(restartedAdjustments.map(adjustment => adjustment.id)).toEqual([persistedAdjustmentId]);
-    const unrelatedLoadedAdjustment = createDiscourseInterpretationAdjustmentV2({
+    const unrelatedLoadedAdjustment = createDiscourseInterpretationAdjustment({
       semanticRoleIds: ["role.unrelated"],
       requestedSlotIds: ["slot.unrelated"],
       learnedFrameIds: ["frame.unrelated"],
@@ -220,11 +220,11 @@ describe("causal dialogue interpretation feedback", () => {
   });
 
   it("preserves correction recency when production metadata refreshes an existing adjustment", () => {
-    const earlier = createDiscourseInterpretationAdjustmentV2({
+    const earlier = createDiscourseInterpretationAdjustment({
       ...interpretationCorrection("referent.earlier"),
       correctionIds: ["correction.earlier"]
     });
-    const later = createDiscourseInterpretationAdjustmentV2({
+    const later = createDiscourseInterpretationAdjustment({
       ...interpretationCorrection("referent.later"),
       correctionIds: ["correction.later"]
     });
@@ -267,7 +267,7 @@ describe("causal dialogue interpretation feedback", () => {
       correctionText: "typed custom state hasher correction",
       interpretationCorrection: interpretationCorrection("referent.custom")
     });
-    const storedAdjustment = (adjustment.preferenceDeltaJson as Record<string, unknown>).interpretationAdjustment as DiscourseInterpretationAdjustmentV2;
+    const storedAdjustment = (adjustment.preferenceDeltaJson as Record<string, unknown>).interpretationAdjustment as DiscourseInterpretationAdjustment;
     const customStateHasher = {
       digestHex(input: string | Uint8Array) {
         return `custom.${createHasher().digestHex(input)}`;
@@ -276,7 +276,7 @@ describe("causal dialogue interpretation feedback", () => {
     const resolved = resolveTurn("mention.custom.hasher", 1, undefined, [storedAdjustment], undefined, customStateHasher);
 
     expect(resolved.state.interpretationAdjustments).toEqual([storedAdjustment]);
-    expect(isDialogueCognitiveStateV2(resolved.state, customStateHasher)).toBe(true);
+    expect(isDialogueCognitiveState(resolved.state, customStateHasher)).toBe(true);
   });
 });
 
@@ -309,8 +309,8 @@ function interpretationCorrection(preferredReferentId: string) {
 }
 
 function productionSelection(
-  previousState: ReturnType<typeof resolveDiscourseStateV2>["state"],
-  adjustments: readonly DiscourseInterpretationAdjustmentV2[],
+  previousState: ReturnType<typeof resolveDiscourseState>["state"],
+  adjustments: readonly DiscourseInterpretationAdjustment[],
   ids = { role: "role.event.argument", frame: "frame.event", slot: "slot.object", scope: "scope.local" }
 ) {
   const selectedEvidence = [evidence("evidence.a", "Source A proof.", ids.scope), evidence("evidence.b", "Source B proof.", ids.scope)];
@@ -339,7 +339,7 @@ function productionSelection(
     edges: [],
     hyperedges: []
   } as unknown as GraphSnapshot;
-  const preselection = typedDialoguePreselectionV2({
+  const preselection = typedDialoguePreselection({
     conversationId: "conversation.feedback",
     turnId: "turn.novel",
     turnIndex: 2,
@@ -361,7 +361,7 @@ function productionSelection(
     audit: {},
     scoreTrace: []
   };
-  const adjusted = applyDialogueInterpretationAdjustmentsV2({ field, candidates: preselection.candidates, adjustments });
+  const adjusted = applyDialogueInterpretationAdjustments({ field, candidates: preselection.candidates, adjustments });
   return {
     ...createJudge({ random: () => 0 }).select({ field: adjusted, policy: DEFAULT_POLICY, requestedAuthority: "factual", requirementField }),
     preselection
@@ -431,12 +431,12 @@ function graphNode(id: string, evidenceId: string) {
 function resolveTurn(
   mentionId: string,
   turnIndex: number,
-  previousState?: ReturnType<typeof resolveDiscourseStateV2>["state"],
-  interpretationAdjustments: Parameters<typeof resolveDiscourseStateV2>[0]["interpretationAdjustments"] = [],
+  previousState?: ReturnType<typeof resolveDiscourseState>["state"],
+  interpretationAdjustments: Parameters<typeof resolveDiscourseState>[0]["interpretationAdjustments"] = [],
   ids = { role: "role.event.argument", frame: "frame.event", slot: "slot.object", scope: "scope.local" },
   hasher = createHasher()
 ) {
-  const observation = createDiscourseTurnObservationV2({
+  const observation = createDiscourseTurnObservation({
     conversationId: "conversation.feedback",
     turnId: `turn.${mentionId}`,
     turnIndex,
@@ -464,7 +464,7 @@ function resolveTurn(
   }, hasher);
   const referents = [referent("referent.a", "node.a", "claim.a"), referent("referent.b", "node.b", "claim.b")];
   const topics = [topic("topic.a", "referent.a", "node.a", "claim.a"), topic("topic.b", "referent.b", "node.b", "claim.b")];
-  const provenanceBindings = referents.map(item => createDiscourseProvenanceBindingV2({
+  const provenanceBindings = referents.map(item => createDiscourseProvenanceBinding({
     observationId: observation.id,
     mentionId,
     referentId: item.id,
@@ -475,7 +475,7 @@ function resolveTurn(
     sourceVersionIds: item.sourceVersionIds,
     contradictionIds: []
   }, hasher));
-  return resolveDiscourseStateV2({
+  return resolveDiscourseState({
     observation,
     previousState,
     referents,
@@ -487,7 +487,7 @@ function resolveTurn(
   });
 }
 
-function referent(id: string, nodeId: string, claimId: string): DiscourseReferentV2 {
+function referent(id: string, nodeId: string, claimId: string): DiscourseReferent {
   return {
     schema: "scce.discourse_referent.v2",
     id,
@@ -512,7 +512,7 @@ function referent(id: string, nodeId: string, claimId: string): DiscourseReferen
   };
 }
 
-function topic(id: string, referentId: string, nodeId: string, claimId: string): DiscourseTopicV2 {
+function topic(id: string, referentId: string, nodeId: string, claimId: string): DiscourseTopic {
   return {
     schema: "scce.discourse_topic.v2",
     id,

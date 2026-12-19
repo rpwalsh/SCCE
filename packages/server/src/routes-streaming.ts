@@ -11,7 +11,7 @@ import { declineViewFromDetail } from "@scce/kernel";
 
 /** Split from routes.ts (item 74): routes-streaming. routes.ts is the facade; branch order and behavior unchanged. */
 import { isRecord } from "./routes-compact.js";
-import { ApiContext, INITIAL_VISIBLE_RESPONSE_DEADLINE_MS, RequestTiming, TurnProgress } from "./routes-context.js";
+import { ApiContext, RequestTiming, TurnProgress } from "./routes-context.js";
 import { dispatch } from "./routes-dispatch.js";
 import { domainHttpError, readBody } from "./routes-http.js";
 import { invalidateHydratedRuntimeReadiness, isRequestedAuthority, turnTargetLanguage } from "./routes-turn.js";
@@ -143,7 +143,6 @@ export async function streamTurnResponse(input: {
   res.flushHeaders();
   requestTiming.firstVisibleFrameMonotonicMs = performance.now();
   writeTurnStreamFrame(res, turnTaskWireFrame(task.frames[0]!, {
-    initialVisibleResponseDeadlineMs: INITIAL_VISIBLE_RESPONSE_DEADLINE_MS,
     elapsedMs: performance.now() - requestTiming.startedMonotonicMs,
     statusUrl: `/api/turn/task/${encodeURIComponent(task.taskId)}`,
     streamUrl: `/api/turn/task/${encodeURIComponent(task.taskId)}/stream`,

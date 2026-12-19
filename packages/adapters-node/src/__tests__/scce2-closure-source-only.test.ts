@@ -77,7 +77,7 @@ import {
   type TranslationAlignmentRecord,
   type WorkspaceStore
 } from "@scce/kernel";
-import { createScce2ToV3Importer } from "../scce2/scce2-to-v3-importer.js";
+import { createScce2Importer } from "../scce2/scce2-importer.js";
 import { routeEngineeringCorpusFixture } from "../engineering-corpus-folder.js";
 
 const closureMeaning = {
@@ -92,7 +92,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: "closure" });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure" });
 
       const beforeInspect = storage.snapshot();
       const inspection = await importer.inspect(root);
@@ -267,7 +267,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const clock = createClock({ fixedTime: 12500, stepMs: 1 }), hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: `closure-invalid-${fault}` });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-invalid" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-invalid" });
       await expect(importer.import(root, { now: clock.now() })).rejects.toThrow(/source construction/u);
       expect(storage.languagePatterns.some(isLanguageConstructionPattern)).toBe(false);
       expect((await storage.brainImports.active()).activeImportRunIds).toEqual([]);
@@ -280,7 +280,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const clock = createClock({ fixedTime: 12600, stepMs: 1 }), hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: "closure-unicode" });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-unicode" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-unicode" });
       await importer.import(fixture.root, { now: clock.now() });
       const source = storage.evidenceSpans.find(span => span.text === fixture.excerpt)!;
       expect(source).toBeDefined();
@@ -335,7 +335,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const clock = createClock({ fixedTime: 12700, stepMs: 1 }), hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: `closure-${fault}` });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-unicode" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-unicode" });
       await expect(importer.import(fixture.root, { now: clock.now() })).rejects.toThrow(/source construction/u);
       expect(storage.languagePatterns.some(isLanguageConstructionPattern)).toBe(false);
       expect((await storage.brainImports.active()).activeImportRunIds).toEqual([]);
@@ -351,7 +351,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: "closure-stop" });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-stop" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-stop" });
 
       const stopped = await importer.import(root, { now: clock.now(), stopFile });
       expect(stopped.stopped).toBe(true);
@@ -380,7 +380,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: "closure-activation-failpoint" });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-activation-failpoint" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-activation-failpoint" });
       const first = await importer.import(firstRoot, { now: clock.now() });
       const before = await storage.brainImports.active();
       expect(before.activeImportRunIds[0]).toBe(first.importRunId);
@@ -405,7 +405,7 @@ describe("SCCE2 bridge closure source-only loop", () => {
       const hasher = createHasher();
       const ids = createIdFactory({ clock, hasher, deterministicReplay: true, namespace: "closure-activation-replacement" });
       const storage = new MemoryScceStorage(hasher.digestHex);
-      const importer = createScce2ToV3Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-activation-replacement" });
+      const importer = createScce2Importer({ storage, clock, hasher, idFactory: ids, namespace: "closure-activation-replacement" });
       const first = await importer.import(firstRoot, { now: clock.now() });
       const second = await importer.import(secondRoot, { now: clock.now() });
 

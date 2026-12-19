@@ -7,7 +7,6 @@ import {
   createHasher,
   createIdFactory,
   createLanguageMemoryRuntime,
-  createDeterministicMouth,
   createMouth,
   createSemanticEntailmentEngine,
   featureSet
@@ -50,30 +49,19 @@ describe("one contract, one exit: every strategy that reaches a user carries the
     expect(jsonRecord(audit.surface).withheld).toBe(true);
   });
 
-  it("withholds the same surface on the deterministic strategy called directly, as the deadline path calls it", async () => {
-    const spoken = await speakDeterministic({ requestText: TUNGSTEN_REQUEST, selectedCandidate: terminalRuntimeMotionCandidate(TUNGSTEN_LEAK) });
-    expect(spoken.text).toBe("");
-    const audit = contractAudit(spoken);
-    expect(audit.strategyId).toBe(SURFACE_REALIZATION_STRATEGY_IDS.deterministic);
-    expect(jsonRecord(audit.commitments).licensed).toBe(false);
-  });
-
-  it("carries the contract's stage list on both strategies, whether or not a surface was emitted", async () => {
+  it("carries the contract's stage list whether or not a surface was emitted", async () => {
     const learned = await speak({ requestText: TUNGSTEN_REQUEST });
-    const deterministic = await speakDeterministic({ requestText: TUNGSTEN_REQUEST });
     const stages = Object.values(SURFACE_CONTRACT_STAGE_IDS);
-    for (const spoken of [learned, deterministic]) {
-      const audit = contractAudit(spoken);
-      expect(audit.schema).toBe("scce.mouth.surface_contract.v1");
-      expect(audit.stages).toEqual(stages);
-      expect(jsonRecord(audit.authority).classId).toBeTruthy();
-    }
-    expect(contractAudit(learned).strategyId).toBe(SURFACE_REALIZATION_STRATEGY_IDS.learned);
+    const audit = contractAudit(learned);
+    expect(audit.schema).toBe("scce.mouth.surface_contract.v1");
+    expect(audit.stages).toEqual(stages);
+    expect(jsonRecord(audit.authority).classId).toBeTruthy();
+    expect(audit.strategyId).toBe(SURFACE_REALIZATION_STRATEGY_IDS.learned);
   });
 
-  it("says plainly that the deterministic strategy ran no round trip, rather than reporting a pass it never earned", async () => {
-    const deterministic = await speakDeterministic({ requestText: TUNGSTEN_REQUEST, selectedCandidate: terminalRuntimeMotionCandidate(TUNGSTEN_LEAK) });
-    const roundTrip = jsonRecord(contractAudit(deterministic).roundTrip);
+  it("says plainly when no round trip ran, rather than reporting a pass it never earned", async () => {
+    const spoken = await speak({ requestText: TUNGSTEN_REQUEST, selectedCandidate: terminalRuntimeMotionCandidate(TUNGSTEN_LEAK) });
+    const roundTrip = jsonRecord(contractAudit(spoken).roundTrip);
     expect(roundTrip.applied).toBe(false);
     expect(roundTrip.reason).toBe("no-intended-semantics-for-this-strategy");
   });
@@ -82,13 +70,13 @@ describe("one contract, one exit: every strategy that reaches a user carries the
   // 21 live turns no unit ever carried commitment.authority.form, so every `licensed` verdict there was reached
   // without being able to tell this language's form from its content. The audit now says which it was.
   it("reports whether the resident language could name a closed class at all", async () => {
-    const spoken = await speakDeterministic({ requestText: TUNGSTEN_REQUEST, selectedCandidate: terminalRuntimeMotionCandidate(TUNGSTEN_LEAK) });
+    const spoken = await speak({ requestText: TUNGSTEN_REQUEST, selectedCandidate: terminalRuntimeMotionCandidate(TUNGSTEN_LEAK) });
     expect(jsonRecord(contractAudit(spoken).commitments)).toHaveProperty("closedClassMeasured");
   });
 
   it("still speaks a motion surface every unit of which the turn itself holds", async () => {
     const requestText = "What controls Pump Alpha?";
-    const spoken = await speakDeterministic({ requestText, selectedCandidate: terminalRuntimeMotionCandidate("Pump Alpha") });
+    const spoken = await speak({ requestText, selectedCandidate: terminalRuntimeMotionCandidate("Pump Alpha") });
     expect(spoken.text.toLocaleLowerCase()).toContain("pump alpha");
     const audit = contractAudit(spoken);
     expect(jsonRecord(audit.commitments).licensed).toBe(true);
@@ -151,10 +139,6 @@ async function speak(input: { requestText: string; selectedCandidate?: Candidate
     correctionMemory: createCorrectionMemory({ idFactory: ids, hasher }),
     hashText: text => hasher.digestHex(text)
   }).speak(speakInput(input));
-}
-
-async function speakDeterministic(input: { requestText: string; selectedCandidate?: CandidateSurface }): Promise<SpokenOutput> {
-  return createDeterministicMouth({ hashText: text => hasher.digestHex(text) }).speak(speakInput(input));
 }
 
 /** The exact shape isTerminalNonAssertiveRuntimeMotionCandidate accepts, so the real shortcut is the path taken. */

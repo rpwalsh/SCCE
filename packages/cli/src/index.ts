@@ -22,7 +22,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BULK_LOAD_DEFERRABLE_TABLES, backupBrain, doctorBrain, restoreBrain, verifyBrainBackup, compileCrossLingualTranslationSeeds, ingestStageTracer, knownLanguageFromBrain, transcribeImageFile, recallScript, rememberScript, ingestTranscribedImage, visualPageSourceTrust, acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, completeInitialSourceBrainFromGutenbergReport, completeInitialSourceBrainFromOssReport, deferBulkLoadIndexes, deferredBulkLoadIndexes, buildScce2BrainShardIndex, createHydrationPlan, createNodeRuntime, inspectHydrationRecords, fitRelationPotentialFromGraph, runEvaluationReleaseGate, proposeSelfRewrite, createScce2ToV3Importer, createWikipediaV3Ingestor, createWorkspaceRuntime, dryRunDeveloperRepoPlan, dryRunEngineeringCorpusIngest, fullyVerifyEventLedger, graphDeveloperRepo, importHydrationPlan, inspectDeveloperRepo, inspectEngineeringCorpusFolder, inspectHydrationStatus, inspectV2Artifacts, inspectV2GraphShard, inspectV2Ngram, inspectV2Profile, inspectV2Stream, inspectV2StreamTopic, inspectV2Topic, parseRepoDiagnosticsFixture, readScceRuntimeConfig, routeEngineeringCorpusFixture, scanLanguageControlHygiene, trainDialogueCorpus, trainGutenbergCorpus, trainOssCorpus, trainStoredCorpusConstructions, effectiveNgramShardChars, verifiedCompilerPlansForTurn, type WikipediaV3IngestStatus, type WorkspaceRuntimeOptions } from "@scce/adapters-node";
+import { BULK_LOAD_DEFERRABLE_TABLES, backupBrain, doctorBrain, restoreBrain, verifyBrainBackup, compileCrossLingualTranslationSeeds, ingestStageTracer, knownLanguageFromBrain, transcribeImageFile, recallScript, rememberScript, ingestTranscribedImage, visualPageSourceTrust, acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, completeInitialSourceBrainFromGutenbergReport, completeInitialSourceBrainFromOssReport, deferBulkLoadIndexes, deferredBulkLoadIndexes, buildScce2BrainShardIndex, createHydrationPlan, createNodeRuntime, inspectHydrationRecords, fitRelationPotentialFromGraph, runEvaluationReleaseGate, proposeSelfRewrite, createScce2Importer, createWikipediaIngestor, createWorkspaceRuntime, dryRunDeveloperRepoPlan, dryRunEngineeringCorpusIngest, fullyVerifyEventLedger, graphDeveloperRepo, importHydrationPlan, inspectDeveloperRepo, inspectEngineeringCorpusFolder, inspectHydrationStatus, inspectV2Artifacts, inspectV2GraphShard, inspectV2Ngram, inspectV2Profile, inspectV2Stream, inspectV2StreamTopic, inspectV2Topic, parseRepoDiagnosticsFixture, readScceRuntimeConfig, routeEngineeringCorpusFixture, scanLanguageControlHygiene, trainDialogueCorpus, trainGutenbergCorpus, trainOssCorpus, trainStoredCorpusConstructions, effectiveNgramShardChars, verifiedCompilerPlansForTurn, type WikipediaIngestStatus, type WorkspaceRuntimeOptions } from "@scce/adapters-node";
 import type { BenchmarkInput, InspectionTarget, WorkspaceReportRecord } from "@scce/kernel";
 import { ossCorpusTrainOptionsFrom, parseCorpusTrainOptions, storedCorpusTrainOptionsFrom } from "./corpus-train-options.js";
 import { parseScce2ImportOptions, parseScce2InspectOptions } from "./scce2-options.js";
@@ -34,7 +34,7 @@ import {
   evaluateFtrlHeldOut,
   fitFtrlCalibration,
   FTRL_GRAPH_NODE_RANK_TASK_CLASS,
-  RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
+  RETRIEVAL_RANK_FEATURE_SCHEMA,
   type SparseRankingCheckpoint
 } from "@scce/kernel";
 
@@ -323,15 +323,12 @@ async function main(): Promise<void> {
             }, workspaceTurn.codingRequest.rootPath, parseWorkspaceOptions(workspaceTurn.codingRequest.workspaceOptionArgs))
             : undefined;
           const workspacePlans = workspaceCoding ? verifiedCompilerPlansForTurn(workspaceCoding) : [];
-          const turnStartedMonotonicMs = performance.now();
           const turnInput = {
             text,
             metadata: {
               runtimePath: { hydratedRuntime: true, serverPath: false, sourceOnlySimulation: false },
               runtime: {
-                workspacePlans: workspacePlans.map(plan => toJsonValue(plan)),
-                // Owner contract: a hard 10s cap per turn, degraded at stage boundaries rather than killed.
-                deadline: { schema: "scce.runtime_deadline.v1", clock: "node.performance.v1", budgetMs: 10_000, responseReserveMs: 1_000, startedMonotonicMs: turnStartedMonotonicMs, deadlineMonotonicMs: turnStartedMonotonicMs + 10_000, computeDeadlineMonotonicMs: turnStartedMonotonicMs + 9_000 }
+                workspacePlans: workspacePlans.map(plan => toJsonValue(plan))
               },
               activeBrainVersion: active.activeBrainVersion,
               activeImportRunIds: active.activeImportRunIds,
@@ -469,7 +466,7 @@ async function ingestWiki(configPath: string, config: Awaited<ReturnType<typeof 
     finishPending: options.finishPending === true,
     resume: !options.fresh && options.resume !== false
   })}\n`);
-  const ingestor = createWikipediaV3Ingestor({ storage: runtime.storage, config });
+  const ingestor = createWikipediaIngestor({ storage: runtime.storage, config });
   if (options.statusPath) await mkdir(path.dirname(options.statusPath), { recursive: true });
   const result = await withWikiIngestCancellation(signal => ingestor.ingest({
     dumpPath: path.resolve(target),
@@ -506,7 +503,7 @@ async function ingestWikiFirehose(configPath: string, config: Awaited<ReturnType
         childHeapMb: firehose.childHeapMb, target, flags: childFlags });
       process.stdout.write(`\n[scce wiki firehose] segment ${segment} starting: node ${nodeArgs.join(" ")}\n`);
       const code = await runChild(nodeArgs);
-      const status = await readJson<WikipediaV3IngestStatus>(paths.statusPath);
+      const status = await readJson<WikipediaIngestStatus>(paths.statusPath);
       if (code !== 0) {
         const failedStatus = wikiChildFailureStatus(status, code, Date.now());
         if (failedStatus) await writeJsonReplacing(paths.statusPath, failedStatus);
@@ -544,7 +541,7 @@ async function ingestWikiStatus(config: Awaited<ReturnType<typeof readScceRuntim
   await mkdir(paths.root, { recursive: true });
   if (options.clearStop && existsSync(paths.stopFile)) await unlink(paths.stopFile);
   if (options.stop) await writeJsonReplacing(paths.stopFile, { requestedAt: Date.now(), requestedByPid: process.pid });
-  const status = await readJson<WikipediaV3IngestStatus>(paths.statusPath);
+  const status = await readJson<WikipediaIngestStatus>(paths.statusPath);
   const lock = await readJson<{ pid?: number; target?: string; statusPath?: string; startedAt?: number }>(paths.lockPath);
   const running = processIsAlive(lock?.pid) || processIsAlive(status?.pid);
   printJson({ running, stopRequested: existsSync(paths.stopFile), statusPath: paths.statusPath, lockPath: paths.lockPath, stopFile: paths.stopFile, status, lock });
@@ -580,7 +577,7 @@ async function scce2(runtime: ReturnType<typeof createNodeRuntime>, args: string
       process.exitCode = 1;
       return;
     }
-    const importer = createScce2ToV3Importer({ storage: runtime.storage });
+    const importer = createScce2Importer({ storage: runtime.storage });
     printJson(await importer.import(path.resolve(target), {
       ...options,
       onStatus: options.statusPath ? status => writeJsonReplacing(options.statusPath!, status) : undefined
@@ -1610,7 +1607,7 @@ async function ranker(runtime: ReturnType<typeof createNodeRuntime>, args: strin
   const sub = args[0];
   const rest = args.slice(1);
   const taskClass = flagValue(rest, "--task-class=") ?? FTRL_GRAPH_NODE_RANK_TASK_CLASS;
-  const featureSchemaId = RETRIEVAL_RANK_FEATURE_SCHEMA_V1;
+  const featureSchemaId = RETRIEVAL_RANK_FEATURE_SCHEMA;
   const store = runtime.storage.sparseRanking;
   const comparisons = runtime.storage.sparseRankingComparisons;
   if (!store) return usage("no sparseRanking model store configured on this runtime");

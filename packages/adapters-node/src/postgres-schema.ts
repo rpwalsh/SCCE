@@ -337,6 +337,9 @@ function propositionMetadataDietStatements(q: string): string[] {
   return [`DO $scce_proposition_metadata_diet$
   BEGIN
     IF NOT EXISTS (SELECT 1 FROM ${q}.storage_meta WHERE key='proposition_metadata_diet') THEN
+      -- Set-based: aggregate each node's distinct evidence source once.
+      -- The correlated-subquery form re-scanned associations per node and
+      -- did not finish on a 1,451-article proof brain in 15 minutes.
       UPDATE ${q}.graph_nodes node
       SET metadata_json = node.metadata_json
         - CASE WHEN jsonb_typeof(node.representation_json->'predicate')='string'
@@ -346,14 +349,31 @@ function propositionMetadataDietStatements(q: string): string[] {
                 AND node.metadata_json->'constraints'=to_jsonb(jsonb_array_length(node.representation_json->'constraints'))
                THEN 'constraints' ELSE '' END
         - CASE WHEN node.metadata_json ? 'sourceVersionId'
-                AND (SELECT COUNT(DISTINCT evidence.source_version_id)=1
-                       AND MIN(evidence.source_version_id)=node.metadata_json->>'sourceVersionId'
-                     FROM ${q}.graph_evidence_associations association
-                     JOIN ${q}.evidence_spans evidence ON evidence.surrogate_key=association.evidence_key
-                     WHERE association.entity_kind=1 AND association.entity_key=node.surrogate_key)
+                AND single_source.source_version_id=node.metadata_json->>'sourceVersionId'
                THEN 'sourceVersionId' ELSE '' END
-      WHERE node.representation_json->>'schema'='scce.proposition_node.v1'
+      FROM (
+        SELECT association.entity_key,
+               MIN(evidence.source_version_id) AS source_version_id
+        FROM ${q}.graph_evidence_associations association
+        JOIN ${q}.evidence_spans evidence ON evidence.surrogate_key=association.evidence_key
+        WHERE association.entity_kind=1
+        GROUP BY association.entity_key
+        HAVING COUNT(DISTINCT evidence.source_version_id)=1
+      ) single_source
+      WHERE single_source.entity_key=node.surrogate_key
+        AND node.representation_json->>'schema'='scce.proposition_node.v1'
         AND node.metadata_json ?| ARRAY['predicate','constraints','sourceVersionId'];
+      -- Nodes with no single evidence source still get predicate/constraints stripped.
+      UPDATE ${q}.graph_nodes node
+      SET metadata_json = node.metadata_json
+        - CASE WHEN jsonb_typeof(node.representation_json->'predicate')='string'
+                AND node.metadata_json->'predicate'=node.representation_json->'predicate'
+               THEN 'predicate' ELSE '' END
+        - CASE WHEN jsonb_typeof(node.representation_json->'constraints')='array'
+                AND node.metadata_json->'constraints'=to_jsonb(jsonb_array_length(node.representation_json->'constraints'))
+               THEN 'constraints' ELSE '' END
+      WHERE node.representation_json->>'schema'='scce.proposition_node.v1'
+        AND node.metadata_json ?| ARRAY['predicate','constraints'];
       INSERT INTO ${q}.storage_meta(key,value_json,updated_at)
       VALUES('proposition_metadata_diet','{"schema":"scce.proposition_metadata_diet.v1"}'::jsonb,NOW())
       ON CONFLICT(key) DO NOTHING;

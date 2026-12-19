@@ -65,7 +65,7 @@ function makeCondition(conditionId) {
     lexicalOnly: conditionId === "lexical_only",
     disableLearnedSemantics: conditionId === "lexical_only",
     disableSupportEngine: conditionId === "no_support_engine",
-    deterministicMouth: conditionId === "deterministic_mouth",
+    disableLearnedMouth: conditionId === "no_learned_mouth",
     disableLanguageMemory: conditionId === "no_language_memory",
     disableIncrementalLearning: conditionId === "no_incremental_learning",
     disableShardRouter: conditionId === "no_shard_router"
@@ -83,7 +83,7 @@ function makeCondition(conditionId) {
     ["disableGraph", "graph"],
     ["disableLearnedSemantics", "learned-semantics"],
     ["disableSupportEngine", "support-engine"],
-    ["deterministicMouth", "learned-mouth"],
+    ["disableLearnedMouth", "learned-mouth"],
     ["disableLanguageMemory", "language-memory"],
     ["disableIncrementalLearning", "incremental-learning"],
     ["disableShardRouter", "shard-router"]

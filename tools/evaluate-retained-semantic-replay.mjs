@@ -6,8 +6,8 @@ import { constructionSourceExampleStorageJson as exactJson } from "../packages/k
 import { createHasher } from "../packages/kernel/dist/primitives.js";
 import { lexicalSurfaceSymbols, sentenceSegments } from "../packages/kernel/dist/semantic-induction-factors.js";
 import { compileRelationHypothesisModel, inferRelationHypotheses } from "../packages/kernel/dist/relation-hypothesis.js";
-import { compileSemanticRelationReplayV2, replaySemanticRelationsFromTrainingV2 }
-  from "../packages/kernel/dist/semantic-relation-replay-v2.js";
+import { compileSemanticRelationReplay, replaySemanticRelationsFromTraining }
+  from "../packages/kernel/dist/semantic-relation-replay.js";
 
 const args = Object.fromEntries(process.argv.slice(2).map(raw => {
   const [key, ...rest] = raw.replace(/^--/u, "").split("="); return [key, rest.join("=")];
@@ -64,8 +64,8 @@ try {
     FROM ${storage.table("evidence_spans")} WHERE lower(source_title)=lower($1) ORDER BY char_start LIMIT 1`, [title]))[0];
   if (!evidence) throw Error(`target evidence unavailable: ${title}`);
   const target = targetFactors(evidence);
-  const plan = compileSemanticRelationReplayV2({ factors: training, hasher });
-  const result = replaySemanticRelationsFromTrainingV2({ trainingFactors: training, targetFactors: target, hasher });
+  const plan = compileSemanticRelationReplay({ factors: training, hasher });
+  const result = replaySemanticRelationsFromTraining({ trainingFactors: training, targetFactors: target, hasher });
   const originalModel = compileRelationHypothesisModel({ hasher, observations: training.sentences.map(row => ({
     sourceId: training.documents[row.documentIndex].sourceId, symbols: row.symbols,
     evidenceIds: training.documents[row.documentIndex].evidenceIds

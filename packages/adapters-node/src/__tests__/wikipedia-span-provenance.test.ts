@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
 import { spanProvenanceMetadata, WIKI_PAGE_STRUCTURE_KEYS } from "../wikipedia.js";
-import { stampEvidence } from "../wikipedia-v3-ingestor.js";
+import { stampEvidence } from "../wikipedia-ingestor.js";
 
 const page = {
   sourceSystem: "wikipedia",
