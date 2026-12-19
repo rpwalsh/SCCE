@@ -6,14 +6,14 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { assertHydratedRuntimeReady, collectRepoFilesForCognition, createWorkspaceRuntime, executeWorkspacePatchTransaction, verifiedCompilerPlansForTurn, type StructuredPatchValidationPolicy, type StructuredPatchValidationProvider } from "@scce/adapters-node";
 import type { BenchmarkInput, ConversationTurnRecord, DialogueInterpretationCorrectionInput, EventLedger, GraphSlice, JsonValue, OwnerInput, RequestedAuthority, TrainInput, TurnResult } from "@scce/kernel";
-import { createProgramBehaviorValidationLedger, buildCognitiveCreditRecord, cognitiveCreditObservations, type CognitiveCreditRecord, CALIBRATION_IDS, COGNITIVE_CREDIT_SCHEMA, persistCreativeContinuationOffer, creativeContinuationDecisionFromJson, summarizeForTrace, createFrontierBroadCapabilityTasks, FRONTIER_BROAD_CAPABILITY_SUITE_ID, CALIBRATION_TASK_CLASS_IDS, buildDiscourseObjectState, buildTurnDialogueBridge, measureRequestCorpusSubject, createClock, createDialogueCognitiveMemory, createHasher, dialogueOutcomeMemoryForConversation, dialogueInterpretationAdjustmentsForConversation, latestDialoguePragmaticsFromMemory, latestDialogueStyleProfile, persistDialogueTurn, projectProofBearingDialogueTurn, resolveDiscourseState, toJsonValue, traceEvent, withheldSurfaceForTurn } from "@scce/kernel";
+import { createProgramBehaviorValidationLedger, buildCognitiveCreditRecord, cognitiveCreditObservations, type CognitiveCreditRecord, CALIBRATION_IDS, COGNITIVE_CREDIT_SCHEMA, persistCreativeContinuationOffer, creativeContinuationDecisionFromJson, summarizeForTrace, createFrontierBroadCapabilityTasks, FRONTIER_BROAD_CAPABILITY_SUITE_ID, CALIBRATION_TASK_CLASS_IDS, buildDiscourseObjectState, buildTurnDialogueBridge, measureRequestCorpusSubject, createClock, createDialogueCognitiveMemory, createHasher, dialogueOutcomeMemoryForConversation, dialogueInterpretationAdjustmentsForConversation, latestDialoguePragmaticsFromMemory, latestDialogueStyleProfile, persistDialogueTurn, toJsonValue, traceEvent, withheldSurfaceForTurn } from "@scce/kernel";
 import { resolveWorkspaceActionContext } from "@scce/adapters-node";
 import { programResponseReadiness } from "./program-response-readiness.js";
 import { HttpError } from "./http-error.js";
 
 /** Split from routes.ts (item 74): routes-turn. routes.ts is the facade; branch order and behavior unchanged. */
 import { compactTurnDialogue, compactTurnResult, isRecord, optionalStringArray, previewText, stringArray, turnAnswerHasSpeech, uniqueServerStrings } from "./routes-compact.js";
-import { ApiContext, DialogueShadowPersistence, HYDRATED_RUNTIME_READY_TTL_MS, HydratedRuntimeMarker, RequestTiming, ScceTraceHandle, TurnPersistence, calibrationModelsCache, dialoguePersistenceTails, hydratedRuntimeEpochByStorage, hydratedRuntimeReadyByStorage } from "./routes-context.js";
+import { ApiContext, HYDRATED_RUNTIME_READY_TTL_MS, HydratedRuntimeMarker, RequestTiming, ScceTraceHandle, TurnPersistence, calibrationModelsCache, dialoguePersistenceTails, hydratedRuntimeEpochByStorage, hydratedRuntimeReadyByStorage } from "./routes-context.js";
 import { json, jsonRecord } from "./routes-http.js";
 import { boundedBoolean, boundedNumber, boundedString, boundedStringArray, validateJsonValue } from "./routes-validate.js";
 import { WORKSPACE_CODING_PATCH_PLAN_REQUEST_SCHEMA, WorkspacePatchApiResponse, awaitDialoguePersistence, executeWorkspaceCodingTurnPlan, parseTurnWorkspaceCodingRequest, planWorkspaceCodingPatchApiRequest, resolveWorkspacePatchValidationPolicy, workspaceCodingInputForProgramGraph, workspaceCodingPlanInput, workspacePatchValidationApprovalBinding } from "./routes-workspace-patch.js";
@@ -319,19 +319,11 @@ export async function executeApplicationTurn(
         const persistenceStarted = Date.now();
         const timing: Record<string, number> = {};
         const timed = <T>(step: string, work: Promise<T>): Promise<T> => work.then(value => { timing[step] = Date.now() - persistenceStarted; return value; });
-        const [, cognitiveShadow, storedSession, creativeOffer] = await Promise.all([
+        const [, storedSession, creativeOffer] = await Promise.all([
           timed("dialogueTurnMs", persistDialogueTurn({
             store: context.runtime.storage.dialogueMemory,
             result: dialogue.pragmatics,
             answerGraphHash: dialogue.answerGraphHash,
-            now: Date.now()
-          })),
-          timed("cognitiveShadowMs", persistDialogueCognitiveShadow({
-            context,
-            conversationId,
-            sessionId,
-            requestText: turn.text,
-            result,
             now: Date.now()
           })),
           timed("sessionPairMs", sessionId
@@ -350,7 +342,6 @@ export async function executeApplicationTurn(
           timed("cognitiveCreditMs", persistCognitiveCredit(context, creditRecord))
         ]);
         return {
-          cognitiveShadow,
           timing,
           ...(creativeOffer ? { creativeOfferId: creativeOffer.id } : {}),
           ...(storedSession === undefined ? {} : { sessionAudit: storedSession })
@@ -677,18 +668,18 @@ export async function drainDeferredDialoguePersistence(): Promise<{ drainedConve
   return { drainedConversations };
 }
 
+export function writeDeferredPersistenceError(error: string): void {
+  process.stderr.write(`SCCE deferred dialogue persistence failed: ${String(summarizeForTrace(error, 2000))}\n`);
+}
+
 export function observeDeferredDialoguePersistence(trace: ScceTraceHandle, persistence: Promise<TurnPersistence>): void {
   void persistence.then(persisted => {
-    const cognitiveShadow = persisted.cognitiveShadow;
     traceEvent(trace, {
       stage: "dialogue.persistence.completed",
       label: "api.turn.dialogue",
-      counts: { queued: 0, persisted: cognitiveShadow.counts.persisted ?? 0, ...persisted.timing },
-      support: { status: cognitiveShadow.warning ? "completed_with_warning" : "completed", mode: "deferred_ordered" },
-      ...(cognitiveShadow.warning ? { warnings: [cognitiveShadow.warning] } : {})
+      counts: { queued: 0, ...persisted.timing },
+      support: { status: "completed", mode: "deferred_ordered" }
     });
-    traceDialogueShadow(trace, cognitiveShadow);
-    if (cognitiveShadow.warning) writeDeferredPersistenceError(cognitiveShadow.warning);
   }, error => {
     const warning = error instanceof Error ? error.stack ?? error.message : String(error);
     traceEvent(trace, {
@@ -700,146 +691,6 @@ export function observeDeferredDialoguePersistence(trace: ScceTraceHandle, persi
     });
     writeDeferredPersistenceError(warning);
   });
-}
-
-export function traceDialogueShadow(trace: ScceTraceHandle, cognitiveShadow: DialogueShadowPersistence): void {
-  traceEvent(trace, {
-    stage: "dialogue.shadow",
-    label: "api.turn.discourse-v2",
-    counts: cognitiveShadow.counts,
-    support: cognitiveShadow.support,
-    ...(cognitiveShadow.warning ? { warnings: [cognitiveShadow.warning] } : {})
-  });
-}
-
-export function writeDeferredPersistenceError(error: string): void {
-  process.stderr.write(`SCCE deferred dialogue persistence failed: ${String(summarizeForTrace(error, 2000))}\n`);
-}
-
-export async function persistDialogueCognitiveShadow(input: {
-  context: ApiContext;
-  conversationId: string;
-  sessionId?: string;
-  requestText: string;
-  result: TurnResult;
-  now: number;
-}): Promise<{ counts: Record<string, number>; support: Record<string, unknown>; warning?: string }> {
-  try {
-    const hasher = createHasher();
-    const memory = createDialogueCognitiveMemory({
-      store: input.context.runtime.storage.dialogueMemory,
-      hasher
-    });
-    // Elapsed ms at each phase: this deferred work coincided with 6 s stalls in unrelated turns.
-    const phaseStarted = Date.now();
-    const phases: Record<string, number> = {};
-    const phase = (step: string) => { phases[step] = Date.now() - phaseStarted; };
-    const previousState = await memory.latest(input.conversationId);
-    phase("latestMs");
-    // The production kernel persists this exact proof-bearing resolver state
-    // before returning the turn. The API shadow is retained for adapters and
-    // test kernels that do not own the production runtime, but must not write
-    // a second state for the same turn (which would advance the durable head
-    // without a new observation and make a restart restore the wrong index).
-    if (previousState?.turnId === String(input.result.episodeId)) {
-      return {
-        counts: { persisted: 0, alreadyPersisted: 1, ...phases },
-        support: {
-          schema: "scce.dialogue_cognitive_shadow_projection.v2",
-          status: "already_persisted",
-          stateId: previousState.id,
-          turnIndex: previousState.turnIndex,
-          queryConcatenationUsed: false
-        }
-      };
-    }
-    const interpretationAdjustments = await dialogueInterpretationAdjustmentsForConversation(
-      input.context.runtime.storage.dialogueMemory,
-      input.conversationId
-    );
-    phase("interpretationFeedbackMs");
-    const proofEvidenceIds = uniqueServerStrings(input.result.entailment.proof.evidenceIds.map(String));
-    const graph: GraphSlice = proofEvidenceIds.length
-      ? await input.context.runtime.storage.graph.getSlice({
-        evidenceIds: input.result.entailment.proof.evidenceIds,
-        radius: 1,
-        limitNodes: 128,
-        limitEdges: 256,
-        allowLatestFallback: false
-      })
-      : { nodes: [], edges: [], hyperedges: [], bounded: true, query: { evidenceIds: [] } };
-    phase("sliceMs");
-    const projection = projectProofBearingDialogueTurn({
-      conversationId: input.conversationId,
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      turnId: String(input.result.episodeId),
-      turnIndex: (previousState?.turnIndex ?? 0) + 1,
-      roleId: "session.role.owner",
-      surfaceHash: hasher.digestHex(input.requestText),
-      result: input.result,
-      graph,
-      previousState,
-      hasher
-    });
-    phase("projectMs");
-    if (projection.status === "not_observed") {
-      return {
-        counts: { evidence: proofEvidenceIds.length, graphNodes: graph.nodes.length, persisted: 0, ...phases },
-        support: {
-          schema: projection.schema,
-          status: projection.status,
-          reasonId: projection.reasonId,
-          queryConcatenationUsed: false
-        }
-      };
-    }
-    const resolution = resolveDiscourseState({
-      observation: projection.observation,
-      previousState,
-      referents: projection.referents,
-      topics: projection.topics,
-      routeSignals: projection.routeSignals,
-      provenanceBindings: projection.provenanceBindings,
-      interpretationAdjustments,
-      hasher
-    });
-    phase("resolveMs");
-    const persistence = await memory.persist(resolution.state, input.now, previousState ?? null);
-    phase("persistMs");
-    return {
-      counts: {
-        evidence: proofEvidenceIds.length,
-        graphNodes: graph.nodes.length,
-        mentions: projection.observation.mentions.length,
-        routeSignals: projection.routeSignals.length,
-        interpretationAdjustments: interpretationAdjustments.length,
-        persisted: persistence.result.stored ? 1 : 0,
-        ...phases
-      },
-      support: {
-        schema: projection.schema,
-        status: persistence.result.stored ? "persisted" : "persistence_conflict",
-        stateId: resolution.state.id,
-        turnIndex: resolution.state.turnIndex,
-        expectedStateId: previousState?.id ?? null,
-        expectedTurnIndex: previousState?.turnIndex ?? null,
-        currentStateId: persistence.result.currentStateId,
-        currentTurnIndex: persistence.result.currentTurnIndex,
-        persistenceReason: persistence.result.reason,
-        queryConcatenationUsed: false
-      }
-    };
-  } catch (error) {
-    return {
-      counts: { persisted: 0 },
-      support: {
-        schema: "scce.dialogue_cognitive_shadow_projection.v2",
-        status: "shadow_error",
-        queryConcatenationUsed: false
-      },
-      warning: error instanceof Error ? error.message : String(error)
-    };
-  }
 }
 
 export async function persistConversationTurnPair(context: ApiContext, sessionId: string, turn: OwnerInput, result: TurnResult): Promise<JsonValue> {

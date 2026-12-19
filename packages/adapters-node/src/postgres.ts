@@ -186,18 +186,12 @@ import {
   type ExecutiveEpisodeId,
   type ExecutiveEvent,
   type ExecutiveEventJournal,
-  type SparseRankingCheckpoint,
-  type SparseRankingModelLifecycle,
-  type SparseRankingModelStore,
   type RelationPotentialModelStore,
   type RelationPotentialArtifactRecord,
   type RelationPotentialModel,
   type RelationPotentialValidation,
   assertPromotableRelationPotentialArtifact,
   assertValidRelationPotentialModel,
-  type SparseRankingComparisonExample,
-  type SparseRankingComparisonLogStore,
-  type PairwiseLabelSource,
   foldSegmentationAggregate,
   type SegmentationAggregate,
   type SegmentationAggregateKey,
@@ -350,9 +344,7 @@ export class PostgresStorageAdapter implements ScceStorage {
   readonly workspace: WorkspaceStore;
   readonly dialogueMemory: DialogueMemoryStore;
   readonly policyEvolution: PolicyEvolutionStore;
-  readonly sparseRanking: SparseRankingModelStore;
   readonly relationPotentialModels: RelationPotentialModelStore;
-  readonly sparseRankingComparisons: SparseRankingComparisonLogStore;
   readonly segmentationAggregates: SegmentationAggregateStore;
   readonly inducedLanguageModels: InducedLanguageModelStore;
   readonly segmentationPopulations: SegmentationPopulationModelStore;
@@ -420,9 +412,7 @@ export class PostgresStorageAdapter implements ScceStorage {
     this.workspace = createWorkspaceStore(this);
     this.dialogueMemory = createDialogueMemoryStore(this);
     this.policyEvolution = createPolicyEvolutionStore(this);
-    this.sparseRanking = createSparseRankingModelStore(this);
     this.relationPotentialModels = createRelationPotentialModelStore(this);
-    this.sparseRankingComparisons = createSparseRankingComparisonLogStore(this);
     this.segmentationAggregates = createSegmentationAggregateStore(this);
     this.inducedLanguageModels = createInducedLanguageModelStore(this);
     this.segmentationPopulations = createSegmentationPopulationModelStore(this);
@@ -4299,231 +4289,6 @@ function createPolicyEvolutionStore(storage: PostgresStorageAdapter): PolicyEvol
         params
       );
       return rows.map(rowToPolicyGenome);
-    }
-  };
-}
-
-interface SparseRankingModelRow {
-  model_id: string;
-  task_class: string;
-  feature_schema_id: string;
-  lifecycle: string;
-  state_json: JsonValue;
-  training_window_json: JsonValue;
-  examples_seen: string | number;
-  evaluation_json: JsonValue | null;
-  previous_active_model_id: string | null;
-  rollback_reason: string | null;
-  information_label: JsonValue;
-  created_at: Date;
-}
-
-function rowToSparseRankingCheckpoint(row: SparseRankingModelRow): SparseRankingCheckpoint {
-  return {
-    modelId: row.model_id,
-    taskClass: row.task_class,
-    featureSchemaId: row.feature_schema_id,
-    lifecycle: row.lifecycle as SparseRankingModelLifecycle,
-    state: row.state_json as never,
-    trainingWindow: row.training_window_json as never,
-    examplesSeen: Number(row.examples_seen),
-    evaluation: row.evaluation_json ?? undefined,
-    previousActiveModelId: row.previous_active_model_id ?? undefined,
-    rollbackReason: row.rollback_reason ?? undefined,
-    informationLabel: normalizeInformationLabel(row.information_label as never),
-    createdAt: row.created_at.getTime()
-  };
-}
-
-/**
- * Durable FTRL reranker model lifecycle store (Part A finding 9, stage 5).
- * `activate()` structurally enforces the held-out-evaluation-gate
- * requirement -- it refuses to move a model into the single active slot
- * for its (taskClass, featureSchemaId) unless that model's own stored row
- * already has lifecycle "approved". Nothing here decides *when* to approve
- * a model; that judgment belongs to a held-out evaluation pass (not yet
- * built -- see the handoff doc) that would call `putCheckpoint` with an
- * "approved" lifecycle once it is satisfied.
- */
-function createSparseRankingModelStore(storage: PostgresStorageAdapter): SparseRankingModelStore {
-  return {
-    async readActive(taskClass, featureSchemaId) {
-      const activeRows = await storage.query<{ model_id: string }>(
-        `SELECT model_id FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2`,
-        [taskClass, featureSchemaId]
-      );
-      const modelId = activeRows[0]?.model_id;
-      if (!modelId) return undefined;
-      const rows = await storage.query<SparseRankingModelRow>(
-        `SELECT * FROM ${storage.table("sparse_ranking_models")} WHERE model_id=$1`,
-        [modelId]
-      );
-      return rows[0] ? rowToSparseRankingCheckpoint(rows[0]) : undefined;
-    },
-    async putCheckpoint(checkpoint) {
-      await storage.query(
-        `INSERT INTO ${storage.table("sparse_ranking_models")}(model_id,task_class,feature_schema_id,lifecycle,state_json,training_window_json,examples_seen,evaluation_json,previous_active_model_id,rollback_reason,information_label,created_at)
-         VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8::jsonb,$9,$10,$11::jsonb,TO_TIMESTAMP($12/1000.0))
-         ON CONFLICT(model_id) DO UPDATE SET
-           lifecycle=EXCLUDED.lifecycle,
-           state_json=EXCLUDED.state_json,
-           training_window_json=EXCLUDED.training_window_json,
-           examples_seen=EXCLUDED.examples_seen,
-           evaluation_json=EXCLUDED.evaluation_json,
-           previous_active_model_id=EXCLUDED.previous_active_model_id,
-           rollback_reason=EXCLUDED.rollback_reason`,
-        [
-          checkpoint.modelId,
-          checkpoint.taskClass,
-          checkpoint.featureSchemaId,
-          checkpoint.lifecycle,
-          JSON.stringify(checkpoint.state),
-          JSON.stringify(checkpoint.trainingWindow),
-          checkpoint.examplesSeen,
-          checkpoint.evaluation === undefined ? null : JSON.stringify(checkpoint.evaluation),
-          checkpoint.previousActiveModelId ?? null,
-          checkpoint.rollbackReason ?? null,
-          JSON.stringify(checkpoint.informationLabel),
-          checkpoint.createdAt
-        ]
-      );
-    },
-    async activate(input) {
-      await storage.transaction(async () => {
-        const targetRows = await storage.query<SparseRankingModelRow>(
-          `SELECT * FROM ${storage.table("sparse_ranking_models")} WHERE model_id=$1 FOR UPDATE`,
-          [input.modelId]
-        );
-        const target = targetRows[0];
-        if (!target) throw new Error(`sparse ranking model not found: ${input.modelId}`);
-        if (target.lifecycle !== "approved") {
-          throw new Error(`sparse ranking model ${input.modelId} cannot activate from lifecycle "${target.lifecycle}" -- only "approved" models may activate`);
-        }
-        if (target.task_class !== input.taskClass || target.feature_schema_id !== input.featureSchemaId) {
-          throw new Error(`sparse ranking model ${input.modelId} does not match the requested task/feature-schema class`);
-        }
-        const currentRows = await storage.query<{ model_id: string }>(
-          `SELECT model_id FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2 FOR UPDATE`,
-          [input.taskClass, input.featureSchemaId]
-        );
-        const currentModelId = currentRows[0]?.model_id;
-        if (input.expectedCurrentModelId !== undefined && (currentModelId ?? null) !== (input.expectedCurrentModelId ?? null)) {
-          throw new Error(`sparse ranking active model conflict: expected ${input.expectedCurrentModelId ?? "none"}, found ${currentModelId ?? "none"}`);
-        }
-        if (currentModelId && currentModelId !== input.modelId) {
-          await storage.query(
-            `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='approved' WHERE model_id=$1 AND lifecycle='active'`,
-            [currentModelId]
-          );
-        }
-        await storage.query(
-          `INSERT INTO ${storage.table("sparse_ranking_active_model")}(task_class,feature_schema_id,model_id,activated_at)
-           VALUES($1,$2,$3,NOW())
-           ON CONFLICT(task_class,feature_schema_id) DO UPDATE SET model_id=EXCLUDED.model_id, activated_at=EXCLUDED.activated_at`,
-          [input.taskClass, input.featureSchemaId, input.modelId]
-        );
-        await storage.query(
-          `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='active' WHERE model_id=$1`,
-          [input.modelId]
-        );
-      });
-    },
-    async rollback(input) {
-      await storage.transaction(async () => {
-        const currentRows = await storage.query<{ model_id: string }>(
-          `SELECT model_id FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2 FOR UPDATE`,
-          [input.taskClass, input.featureSchemaId]
-        );
-        const currentModelId = currentRows[0]?.model_id;
-        if (!currentModelId) throw new Error(`no active sparse ranking model to roll back for ${input.taskClass}/${input.featureSchemaId}`);
-        const currentModelRows = await storage.query<SparseRankingModelRow>(
-          `SELECT * FROM ${storage.table("sparse_ranking_models")} WHERE model_id=$1 FOR UPDATE`,
-          [currentModelId]
-        );
-        const previousActiveModelId = currentModelRows[0]?.previous_active_model_id ?? undefined;
-        await storage.query(
-          `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='rolled_back', rollback_reason=$2 WHERE model_id=$1`,
-          [currentModelId, input.reason]
-        );
-        if (previousActiveModelId) {
-          await storage.query(
-            `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='active' WHERE model_id=$1`,
-            [previousActiveModelId]
-          );
-          await storage.query(
-            `INSERT INTO ${storage.table("sparse_ranking_active_model")}(task_class,feature_schema_id,model_id,activated_at)
-             VALUES($1,$2,$3,NOW())
-             ON CONFLICT(task_class,feature_schema_id) DO UPDATE SET model_id=EXCLUDED.model_id, activated_at=EXCLUDED.activated_at`,
-            [input.taskClass, input.featureSchemaId, previousActiveModelId]
-          );
-        } else {
-          await storage.query(
-            `DELETE FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2`,
-            [input.taskClass, input.featureSchemaId]
-          );
-        }
-      });
-    }
-  };
-}
-
-interface SparseRankingComparisonRow {
-  id: string;
-  task_class: string;
-  feature_schema_id: string;
-  recorded_at: Date;
-  candidates_json: JsonValue;
-  preferred_index: number;
-  weight: number;
-  source: string;
-  information_label: JsonValue;
-}
-
-function rowToSparseRankingComparisonExample(row: SparseRankingComparisonRow): SparseRankingComparisonExample {
-  return {
-    id: row.id,
-    taskClass: row.task_class,
-    featureSchemaId: row.feature_schema_id,
-    recordedAt: row.recorded_at.getTime(),
-    candidates: row.candidates_json as never,
-    preferredIndex: row.preferred_index,
-    weight: row.weight,
-    source: row.source as PairwiseLabelSource,
-    informationLabel: normalizeInformationLabel(row.information_label as never)
-  };
-}
-
-function createSparseRankingComparisonLogStore(storage: PostgresStorageAdapter): SparseRankingComparisonLogStore {
-  return {
-    async append(example) {
-      await storage.query(
-        `INSERT INTO ${storage.table("sparse_ranking_comparisons")}(id,task_class,feature_schema_id,recorded_at,candidates_json,preferred_index,weight,source,information_label)
-         VALUES($1,$2,$3,TO_TIMESTAMP($4/1000.0),$5::jsonb,$6,$7,$8,$9::jsonb)
-         ON CONFLICT(id) DO NOTHING`,
-        [
-          example.id,
-          example.taskClass,
-          example.featureSchemaId,
-          example.recordedAt,
-          JSON.stringify(example.candidates),
-          example.preferredIndex,
-          example.weight,
-          example.source,
-          JSON.stringify(example.informationLabel)
-        ]
-      );
-    },
-    async listRecent(input) {
-      const rows = await storage.query<SparseRankingComparisonRow>(
-        `SELECT * FROM (
-           SELECT * FROM ${storage.table("sparse_ranking_comparisons")}
-           WHERE task_class=$1 AND feature_schema_id=$2
-           ORDER BY recorded_at DESC
-           LIMIT $3
-         ) recent ORDER BY recorded_at ASC`,
-        [input.taskClass, input.featureSchemaId, input.limit]
-      );
-      return rows.map(rowToSparseRankingComparisonExample);
     }
   };
 }

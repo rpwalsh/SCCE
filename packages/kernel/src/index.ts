@@ -18,11 +18,6 @@ export * from "./audit.js";
 
 export * from "./scoring/index.js";
 export * from "./sparse-ranking.js";
-export * from "./sparse-ranking-labels.js";
-export * from "./sparse-ranking-outcome.js";
-export * from "./sparse-ranking-comparison-log.js";
-export * from "./sparse-ranking-calibration.js";
-export { FTRL_GRAPH_NODE_RANK_TASK_CLASS, type FtrlShadowRanking, type FtrlShadowRankedEntry } from "./sparse-ranking-shadow.js";
 export * from "./benchmarks.js";
 export * from "./evidence.js";
 export * from "./evidence-mass.js";
@@ -147,8 +142,6 @@ export * from "./connector-capabilities.js";
 export * from "./capability-construction.js";
 export * from "./operator-outcome-loop.js";
 export * from "./causal-analysis-runtime.js";
-export * from "./retrieval-rank-features.js";
-export * from "./sparse-ranking-lifecycle.js";
 export * from "./executive-episode.js";
 export * from "./executive-journal.js";
 export * from "./governed-action.js";
@@ -299,7 +292,6 @@ export { acquireContextualQaConstructions, mergeContextualQaAcquisitionResults, 
 export * from "./source-owned-span-completion.js";
 export * from "./dialogue-cognitive-memory.js";
 export * from "./conversation-plan-memory.js";
-export * from "./dialogue-cognitive-shadow.js";
 export * from "./prediction.js";
 export * from "./invention-planner.js";
 export * from "./temporal-subject-comparison.js";

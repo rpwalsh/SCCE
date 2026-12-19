@@ -61,7 +61,6 @@ import {
   type SparseVector,
   type Bm25SparseIndexState
 } from "./sparse-ranking.js";
-import { computeFtrlShadowRanking, type FtrlShadowCandidate, type FtrlShadowRanking } from "./sparse-ranking-shadow.js";
 import type { LanguageContinuationPopulation, ScceKernelDeps, SemanticFrameRecord } from "./storage.js";
 import type {
   EvidenceSpan,
@@ -169,7 +168,7 @@ const HOT_QUERY_EDGE_BRANCH_LIMIT = 4;
 const HOT_QUERY_HYPEREDGE_BRANCH_LIMIT = 4;
 
 export function createRuntimeGraphRetrieval(options: {
-  deps: Pick<ScceKernelDeps, "storage" | "sparseRankingModels" | "visualQueryEmbedder" | "evaluationCondition" | "informationAccess">;
+  deps: Pick<ScceKernelDeps, "storage" | "visualQueryEmbedder" | "evaluationCondition" | "informationAccess">;
   clock: ReturnType<typeof createClock>;
   hasher: ReturnType<typeof createHasher>;
   candidates: ReturnType<typeof createCandidateEngine>;
@@ -2065,7 +2064,6 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
     ]).slice(0, 512);
     const ranked = rankHotNeighborhoodNodes(hot, queryFeatures);
     if (!ranked.length || ranked[0]!.score < 0.04) return undefined;
-    scheduleFtrlShadowRanking(hot, queryFeatures, ranked);
     const nodeLimit = Math.min(HOT_QUERY_NODE_LIMIT, hot.nodeById.size);
     const edgeLimit = Math.min(HOT_QUERY_EDGE_LIMIT, hot.edgeById.size);
     const selectedNodeIds = new Set<string>();
@@ -2292,78 +2290,6 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
     return hot.sparseNodeIndex
       .rank(query, Math.min(HOT_QUERY_NODE_LIMIT, hot.nodeById.size))
       .map(row => ({ nodeId: row.documentId, score: row.score }));
-  }
-
-
-  /**
-   * Fire-and-forget FTRL shadow rerank of the BM25-ranked seed frontier
-   * (Part A finding 9, stage 2). Never awaited by the caller and never
-   * changes `ranked` or any downstream selection -- it only traces a
-   * comparison for later held-out evaluation. A no-op when no
-   * `sparseRankingModels` store is configured or no model is active yet.
-   */
-  function shadowCandidatesFromRanked(
-    hot: HotGraphNeighborhood,
-    ranked: Array<{ nodeId: string; score: number }>
-  ): FtrlShadowCandidate[] {
-    const candidates: FtrlShadowCandidate[] = [];
-    for (const row of ranked) {
-      const node = hot.nodeById.get(row.nodeId);
-      if (!node) continue;
-      const evidence = node.evidenceIds
-        .map(id => hot.evidenceById.get(String(id)))
-        .filter((span): span is EvidenceSpan => Boolean(span));
-      candidates.push({ nodeId: row.nodeId, bm25Score: row.score, node, evidence });
-    }
-    return candidates;
-  }
-
-  function scheduleFtrlShadowRanking(
-    hot: HotGraphNeighborhood,
-    queryFeatures: readonly string[],
-    ranked: Array<{ nodeId: string; score: number }>
-  ): void {
-    if (!deps.sparseRankingModels || !ranked.length) return;
-    const candidates = shadowCandidatesFromRanked(hot, ranked);
-    if (!candidates.length) return;
-    computeFtrlShadowRanking({ store: deps.sparseRankingModels, hasher, queryFeatures, candidates })
-      .then(shadow => {
-        if (!shadow) return;
-        kernelTrace({
-          stage: "retrieval.ftrl_shadow",
-          label: "kernel.graphSliceFromHotNeighborhood",
-          counts: { candidates: shadow.candidates },
-          support: { modelId: shadow.modelId, topAgreement: shadow.topAgreement }
-        });
-      })
-      .catch(error => {
-        failures.push(`ftrl shadow ranking failed: ${error instanceof Error ? error.message : String(error)}`);
-      });
-  }
-
-  /**
-   * Turn-scoped, awaited counterpart to scheduleFtrlShadowRanking (Part A
-   * finding 9, stage 3). The fire-and-forget path above only traces
-   * aggregate stats; outcome-based learning needs the actual ranked
-   * candidates (with feature vectors) to still exist once this turn's
-   * proof/certification result is known, which can be well after the
-   * graph slice itself was resolved (or served from cache). Recomputing
-   * against the resident hot neighborhood is cheap (no I/O beyond the
-   * store's readActive) and keeps this fully decoupled from the graph
-   * slice cache, which must never carry per-turn learning state.
-   */
-  async function ftrlShadowRankingForFeatures(
-    queryFeatures: readonly string[]
-  ): Promise<{ ranking: FtrlShadowRanking; nodesById: ReadonlyMap<string, GraphNode> } | undefined> {
-    if (!deps.sparseRankingModels) return undefined;
-    const hot = await hotNeighborhoodCached();
-    if (!hot) return undefined;
-    const ranked = rankHotNeighborhoodNodes(hot, queryFeatures);
-    if (!ranked.length) return undefined;
-    const candidates = shadowCandidatesFromRanked(hot, ranked);
-    if (!candidates.length) return undefined;
-    const ranking = await computeFtrlShadowRanking({ store: deps.sparseRankingModels, hasher, queryFeatures, candidates });
-    return ranking ? { ranking, nodesById: hot.nodeById } : undefined;
   }
 
 
@@ -2699,7 +2625,6 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
     currentOwnerSessionEvidence,
     mergeEvidenceSpans,
     graphRetrievalFeatures,
-    ftrlShadowRankingForFeatures,
     invalidate() {
       runtimeCacheEpoch++;
       requireDurableGraphLookup = true;

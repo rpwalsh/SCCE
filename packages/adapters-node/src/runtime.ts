@@ -170,9 +170,7 @@ export function createNodeRuntime(config: ScceRuntimeConfig, options: NodeScceRu
     deterministicReplay: options.deterministicReplay,
     relationPotentialModel: () => resolvedRelationPotentialModel,
     fieldOperatorRouting: config.runtime.fieldOperatorRouting,
-    executive,
-    sparseRankingModels: storage.sparseRanking,
-    sparseRankingComparisons: storage.sparseRankingComparisons
+    executive
   });
   const relationPotential = {
     hydrated: relationPotentialHydrated,

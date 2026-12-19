@@ -9,7 +9,6 @@ import { createStaleWhileRevalidateCache, type StaleWhileRevalidateCache } from 
 
 /** Split from routes.ts (item 74): routes-context. routes.ts is the facade; branch order and behavior unchanged. */
 
-import type { persistDialogueCognitiveShadow } from "./routes-turn.js";
 
 export interface ApiContext {
   /** Path of scce.config.json; settings routes write back through the shared schema. */
@@ -38,9 +37,7 @@ export type HydratedRuntimeMarker = {
   readonly activeImportRunIds: string[];
 };
 
-export type DialogueShadowPersistence = Awaited<ReturnType<typeof persistDialogueCognitiveShadow>>;
 export type TurnPersistence = {
-  readonly cognitiveShadow: DialogueShadowPersistence;
   readonly sessionAudit?: JsonValue;
   readonly timing: Record<string, number>;
 };

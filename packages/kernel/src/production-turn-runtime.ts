@@ -61,12 +61,10 @@ import {
 import { dialogueInterpretationAdjustmentsForConversation, styleProfileFromTargetProfilePatterns } from "./dialogue-learning.js";
 import {
   createDiscoursePlanningHandoff,
-  resolveDiscourseState,
   discourseObjectStateFromMetadata
 } from "./discourse-state.js";
 import { createDialogueCognitiveMemory, isDialogueCognitiveState, preferDialogueCognitiveState } from "./dialogue-cognitive-memory.js";
 import { createConversationPlanMemory } from "./conversation-plan-memory.js";
-import { projectProofBearingDialogueTurn } from "./dialogue-cognitive-shadow.js";
 import { createSemanticEntailmentEngine } from "./entailment.js";
 import { consolidateEpisode } from "./episodic-memory-consolidation.js";
 import { EVALUATION_COMPONENT_IDS, disabledComponentsForCondition, type EvaluationComponentId } from "./evaluation-flags.js";
@@ -243,7 +241,6 @@ import { subjectTemporalComparison } from "./temporal-subject-comparison.js";
 import type { EvidenceId, GraphEdge, GraphNode, NodeId, RequestedAuthority } from "./types.js";
 import { createRuntimeGraphRetrieval, discourseEvidenceAdmissionForRequest, isControlCorpusSpan } from "./runtime-graph-retrieval.js";
 import { isCodeEvidenceSpan, retrievalBinding, retrievalBindingSupports } from "./retrieval-binding.js";
-import { updateFtrlFromTurnOutcome } from "./sparse-ranking-outcome.js";
 import { createRuntimeMemoryControl } from "./runtime-memory-control.js";
 import type { RuntimeReplanMotion } from "./runtime-motion.js";
 import {
@@ -828,7 +825,7 @@ export function createProductionTurnRuntime(options: {
     currentOwnerSessionEvidence, evidenceFromTurnMetadata, evidenceOnlyForIds, evidenceOnlyForText,
     graphForEvidenceIds, graphForEvidenceIdsUnrouted, graphForText, graphForTextUncached,
     graphRetrievalFeatures, mergeEvidenceSpans, retrievalTextForTurn, runtimeEvidenceIdsFromMetadata,
-    sessionEvidenceFromMetadata, ftrlShadowRankingForFeatures
+    sessionEvidenceFromMetadata
   } = graphRetrieval;
   const {
     evidenceOwnedLanguageClusterCached, hydrateSurfaceLanguageMemoryCached, requestSemanticFrames,
@@ -2016,16 +2013,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         counts: { events: semanticReadback.eventsRead, matched: semanticReadback.matchedObservations,
           recovered: semanticReadback.recoveredObservations, evidence: semanticReadback.evidence.length },
         support: { authoritySource: "current_canonical_graph", proofStatusUpgraded: false } });
-      // Kicked off here (not awaited) so it can resolve concurrently with
-      // the rest of turn processing; only awaited later, right where this
-      // turn's proof/certification outcome becomes known (Part A finding
-      // 9, stage 3). Deliberately recomputed against the resident hot
-      // neighborhood rather than reading anything off graphSlice, which
-      // may be served from a cache shared across turns/queries and must
-      // never carry per-turn learning state.
-      const ftrlShadowRankingPromise = requestedAuthority === "creative" || declaredEvidenceIds
-        ? Promise.resolve(undefined)
-        : ftrlShadowRankingForFeatures(graphRetrievalFeatures(retrievalText)).catch(() => undefined);
       // Discourse-bound evidence is explicitly bound by the turn it continues, the same standing a matched semantic
       // frame gives a span: admission and the answer proposer accept it without a title that matches the request.
       const semanticFrameBoundEvidenceIds = new Set([
@@ -2774,37 +2761,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           emptySupportBundle
         );
       let { promoted, entailmentResult, semanticProof, ccrResult, pfaceEstimate } = supportBundle;
-      {
-        // Fire-and-forget: outcome-based FTRL learning must never affect
-        // or delay this turn's response. proofCandidateEvidence is the
-        // full pool the entailment check chose from -- the candidate
-        // pool a pairwise label is contrasted against (Part A finding 9,
-        // stage 3).
-        const candidatePoolEvidenceIds = proofCandidateEvidence.map(span => span.id);
-        ftrlShadowRankingPromise
-          .then(shadow => shadow
-            ? updateFtrlFromTurnOutcome({
-              store: deps.sparseRankingModels,
-              comparisonLog: deps.sparseRankingComparisons,
-              shadowRanking: shadow.ranking,
-              nodesById: shadow.nodesById,
-              entailment: entailmentResult,
-              candidatePoolEvidenceIds,
-              clock
-            })
-            : undefined)
-          .then(result => {
-            if (!result) return;
-            kernelTrace({
-              stage: "retrieval.ftrl_outcome",
-              label: "kernel.turn",
-              support: { updated: result.updated, reason: result.reason }
-            });
-          })
-          .catch(error => {
-            failures.push(`ftrl outcome update failed: ${error instanceof Error ? error.message : String(error)}`);
-          });
-      }
       // The epistemic category of this answer, computed rather than asserted.
       //
       // `assessClaimSupport` carries the ladder this architecture claims to keep distinct -- retrieval support,
@@ -5932,80 +5888,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           realizationSteps: selectedConversationPlan.realizationSteps.length, roles: selectedConversationPlan.roles.length },
           support: { stateId: persisted.state.id, previousStateId: previousConversationPlan?.id ?? null,
             authority: selectedConversationPlan.authority, externallyFactual: false, persistence: persisted.result } });
-      }
-      // The response is visible before this durable cognitive transition
-      // begins. The projection itself only admits proof-selected graph
-      // identities, so a fluent surface can never become a dialogue fact.
-      const dialogueProjection = projectProofBearingDialogueTurn({
-        conversationId: authorityDialogueState.conversationId,
-        turnId: String(episodeId),
-        turnIndex: (previousDialogueCognitiveState?.turnIndex ?? 0) + 1,
-        roleId: "session.role.owner",
-        surfaceHash: hasher.digestHex(input.text),
-        result: {
-          entailment: answerEntailment,
-          field,
-          evidence: selectedEvidence,
-          requirementField: toJsonValue(requirementField),
-          selectedCandidate: toJsonValue(judged.selected),
-          proofCarryingAnswer: pcaReport.audit
-        },
-        graph,
-        previousState: previousDialogueCognitiveState,
-        hasher
-      });
-      if (dialogueProjection.status === "observed") {
-        const dialogueResolution = resolveDiscourseState({
-          observation: dialogueProjection.observation,
-          previousState: previousDialogueCognitiveState,
-          referents: dialogueProjection.referents,
-          topics: dialogueProjection.topics,
-          routeSignals: dialogueProjection.routeSignals,
-          provenanceBindings: dialogueProjection.provenanceBindings,
-          interpretationAdjustments: dialogueInterpretationAdjustments,
-          ...(dialogueInterpretationAdjustments.length
-            ? { interpretationContext: typedDialogueTurnContext(dialoguePreselection.candidates) }
-            : {}),
-          hasher
-        });
-        const persistedDialogueState = dialogueCognitiveMemory
-          ? await dialogueCognitiveMemory.persist(
-            dialogueResolution.state,
-            clock.now(),
-            previousDialogueCognitiveState ?? null
-          )
-          : undefined;
-        if (!persistedDialogueState || persistedDialogueState.result.stored) {
-          residentDialogueCognitiveStates.set(dialogueConversationId, dialogueResolution.state);
-        } else {
-          // A concurrent turn advanced the head. Remove this predecessor
-          // before warming; otherwise the resident fast path would keep
-          // returning the rejected state forever.
-          residentDialogueCognitiveStates.delete(dialogueConversationId);
-          warmDialogueCognitiveState(dialogueConversationId);
-        }
-        kernelTrace({
-          stage: "dialogue.cognitive_state",
-          label: "kernel.turn",
-          counts: {
-            bindings: dialogueResolution.state.bindings.length,
-            admittedBindings: dialogueResolution.context.admittedBindings.length,
-            stored: persistedDialogueState?.result.stored ? 1 : 0
-          },
-          support: {
-            stateId: dialogueResolution.state.id,
-            previousStateId: previousDialogueCognitiveState?.id ?? null,
-            persistence: persistedDialogueState?.result ?? null,
-            projection: dialogueProjection.audit
-          }
-        });
-      } else {
-        kernelTrace({
-          stage: "dialogue.cognitive_state",
-          label: "kernel.turn",
-          counts: { stored: 0 },
-          support: { status: dialogueProjection.status, reasonId: dialogueProjection.reasonId, projection: dialogueProjection.audit }
-        });
       }
       await deps.storage.constructs.putEmission(emission);
       markValidationWindow("putEmission");
