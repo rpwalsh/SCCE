@@ -421,7 +421,12 @@ function forceFrom(support: number, contradiction: number, lcb: number, independ
   if (support >= calibrated("calculus.force_observed_support_floor") && lcb >= calibrated("calculus.force_observed_lcb_floor")) return "observed";
   if (support >= calibrated("calculus.force_inferred_support_floor")) return "inferred";
   if (support >= calibrated("calculus.force_conjectured_support_floor")) return "conjectured";
-  return "invented";
+  // Bottom rung: the claim was CHECKED against evidence and support came
+  // back near zero. That is "unknown", not "invented" -- "invented" is
+  // reserved for claims whose basis is actual invention (candidate claim
+  // bases, invention-planner constructs). A certified proof pipeline must
+  // never label its own checked result "invented".
+  return "unknown";
 }
 
 function boundaryReasons(input: {
@@ -445,7 +450,6 @@ function boundaryReasons(input: {
   if (!input.supportAssessmentAccepted) out.push("stability-adjusted-support-rejected");
   if (input.cover < 0.5) out.push("causal-minimum-cover-incomplete");
   if (input.contradiction > calibrated("calculus.contradiction_pressure_floor")) out.push("contradiction-pressure");
-  if (input.force === "invented") out.push("creative-or-structural-invention-not-proof");
   if (input.support < 0.12) out.push("low-causal-mass");
   if (input.leakage > 0.5) out.push("bonded-leakage");
   return out;
