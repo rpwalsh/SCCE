@@ -1,6 +1,5 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import type { CcrResult } from "./ccr.js";
 import type { LanguageMemoryRuntimeState } from "./language-memory-runtime.js";
 import type { NgramModelRecord } from "./storage.js";
 import type { EvidenceSpan, FieldState, JsonValue, SemanticEntailmentResult } from "./types.js";
@@ -22,7 +21,7 @@ export interface EvidenceGroundedAnswer {
 
 interface EvidenceCandidate {
   evidenceId?: string;
-  source: "ccr" | "evidence";
+  source: "evidence";
   score: number;
   lcb: number;
   features: string[];
@@ -34,7 +33,6 @@ export function composeEvidenceGroundedAnswer(input: {
   entailment: SemanticEntailmentResult;
   evidence: readonly EvidenceSpan[];
   field: FieldState;
-  ccr?: CcrResult;
   languageModels?: readonly NgramModelRecord[];
   languageMemory?: LanguageMemoryRuntimeState;
   locale?: string;
@@ -56,7 +54,6 @@ export function composeEvidenceGroundedAnswer(input: {
   for (const active of input.field.active) evidenceMass.set(String(active.nodeId), Math.max(evidenceMass.get(String(active.nodeId)) ?? 0, active.activation));
 
   const candidates = [
-    ...ccrCandidates(input.ccr, claimFeatures),
     ...evidenceCandidates(input.evidence, claimFeatures, ppfMass, evidenceMass, entitySurfaces)
   ].sort((a, b) => b.score - a.score || b.lcb - a.lcb || a.textHash.localeCompare(b.textHash));
   const selected = selectDiverse(candidates, maxSentences);
@@ -70,7 +67,6 @@ export function composeEvidenceGroundedAnswer(input: {
     requestText: input.requestText,
     entailment: input.entailment,
     evidence: referencedEvidence.length ? referencedEvidence : input.evidence,
-    ccr: input.ccr,
     ngramModels: input.languageModels,
     languageMemory: input.languageMemory,
     maxPoints: maxSentences,
@@ -133,25 +129,8 @@ export function composeEvidenceGroundedAnswer(input: {
       semanticVerdict: input.entailment.semanticVerdict,
       obligationCount: input.entailment.obligations.length,
       languageModels: input.languageModels?.length ?? 0,
-      ccrAccepted: input.ccr?.accepted ?? false
     })
   };
-}
-
-function ccrCandidates(ccr: CcrResult | undefined, claimFeatures: readonly string[]): EvidenceCandidate[] {
-  if (!ccr) return [];
-  return ccr.l3.sentences.map(sentence => {
-    const text = cleanSentence(sentence.text);
-    const features = featureSet(text, 256);
-    return {
-      evidenceId: sentence.evidenceIds[0],
-      source: "ccr" as const,
-      score: clamp01(0.45 * sentence.lcb + 0.35 * weightedJaccard(claimFeatures, features) + 0.2 * (sentence.accepted ? 1 : 0)),
-      lcb: sentence.lcb,
-      features,
-      textHash: hashText(text)
-    };
-  }).filter(item => item.textHash !== "0");
 }
 
 function evidenceCandidates(evidence: readonly EvidenceSpan[], claimFeatures: readonly string[], ppfMass: Map<string, number>, evidenceMass: Map<string, number>, entitySurfaces?: readonly string[]): EvidenceCandidate[] {

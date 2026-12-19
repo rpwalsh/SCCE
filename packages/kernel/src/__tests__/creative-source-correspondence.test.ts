@@ -23,7 +23,6 @@ import { createCorrectionMemory } from "../correction-memory.js";
 import { createSemanticEntailmentEngine } from "../entailment.js";
 import { inventionConstructNode } from "../prediction.js";
 import { createCandidateEngine } from "../candidate.js";
-import { createCcrEngine } from "../ccr.js";
 import { jsonRecord } from "../kernel-answer-primitives.js";
 import { projectRequestAuthority, explicitAuthorityRequirements } from "../request-authority.js";
 import { deriveTurnRequirementField } from "../turn-requirements.js";
@@ -161,7 +160,7 @@ describe("declared human creative source correspondence", () => {
       graph: { nodes: [], edges: [], hyperedges: [], bounded: true, query: {} }, construct: base });
     const entailment = createSemanticEntailmentEngine({ idFactory: ids, hasher }).check({ text: fresh, evidence: [], nodes: [], field, createdAt: 1 });
     const candidates = createCandidateEngine().generate({ requestText: fresh, requestedAuthority: "creative", field, entailment, evidence: [], inventionCandidates: planned,
-      proofAnswer: "", learningNeeds: [], ccr: createCcrEngine().run({ text: fresh, evidence: [], nodes: [], edges: [], field, entailment }) });
+      proofAnswer: "", learningNeeds: [] });
     const selected = candidates.candidates.find(candidate => candidate.kind === "creative-candidate")!;
     const invention = planned.find(construct => construct.id === jsonRecord(selected.audit).constructId)!;
     const semanticPlan = jsonRecord(jsonRecord(invention.trace).structuralSemanticPlan);
@@ -211,7 +210,7 @@ describe("declared human creative source correspondence", () => {
         graph: { nodes: [], edges: [], hyperedges: [], bounded: true, query: {} }, construct: base });
       const entailment = createSemanticEntailmentEngine({ idFactory: ids, hasher }).check({ text, evidence: [], nodes: [], field, createdAt: 1 });
       const candidates = createCandidateEngine().generate({ requestText: text, requestedAuthority: "creative", field, entailment, evidence: [], inventionCandidates: planned,
-        proofAnswer: "", learningNeeds: [], ccr: createCcrEngine().run({ text, evidence: [], nodes: [], edges: [], field, entailment }) });
+        proofAnswer: "", learningNeeds: [] });
       const selected = candidates.candidates.find(candidate => candidate.kind === "creative-candidate")!;
       const invention = planned.find(construct => construct.id === jsonRecord(selected.audit).constructId)!;
       const profile = createLanguageAcquisitionEngine({ idFactory: ids }).acquire({ sourceVersionId: evidence[0]!.sourceVersionId, text: humanPair.text, createdAt: 1 });

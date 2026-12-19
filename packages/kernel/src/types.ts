@@ -1219,7 +1219,6 @@ export interface TurnResult {
   runtimeMotion?: JsonValue;
   discourseObject?: JsonValue;
   proofCarryingAnswer?: JsonValue;
-  pface?: JsonValue;
   languageAcquisition?: JsonValue;
   translation?: JsonValue;
   mouth?: JsonValue;

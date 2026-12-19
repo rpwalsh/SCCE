@@ -1,7 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { EvidenceSpan, JsonValue, SemanticEntailmentResult } from "./types.js";
-import type { CcrResult } from "./ccr.js";
 import type { NgramModelRecord } from "./storage.js";
 import type { LanguageMemoryRuntime, LanguageMemoryRuntimeState } from "./language-memory-runtime.js";
 import { createLanguageMemoryRuntime } from "./language-memory-runtime.js";
@@ -12,7 +11,7 @@ export interface SurfaceRealizerCandidate {
   text: string;
   role: "lead" | "point" | "limit" | "unknown" | "contradiction";
   evidenceIds: string[];
-  source: "obligation" | "evidence" | "ccr" | "boundary" | "counterexample" | "surface.profile_absence";
+  source: "obligation" | "evidence" | "boundary" | "counterexample" | "surface.profile_absence";
   fit: number;
 }
 
@@ -26,7 +25,6 @@ export interface SurfaceRealizerInput {
   requestText: string;
   entailment: SemanticEntailmentResult;
   evidence: readonly EvidenceSpan[];
-  ccr?: CcrResult;
   ngramModels?: readonly NgramModelRecord[];
   languageMemory?: LanguageMemoryRuntimeState;
   maxPoints?: number;
@@ -115,10 +113,6 @@ function materialPointCandidates(input: SurfaceRealizerInput): SurfaceRealizerCa
     const sentence = bestEvidenceSentence(span, input.requestText);
     const paraphrase = paraphraseEvidence(sentence, input.requestText);
     if (paraphrase) out.push(candidate(paraphrase, "point", [String(span.id)], "evidence", clamp01(0.35 + span.alpha * 0.35 + (span.status === "promoted" ? 0.2 : 0.05))));
-  }
-  for (const sentence of input.ccr?.l3.sentences.slice(0, 6) ?? []) {
-    const paraphrase = paraphraseEvidence(sentence.text, input.requestText);
-    if (paraphrase) out.push(candidate(paraphrase, "point", sentence.evidenceIds.map(String), "ccr", clamp01(0.4 + sentence.lcb * 0.5)));
   }
   if (!out.length && input.entailment.semanticVerdict !== "contradicted") {
     out.push(candidate(surfaceRecord({ kind: "surface.verdict", verdict: input.entailment.semanticVerdict, proofId: input.entailment.proof.id }), "point", input.entailment.evidenceIds.map(String), "surface.profile_absence", 0.25));

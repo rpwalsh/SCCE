@@ -1,6 +1,5 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import type { CcrResult } from "./ccr.js";
 import type { IdFactory } from "./ids.js";
 import {
   normalizePriorKey
@@ -392,34 +391,3 @@ export function emptySemanticProofResult(
   };
 }
 
-export function emptyCcrResult(text: string): CcrResult {
-  const audit = toJsonValue({
-    source: "evaluation.support-engine-bypass",
-    queryHash: hashTextForLocalProof(text),
-    accepted: false
-  });
-  return {
-    l1: {
-      candidates: [],
-      queryFeatures: [],
-      audit
-    },
-    l2: {
-      survivors: [],
-      prunedEdges: 0,
-      davisKahan: null,
-      chernoff: null,
-      sde: null,
-      minimumCover: null,
-      audit
-    } as unknown as CcrResult["l2"],
-    l3: {
-      sentences: [],
-      answer: "",
-      abstentions: ["support-engine-disabled"],
-      audit
-    },
-    accepted: false,
-    audit
-  };
-}

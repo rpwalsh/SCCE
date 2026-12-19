@@ -43,7 +43,6 @@ import type {
   SemanticEntailmentResult,
   TurnLearningNeed
 } from "../types.js";
-import type { CcrResult } from "../ccr.js";
 import type { ChernoffResult, DavisKahanEnvelope, MinimumCoverResult, SubspaceDriftEntropy } from "../causal-math.js";
 
 describe("creative candidate selection and preference calibration", () => {
@@ -627,7 +626,6 @@ function candidateFixture(evidenceRows: EvidenceSpan[]) {
     entailment,
     evidence: evidenceRows,
     field: field(),
-    ccr: ccr(),
     proofAnswer: evidenceIds.length ? "The premise is observed." : "No certified answer is available.",
     learningNeeds: [] as TurnLearningNeed[]
   };
@@ -647,20 +645,6 @@ function field(): FieldState {
     bondedLeakage: 0
   };
   return { requestFeatures: [], seeds: [], active: [], ppf: [], causalMass: [], alphaTrace };
-}
-
-function ccr(): CcrResult {
-  const davisKahan: DavisKahanEnvelope = { perturbationNorm: 0, spectralGap: 1, sinTheta: 0, stable: true, reason: "fixture" };
-  const chernoff: ChernoffResult = { information: 0, tStar: 0.5, affinity: 1, iterations: 0 };
-  const sde: SubspaceDriftEntropy = { drift: 0, entropy: 0, margin: 1, converged: true, adversarialPlateau: false, reason: "fixture" };
-  const minimumCover: MinimumCoverResult = { selectedEvidenceIds: [], selectedFeatures: [], coverage: 0, codeLength: 0, uncoveredFeatures: [], audit: {} };
-  return {
-    l1: { candidates: [], queryFeatures: [], audit: {} },
-    l2: { survivors: [], prunedEdges: 0, davisKahan, chernoff, sde, minimumCover, audit: {} },
-    l3: { sentences: [], answer: "", abstentions: [], audit: {} },
-    accepted: false,
-    audit: {}
-  };
 }
 
 function judgePolicy(): PolicyProfile {

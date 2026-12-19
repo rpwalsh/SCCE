@@ -12,7 +12,6 @@ import {
   type TurnRequirementField
 } from "./turn-requirements.js";
 import type { ClaimBasis, CognitiveProposal } from "./cognitive-planner.js";
-import type { CcrResult } from "./ccr.js";
 import {
   PATCH_TRANSACTION_PLAN_SCHEMA,
   verifyPatchTransactionPlan,
@@ -49,7 +48,6 @@ export interface CandidateGenerationInput {
   entailment: SemanticEntailmentResult;
   evidence: EvidenceSpan[];
   field: FieldState;
-  ccr: CcrResult;
   proofAnswer: string;
   learningNeeds: TurnLearningNeed[];
   locale?: string;
@@ -97,9 +95,6 @@ export function createCandidateEngine() {
         ...(input.requestedAuthority === "factual" && input.evidence.length > 0
           || operatorSupported(input, [COGNITIVE_OPERATOR_IDS.semanticProof, COGNITIVE_OPERATOR_IDS.evidenceActivation, COGNITIVE_OPERATOR_IDS.clarification])
           ? [proofAnswer(input), ...referentProofAnswers(input)]
-          : []),
-        ...(operatorSupported(input, [COGNITIVE_OPERATOR_IDS.sourceSynthesis, COGNITIVE_OPERATOR_IDS.evidenceActivation, COGNITIVE_OPERATOR_IDS.semanticProof])
-          ? [ccrCandidate(input)]
           : []),
         ...proposalCandidates,
         ...(operatorSupported(input, [COGNITIVE_OPERATOR_IDS.workspaceRepair, COGNITIVE_OPERATOR_IDS.programPlanning])
@@ -915,46 +910,6 @@ function boundEvidenceSurface(evidenceIds: readonly EvidenceId[], evidence: read
   return "";
 }
 
-function ccrCandidate(input: {
-  requestText: string;
-  entailment: SemanticEntailmentResult;
-  evidence: EvidenceSpan[];
-  field: FieldState;
-  ccr: CcrResult;
-  locale?: string;
-  requestedAuthority?: RequestedAuthority;
-}): CandidateSurface | undefined {
-  if (!input.ccr.accepted) return undefined;
-  return {
-    id: candidateId("ccr", input.entailment, input.ccr.l3.answer),
-    kind: "ccr-extractive",
-    answer: input.ccr.l3.answer,
-    force: evidenceBoundForce(input.entailment.force),
-    evidenceIds: input.entailment.evidenceIds,
-    scores: {
-      ...baseScores(input),
-      support: clamp01(input.entailment.support * 0.8 + mean(input.ccr.l2.survivors.map(item => item.score)) * 0.2),
-      faithfulness: clamp01(input.entailment.faithfulnessLcb * 0.6 + mean(input.ccr.l3.sentences.map(item => item.lcb)) * 0.4)
-      // realizability intentionally not overridden: baseScores(input) (spread above) already computes it for
-      // real from entailment.contradiction/field risk/uncertainty, the same formula proofAnswer relies on.
-      // The flat 0.95 this used to carry was an unearned magic number with no relationship to this specific
-      // candidate's actual realizability.
-    },
-    boundaries: input.ccr.l3.abstentions,
-    audit: input.ccr.audit,
-    scoreTrace: [
-      provisionalHeuristicScore({
-        value: clamp01(input.entailment.support * 0.8 + mean(input.ccr.l2.survivors.map(item => item.score)) * 0.2),
-        range: [0, 1],
-        meaning: "ccr support blend",
-        inputs: ["entailment.support", "ccr.l2.survivor.score"],
-        provenance: ["candidate.ts:ccrCandidate"],
-        failureModes: ["domain_shift", "sparse_ccr_survivors"]
-      })
-    ]
-  };
-}
-
 function graphInferenceCandidate(input: {
   requestText: string;
   entailment: SemanticEntailmentResult;
@@ -1354,7 +1309,7 @@ function repeatedSurfaceRate(text: string): number {
   return clamp01(1 - new Set(units).size / units.length);
 }
 
-// proofAnswer/ccrCandidate are built from real evidence retrieval, never
+// proofAnswer candidates are built from real evidence retrieval, never
 // literary invention -- when proof-calculus.ts's forceFrom() lands on
 // "invented" for one of these, it means "support < 0.12" (its bottom
 // confidence rung), not "this is fabricated content." That label collides

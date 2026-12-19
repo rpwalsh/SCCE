@@ -13,7 +13,6 @@ import {
   type CognitiveOperatorId,
   type TurnRequirementField
 } from "../turn-requirements.js";
-import type { CcrResult } from "../ccr.js";
 import type {
   AlphaTrace,
   ClaimId,
@@ -990,7 +989,6 @@ function engineFixture(evidenceRows: EvidenceSpan[]) {
     entailment,
     evidence: evidenceRows,
     field: fieldState(),
-    ccr: ccr(),
     proofAnswer: evidenceIds.length ? "The observed source supports the claim." : "No certified answer is available.",
     learningNeeds: [] as TurnLearningNeed[],
     functionalGate: {
@@ -1047,20 +1045,6 @@ function fieldState(): FieldState {
     ppf: [],
     causalMass: [{ nodeId: "node.fixture" as FieldState["causalMass"][number]["nodeId"], mass: 0.8, reason: "fixture relation support" }],
     alphaTrace
-  };
-}
-
-function ccr(): CcrResult {
-  const davisKahan: DavisKahanEnvelope = { perturbationNorm: 0, spectralGap: 1, sinTheta: 0, stable: true, reason: "fixture" };
-  const chernoff: ChernoffResult = { information: 0, tStar: 0.5, affinity: 1, iterations: 0 };
-  const sde: SubspaceDriftEntropy = { drift: 0, entropy: 0, margin: 1, converged: true, adversarialPlateau: false, reason: "fixture" };
-  const minimumCover: MinimumCoverResult = { selectedEvidenceIds: [], selectedFeatures: [], coverage: 0, codeLength: 0, uncoveredFeatures: [], audit: {} };
-  return {
-    l1: { candidates: [], queryFeatures: [], audit: {} },
-    l2: { survivors: [], prunedEdges: 0, davisKahan, chernoff, sde, minimumCover, audit: {} },
-    l3: { sentences: [], answer: "", abstentions: [], audit: {} },
-    accepted: false,
-    audit: {}
   };
 }
 

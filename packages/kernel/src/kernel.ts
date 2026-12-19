@@ -12,14 +12,11 @@ import {
 import { createBenchmarkScorer } from "./benchmarks.js";
 import { createCandidateEngine } from "./candidate.js";
 import { createCausalAnalysisRuntime } from "./causal-analysis-runtime.js";
-import { createPfaceEstimator } from "./causal-estimation.js";
-import { createCcrEngine } from "./ccr.js";
 import { createConnectorGovernance } from "./connector-governance.js";
 import { createConstructSubstratePlanner } from "./construct-substrate.js";
 import { CORPUS_ROLE_IDS, createCorpusRegistry } from "./corpus-registry.js";
 import { invalidateCorpusIdentityMeasurements, prepareCorpusIdentityMetadata } from "./corpus-identity-runtime.js";
 import { createCorrectionMemory } from "./correction-memory.js";
-import { createCounterfactualCognition } from "./counterfactual-cognition.js";
 import { traceEvent } from "./debug/trace.js";
 import { createSemanticEntailmentEngine } from "./entailment.js";
 import { assertValidEvaluationCondition } from "./evaluation-flags.js";
@@ -131,7 +128,6 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
   const fieldEngine = createAlphaFieldEngine({ clock, relationPotentialModel: deps.relationPotentialModel, fieldOperatorRouting: deps.fieldOperatorRouting });
   const semanticProofSystem = createSemanticProofSystem({ hasher });
   const entailment = createSemanticEntailmentEngine({ idFactory, hasher, semanticProofSystem });
-  const ccr = createCcrEngine();
   const pca = createProofCarryingAnswer();
   const candidates = createCandidateEngine();
   const judge = createJudge();
@@ -141,14 +137,12 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
   const functionalCognitionEngine = createFunctionalCognitionEngine();
   const ssd = createSpectralSelfDistillation();
   const fcs = createFunctionalConsciousnessScore();
-  const pface = createPfaceEstimator();
   const programBuilder = createProgramGraphBuilder({ idFactory, hasher });
   const validationBuilder = createValidationGraphBuilder({ idFactory });
   const emissionEngine = createEmissionEngine({ idFactory });
   const prediction = createPredictionLayer({ idFactory });
   const alphaPersistence = createAlphaFieldPersistence({ hasher });
   const constructSubstrate = createConstructSubstratePlanner({ idFactory, hasher });
-  const counterfactual = createCounterfactualCognition({ hasher });
   const connectorGovernance = createConnectorGovernance({ hasher, now: () => clock.now() });
   const safetyRails = createSafetyRailEngine({ hasher });
   const semanticMemory = createSemanticMemoryIndex({ hasher });
@@ -289,9 +283,9 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     languageMemoryRuntime,
     lifecycle: { append, withBufferedEventWrites, kernelTrace },
     engines: {
-      actionGraphBuilder, alphaPersistence, answerRevision, candidates, ccr, connectorGovernance,
-      constructSubstrate, correctionMemory, counterfactual, emissionEngine, entailment,
-      fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual, pca, pface,
+      actionGraphBuilder, alphaPersistence, answerRevision, candidates, connectorGovernance,
+      constructSubstrate, correctionMemory, emissionEngine, entailment,
+      fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual, pca,
       powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
       semanticProofSystem, ssd, toolCognition, trainingOrchestrator, translationEngine, validationBuilder
     }

@@ -14,7 +14,6 @@ import { planInventions } from "../invention-planner.js";
 import { updateDialogueState } from "../dialogue-pragmatics.js";
 import { createSemanticEntailmentEngine } from "../entailment.js";
 import { createCandidateEngine } from "../candidate.js";
-import { createCcrEngine } from "../ccr.js";
 import { createMouth } from "../mouth.js";
 import { createCorrectionMemory } from "../correction-memory.js";
 import { inventionConstructNode } from "../prediction.js";
@@ -64,7 +63,7 @@ it.each(["Inception", "κάλυ月", "🪐한국"])("cold-realizes the source-ow
     graph: { nodes: [], edges: [], hyperedges: [], bounded: true, query: {} }, construct: base });
   const entailment = createSemanticEntailmentEngine({ idFactory: ids, hasher }).check({ text: requestText, evidence: [], nodes: [], field, createdAt: 1 });
   const candidates = createCandidateEngine().generate({ requestText, requestedAuthority: "creative", field, entailment, evidence: [], inventionCandidates: planned,
-    proofAnswer: "", learningNeeds: [], ccr: createCcrEngine().run({ text: requestText, evidence: [], nodes: [], edges: [], field, entailment }) });
+    proofAnswer: "", learningNeeds: [] });
   const selected = candidates.candidates.find(candidate => candidate.kind === "creative-candidate")!;
   const invention = planned.find(construct => construct.id === jsonRecord(selected.audit).constructId)!;
   const spoken = await createMouth({ languageMemory: runtime, correctionMemory: createCorrectionMemory({ idFactory: ids, hasher }), hashText: text => hasher.digestHex(text) })

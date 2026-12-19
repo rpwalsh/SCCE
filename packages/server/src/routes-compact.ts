@@ -90,7 +90,6 @@ export function compactTurnResult(result: TurnResult): Record<string, unknown> {
     languageAcquisition: compactJson(result.languageAcquisition, 2),
     translation: compactJson(result.translation, 2),
     corrections: compactJson(result.corrections, 2),
-    pface: compactJson(result.pface, 2),
     actionGraph: compactJson(result.actionGraph, 1),
     functionalCognition: compactJson(result.functionalCognition, 1),
     diagnostics: {

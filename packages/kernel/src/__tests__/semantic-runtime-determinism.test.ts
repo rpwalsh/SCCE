@@ -3,7 +3,6 @@
 import { describe, expect, it } from "vitest";
 import { buildCalibrationModel } from "../scoring/calibration.js";
 import { calibrationObservationRecord } from "../calibration-spine.js";
-import { createCcrEngine, type CcrInput } from "../ccr.js";
 import { targetProfilePatternRecord } from "../dialogue-learning.js";
 import { createIdFactory } from "../ids.js";
 import {
@@ -18,14 +17,6 @@ import { createCorrectionEngine, type TranslationFeedback } from "../translation
 import type { Clock, EpisodeId } from "../types.js";
 
 describe("semantic runtime deterministic replay", () => {
-  it("keeps CCR recency scoring stable under an injected clock", () => {
-    const first = createCcrEngine({ clock: fixedClock() }).run(ccrInput());
-    const second = createCcrEngine({ clock: fixedClock() }).run(ccrInput());
-
-    expect(second.l1).toEqual(first.l1);
-    expect(second.audit).toEqual(first.audit);
-  });
-
   it("replays calibration and dialogue record timestamps and identities exactly", () => {
     const observationInput = {
       calibrationId: "fixture.calibration",
@@ -153,42 +144,3 @@ function feedback(): TranslationFeedback {
   };
 }
 
-function ccrInput(): CcrInput {
-  return {
-    text: "alpha",
-    evidence: [{
-      id: "evidence.fixture",
-      sourceId: "source.fixture",
-      sourceVersionId: "source-version.fixture",
-      chunkId: "chunk.fixture",
-      byteStart: 0,
-      byteEnd: 5,
-      text: "alpha.",
-      textPreview: "alpha.",
-      mediaType: "text/plain",
-      status: "promoted",
-      observedAt: 1_740_000_000_000,
-      features: ["alpha"],
-      alpha: 0.9,
-      metadata: {}
-    } as never],
-    nodes: [],
-    edges: [],
-    field: {
-      seeds: [],
-      active: [],
-      ppf: [],
-      causalMass: [],
-      alphaTrace: {
-        normalizedLaplacian: { values: [[1]] },
-        laplacian: { values: [[1]] },
-        surfaces: { bond: 1 }
-      }
-    } as never,
-    entailment: {
-      force: "observed",
-      contradiction: 0,
-      claim: { features: ["alpha"] }
-    } as never
-  };
-}

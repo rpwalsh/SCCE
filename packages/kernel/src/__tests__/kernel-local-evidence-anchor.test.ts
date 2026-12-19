@@ -86,8 +86,6 @@ const proofEngineCalls = vi.hoisted(() => ({
   ablatedSupport: 0,
   entailment: 0,
   semanticProof: 0,
-  ccr: 0,
-  pface: 0
 }));
 
 const entailmentRecorder = vi.hoisted(() => ({
@@ -128,40 +126,6 @@ vi.mock("../semantic-proof-system.js", async importOriginal => {
         prove: (...proveArgs: Parameters<typeof engine.prove>) => {
           proofEngineCalls.semanticProof += 1;
           return engine.prove(...proveArgs);
-        }
-      };
-    }
-  };
-});
-
-vi.mock("../ccr.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../ccr.js")>();
-  return {
-    ...actual,
-    createCcrEngine: (...args: Parameters<typeof actual.createCcrEngine>) => {
-      const engine = actual.createCcrEngine(...args);
-      return {
-        ...engine,
-        run: (...runArgs: Parameters<typeof engine.run>) => {
-          proofEngineCalls.ccr += 1;
-          return engine.run(...runArgs);
-        }
-      };
-    }
-  };
-});
-
-vi.mock("../causal-estimation.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../causal-estimation.js")>();
-  return {
-    ...actual,
-    createPfaceEstimator: (...args: Parameters<typeof actual.createPfaceEstimator>) => {
-      const engine = actual.createPfaceEstimator(...args);
-      return {
-        ...engine,
-        estimate: (...estimateArgs: Parameters<typeof engine.estimate>) => {
-          proofEngineCalls.pface += 1;
-          return engine.estimate(...estimateArgs);
         }
       };
     }
@@ -2533,8 +2497,6 @@ describe("kernel local evidence source anchoring", () => {
       proofEngineCalls.ablatedSupport = 0;
       proofEngineCalls.entailment = 0;
       proofEngineCalls.semanticProof = 0;
-      proofEngineCalls.ccr = 0;
-      proofEngineCalls.pface = 0;
     };
     const kernelFor = (storage: ScceStorage, fixedTime: number) => {
       const clock = createClock({ fixedTime, stepMs: 1 });
@@ -2549,7 +2511,7 @@ describe("kernel local evidence source anchoring", () => {
       });
     };
 
-    // A pure-invention request has no source text for entailment/semanticProof/ccr
+    // A pure-invention request has no source text for entailment/semanticProof
     // to find a match against, but the machinery must still be REACHED -- an
     // embedded factual claim inside an otherwise-creative turn only gets a real
     // proof verdict if this infrastructure isn't skipped wholesale just because
@@ -2568,8 +2530,6 @@ describe("kernel local evidence source anchoring", () => {
     expect(proofEngineCalls.ablatedSupport).toBe(0);
     expect(proofEngineCalls.entailment).toBeGreaterThan(0);
     expect(proofEngineCalls.semanticProof).toBeGreaterThan(0);
-    expect(proofEngineCalls.ccr).toBeGreaterThan(0);
-    expect(proofEngineCalls.pface).toBeGreaterThan(0);
 
     const factualLanguage = sourceOwnedAnswerhoodLanguage(
       "write r0. writes r0. wrote r0. written r0. writing r0."
@@ -2590,8 +2550,6 @@ describe("kernel local evidence source anchoring", () => {
     expect(proofEngineCalls.ablatedSupport).toBe(0);
     expect(proofEngineCalls.entailment).toBeGreaterThan(0);
     expect(proofEngineCalls.semanticProof).toBeGreaterThan(0);
-    expect(proofEngineCalls.ccr).toBeGreaterThan(0);
-    expect(proofEngineCalls.pface).toBeGreaterThan(0);
   });
 
   it("keeps a source-inspired request creative while retaining only its factual premise evidence", async () => {

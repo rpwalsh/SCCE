@@ -1,7 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
-import { createPfaceEstimator } from "../causal-estimation.js";
 import { createCausalDiscoveryEngine } from "../causal.js";
 import { assessStabilityAdjustedSupport, createCausalMath, mediatorPathRedundancyPruning } from "../causal-math.js";
 import type { FieldState, GraphEdge, GraphNode } from "../types.js";
@@ -28,31 +27,6 @@ describe("causal math truthfulness contracts", () => {
     })).toEqual(old);
   });
 
-  it("does not identify a numerical causal effect from graph-only inputs", () => {
-    const { nodes, edges, field } = graphFixture();
-    const estimate = createPfaceEstimator().estimate({
-      nodes,
-      edges,
-      field,
-      treatment: nodes[0]!.id,
-      outcome: nodes[2]!.id,
-      homogeneityVerified: true
-    });
-
-    expect(estimate).toBeDefined();
-    expect(estimate).toMatchObject({
-      numericalEffectStatus: "not_identified",
-      numericalEffect: null,
-      structuralAdjustmentHypothesis: {
-        kind: "frontdoor_candidate",
-        assumptionsVerified: false
-      }
-    });
-    expect(estimate!.graphEffectHeuristic).toBeGreaterThan(-1);
-    expect(estimate!.graphEffectHeuristic).toBeLessThan(1);
-    expect(estimate!.reason).toContain("numerical causal effect not identified");
-    expect(JSON.stringify(estimate)).not.toMatch(/pearlAte|pfaceAte|doIdentified|observationalAdjustment|theorem/);
-  });
 
   it("separates sampled uncertainty from the spectral stability penalty", () => {
     const manySamples = assessStabilityAdjustedSupport({

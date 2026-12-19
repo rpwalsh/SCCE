@@ -22,8 +22,6 @@ import { bindSourceRequestEditResponse, learnedSourceRequestEditForText } from "
 import { candidateIsVerifiedBoundValue, candidateSurvivesRealizationContract, compileRealizationContract, resolveRequestValueBinding, semanticAnswerConstructFacts } from "./semantic-answer-construct.js";
 import { inspectLearnedRequestOmittedSlot, sourceConstructionRequestPropositionMatches, sourceConstructionRequestValueResolver } from "./source-construction-request-binding.js";
 import { learnedEntitySurfacesFromLanguageMemory, namedSubjectAnchors } from "./kernel-answer-primitives.js";
-import { createPfaceEstimator } from "./causal-estimation.js";
-import { createCcrEngine } from "./ccr.js";
 import { cognitiveProposalComparisonReceipt, planCognitiveProposals, type CognitiveActionPlan } from "./cognitive-planner.js";
 import { createConnectorGovernance } from "./connector-governance.js";
 import { createConstructSubstratePlanner } from "./construct-substrate.js";
@@ -45,7 +43,6 @@ import {
   type TranslationCorrectionPrior
 } from "./translation-correction-engine.js";
 import { compileCreativeRequestFrameFromCompatibilityModels, creativeRequestSourcePrerequisites, type CreativeRequestFrame } from "./creative-event-compatibility.js";
-import { createCounterfactualCognition } from "./counterfactual-cognition.js";
 import { compileCounterclaimSearchIntent, realizeCounterclaimSearchIntent } from "./counterclaim-search.js";
 import { traceEvent } from "./debug/trace.js";
 import { DEFAULT_USER_STYLE_PROFILE, dialogueTargetProfileId, updateDialogueState } from "./dialogue-pragmatics.js";
@@ -71,7 +68,6 @@ import { EVALUATION_COMPONENT_IDS, disabledComponentsForCondition, type Evaluati
 import {
   createAblatedSupportEntailment,
   disabledLearnedSemanticRetrieval,
-  emptyCcrResult,
   emptyPowerWalkResult,
   emptySemanticProofResult,
   emptySurfaceLanguageMemory,
@@ -519,11 +515,9 @@ export function createProductionTurnRuntime(options: {
     alphaPersistence: ReturnType<typeof createAlphaFieldPersistence>;
     answerRevision: ReturnType<typeof createAnswerRevisionCoordinator>;
     candidates: ReturnType<typeof createCandidateEngine>;
-    ccr: ReturnType<typeof createCcrEngine>;
     connectorGovernance: ReturnType<typeof createConnectorGovernance>;
     constructSubstrate: ReturnType<typeof createConstructSubstratePlanner>;
     correctionMemory: ReturnType<typeof createCorrectionMemory>;
-    counterfactual: ReturnType<typeof createCounterfactualCognition>;
     emissionEngine: ReturnType<typeof createEmissionEngine>;
     entailment: ReturnType<typeof createSemanticEntailmentEngine>;
     fcs: ReturnType<typeof createFunctionalConsciousnessScore>;
@@ -534,7 +528,6 @@ export function createProductionTurnRuntime(options: {
     mouth: ReturnType<typeof createMouth>;
     multilingual: ReturnType<typeof createMultilingualAcquisitionEngine>;
     pca: ReturnType<typeof createProofCarryingAnswer>;
-    pface: ReturnType<typeof createPfaceEstimator>;
     powerWalk: ReturnType<typeof createTypedTemporalWalkEngine>;
     prediction: ReturnType<typeof createPredictionLayer>;
     programBuilder: ReturnType<typeof createProgramGraphBuilder>;
@@ -836,10 +829,10 @@ export function createProductionTurnRuntime(options: {
   const { activeBrainMarker, calibrationModelsCached, correctionRulesCached } = runtimeMemory;
   const { learnHydrateReplan } = runtimeAcquisition;
   const {
-    actionGraphBuilder, alphaPersistence, answerRevision, candidates, ccr, connectorGovernance,
-    constructSubstrate, correctionMemory, counterfactual, emissionEngine,
+    actionGraphBuilder, alphaPersistence, answerRevision, candidates, connectorGovernance,
+    constructSubstrate, correctionMemory, emissionEngine,
     entailment, fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual,
-    pca, pface, powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
+    pca, powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
     semanticProofSystem, ssd, toolCognition, trainingOrchestrator, translationEngine, validationBuilder
   } = engines;
 
@@ -2699,8 +2692,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           promoted: [] as EvidenceSpan[],
           entailmentResult: createAblatedSupportEntailment({ requestText: proofClaimText, field, idFactory, createdAt: clock.now() }),
           semanticProof: emptySemanticProofResult(proofClaimText, hasher),
-          ccrResult: emptyCcrResult(proofClaimText),
-          pfaceEstimate: undefined
         });
       const supportBundle = evaluationComponent(
           "support-engine",
@@ -2743,24 +2734,15 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               },
               support: { source: "entailment.shared_semantic_proof", includedInEntailmentDuration: true }
             });
-            const ccrStarted = Date.now();
-            const ccrResult = ccr.run({ text: proofClaimText, evidence: proofCandidateEvidence, nodes: proofNodes, edges: proofEdges, field, entailment: entailmentResult });
-            kernelTrace({
-              stage: "proof.ccr",
-              label: "kernel.turn",
-              durationMs: Date.now() - ccrStarted
-            });
             return {
               promoted: proofCandidateEvidence,
               entailmentResult,
               semanticProof,
-              ccrResult,
-              pfaceEstimate: pface.estimate({ nodes: proofNodes, edges: proofEdges, field })
             };
           },
           emptySupportBundle
         );
-      let { promoted, entailmentResult, semanticProof, ccrResult, pfaceEstimate } = supportBundle;
+      let { promoted, entailmentResult, semanticProof } = supportBundle;
       // The epistemic category of this answer, computed rather than asserted.
       //
       // `assessClaimSupport` carries the ladder this architecture claims to keep distinct -- retrieval support,
@@ -2859,10 +2841,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           semanticVerdict: semanticProof.verdict
         }
       });
-      entailmentResult.proof.scores = { ...(entailmentResult.proof.scores as Record<string, JsonValue>), ccr: ccrResult.audit, semanticProofSystem: semanticProof.replay };
-      if (pfaceEstimate) entailmentResult.proof.scores = { ...(entailmentResult.proof.scores as Record<string, JsonValue>), pface: pfaceEstimate.audit };
+      entailmentResult.proof.scores = { ...(entailmentResult.proof.scores as Record<string, JsonValue>), semanticProofSystem: semanticProof.replay };
       await deps.storage.proofs.putProof(entailmentResult.proof);
-      events.push(await append(eventFactory.create({ episodeId, typeId: "SemanticEntailmentChecked", payload: { proofId: entailmentResult.proof.id, force: entailmentResult.force, assistantForce: entailmentAssistantForceClass, assistantForceTrace: entailmentAssistantForce.audit, support: entailmentResult.support, contradiction: entailmentResult.contradiction, lcb: entailmentResult.faithfulnessLcb, boundaries: entailmentResult.boundaries, ccr: ccrResult.audit, semanticProofSystem: { id: semanticProof.id, verdict: semanticProof.verdict, support: semanticProof.support, contradiction: semanticProof.contradiction, obligations: semanticProof.obligations.length, counterexamples: semanticProof.counterexamples.length }, supportAssessment: toJsonValue({ category: supportAssessment.category, belief: supportAssessment.belief, plausibility: supportAssessment.plausibility, contradictionRatio: supportAssessment.contradictionRatio, limitations: [...supportAssessment.limitations] }), pface: pfaceEstimate?.audit ?? null } })));
+      events.push(await append(eventFactory.create({ episodeId, typeId: "SemanticEntailmentChecked", payload: { proofId: entailmentResult.proof.id, force: entailmentResult.force, assistantForce: entailmentAssistantForceClass, assistantForceTrace: entailmentAssistantForce.audit, support: entailmentResult.support, contradiction: entailmentResult.contradiction, lcb: entailmentResult.faithfulnessLcb, boundaries: entailmentResult.boundaries, semanticProofSystem: { id: semanticProof.id, verdict: semanticProof.verdict, support: semanticProof.support, contradiction: semanticProof.contradiction, obligations: semanticProof.obligations.length, counterexamples: semanticProof.counterexamples.length }, supportAssessment: toJsonValue({ category: supportAssessment.category, belief: supportAssessment.belief, plausibility: supportAssessment.plausibility, contradictionRatio: supportAssessment.contradictionRatio, limitations: [...supportAssessment.limitations] }) } })));
       events.push(await append(eventFactory.create({ episodeId, typeId: "EvidenceLinked", payload: { evidenceIds: entailmentResult.evidenceIds } })));
       kernelTrace({
         stage: "proof.attach",
@@ -3476,7 +3457,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             fakeEvidenceForbidden: true
           })
         }
-        : composeEvidenceGroundedAnswer({ requestText: input.text, entailment: answerEntailmentSeed, evidence: selectedEvidence, field, ccr: ccrResult, languageModels: surfaceLanguageModels, languageMemory: surfaceLanguageMemory, entitySurfaces: corpusNamedIdentities(input.text), locale });
+        : composeEvidenceGroundedAnswer({ requestText: input.text, entailment: answerEntailmentSeed, evidence: selectedEvidence, field, languageModels: surfaceLanguageModels, languageMemory: surfaceLanguageMemory, entitySurfaces: corpusNamedIdentities(input.text), locale });
       // Real bug, confirmed live: for "when did Ada Lovelace die?", the
       // longPathBasisAnswer branch above (bypasses composeEvidenceGroundedAnswer
       // entirely) picked a sentence that merely scored well lexically --
@@ -3613,22 +3594,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           object: realizationSourceFact?.object ?? null,
           requestedSlotId: realizationContract?.requestedSlotId ?? null,
           requiredRelationUnits: realizationContract?.requiredRelationUnits ?? []
-        }
-      });
-      const counterfactualWorld = counterfactual.simulate({
-        graph,
-        query: {
-          targetFeatures: featureSet(input.text, 512),
-          interventions: field.seeds.slice(0, 3).map((seed, index) => ({
-            id: `field_seed_${index}`,
-            nodeId: seed.nodeId,
-            value: Math.max(0, Math.min(1, seed.weight)),
-            operator: "increase" as const,
-            confidence: Math.max(0, Math.min(1, seed.weight)),
-            reason: seed.feature
-          })),
-          horizon: 4,
-          maxPaths: 32
         }
       });
       const capabilityPlanPreview = toolCognition.previewPlans({
@@ -4093,7 +4058,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         field,
         construct: candidateConstructSeed,
         inventions: inventionCandidates,
-        counterfactualWorlds: [counterfactualWorld],
         translationPlans: productionTranslationPlan ? [productionTranslationPlan] : [],
         programGraphs: candidateConstructSeed.program ? [candidateConstructSeed.program] : [],
         workspacePlans: workspacePlanContext.plans,
@@ -4210,7 +4174,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         entailment: answerEntailmentSeed,
         evidence: requestedValueDemandUnbound ? [] : selectedEvidence,
         field,
-        ccr: ccrResult,
         proofAnswer,
         ownerSessionEvidenceIds: currentOwnerEvidenceIds,
         learningNeeds: earlyLearningNeeds,
@@ -5002,7 +4965,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       });
       events.push(await append(eventFactory.create({ episodeId, typeId: "ConstructGraphBuilt", payload: construct })));
       events.push(await append(eventFactory.create({ episodeId, typeId: "ConstructGraphBuilt", payload: { substrate: assembly.audit, constructGraphId: spokenConstructGraph.id } })));
-      events.push(await append(eventFactory.create({ episodeId, typeId: "CounterfactualSimulated", payload: { counterfactual: counterfactualWorld.audit } })));
       events.push(await append(eventFactory.create({ episodeId, typeId: "ActionPrepared", payload: { safety: safetyWithPlans.audit, toolPlan: toolPlan.policyAudit } })));
       if (construct.program) events.push(await append(eventFactory.create({ episodeId, typeId: "ProgramGraphBuilt", payload: construct.program })));
       if (construct.artifacts.length) events.push(await append(eventFactory.create({ episodeId, typeId: "FileGraphBuilt", payload: { files: construct.artifacts.map(file => ({ path: file.path, contentHash: file.contentHash, role: file.role })) } })));
@@ -5694,7 +5656,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         reportsSourceConflict: semanticProof.mutualSourceContradiction,
         unresolvedObligations: unresolvedObligationCount(answerEntailment.boundaries ?? entailmentResult.boundaries)
       });
-      const runtimeReadinessForEmission = runtimeOrchestrator.readiness({ dag: runtimeDag, safety: safetyWithPlans, retrieval, field, alphaRecord, entailment: answerEntailment, construct: spokenConstructGraph, assembly, toolPlan, capabilityPlans, counterfactual: counterfactualWorld, validation, emission: rawEmission });
+      const runtimeReadinessForEmission = runtimeOrchestrator.readiness({ dag: runtimeDag, safety: safetyWithPlans, retrieval, field, alphaRecord, entailment: answerEntailment, construct: spokenConstructGraph, assembly, toolPlan, capabilityPlans, validation, emission: rawEmission });
       const runtimeCoherence = decideRuntimeCoherence({
         requestText: input.text,
         answerText: answer,
@@ -5703,7 +5665,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         assistantForce: longPathBasisAnswer
           ? assistantForceFromLocalEvidenceAudit(longPathBasisAnswer.audit, emissionAssistantForce.force)
           : emissionAssistantForce.force,
-        counterfactual: judged.selected.kind === "counterfactual-response" ? counterfactualWorld : undefined,
         readiness: runtimeReadinessForEmission,
         discourseObject: discourseObjectTrace,
         mouthAudit: toJsonValue({ surfacePlan: spoken.surfacePlan, trace: spoken.realizationTrace, inspectRefs: spoken.inspectRefs, uncertainty: spoken.uncertainty }),
@@ -5977,9 +5938,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           temporalConflicts: toJsonValue(temporalConflicts.map(([left, right]) => ({ leftEdgeId: String(left.id), rightEdgeId: String(right.id) }))),
           repoCognition,
           documentGeneration,
-          actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, counterfactual: counterfactualWorld.audit, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenanceDeferred: true, maintenance: afterTurnMaintenance.audit }),
+          actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenanceDeferred: true, maintenance: afterTurnMaintenance.audit }),
           proofCarryingAnswer: pcaReport.audit,
-          pface: pfaceEstimate?.audit,
           languageAcquisition: toJsonValue({ maintenanceDeferred: true, maintenance: afterTurnMaintenance.audit }),
           mouth: toJsonValue({ surfacePlan: spoken.surfacePlan, trace: spoken.realizationTrace, inspectRefs: spoken.inspectRefs, uncertainty: spoken.uncertainty }),
           runtimeCoherence: runtimeCoherenceTrace,
@@ -6135,7 +6095,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         temporalConflicts: toJsonValue(temporalConflicts.map(([left, right]) => ({ leftEdgeId: String(left.id), rightEdgeId: String(right.id) }))),
         repoCognition,
         documentGeneration,
-        actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, counterfactual: counterfactualWorld.audit, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenance: afterTurnMaintenance.audit }),
+        actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenance: afterTurnMaintenance.audit }),
         selfState,
         selfDistillation: selfDistillationAudit,
         functionalConsciousness: functionalConsciousnessAudit,
@@ -6149,7 +6109,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         ...(inheritedRuntimeMotion ?? performedRuntimeMotion ? { runtimeMotion: toJsonValue((inheritedRuntimeMotion ?? performedRuntimeMotion) as RuntimeReplanMotion) } : {}),
         discourseObject: discourseObjectTrace,
         proofCarryingAnswer: pcaReport.audit,
-        pface: pfaceEstimate?.audit,
         languageAcquisition: languageAcquisition.audit,
         translation: translationPlan,
         mouth: toJsonValue({ surfacePlan: spoken.surfacePlan, trace: spoken.realizationTrace, inspectRefs: spoken.inspectRefs, uncertainty: spoken.uncertainty }),
