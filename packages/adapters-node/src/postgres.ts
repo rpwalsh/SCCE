@@ -382,7 +382,14 @@ export class PostgresStorageAdapter implements ScceStorage {
     this.q = `"${options.schema}"`;
     this.url = options.url;
     this.informationAccess = options.informationAccess;
-    this.pool = new Pool({ connectionString: options.url, ssl: options.ssl });
+    // Measured, not assumed: this adapter generates very large SQL (the listLanguagePatterns read is
+    // ~132k characters / ~277 parameters of CTE stack). PostgreSQL's JIT compiles that expression tree
+    // with LLVM on every execution and the compilation is never amortized -- the queries are generated,
+    // not repeated verbatim. EXPLAIN ANALYZE on the pattern read: execution ~5ms, JIT emission ~1.54s.
+    // A/B on identical rows: trace brain (8 patterns) 1,400-1,600ms -> 27ms; December proof brain
+    // (45,202 patterns) 2,150-2,900ms -> 620-830ms. JIT off wins at both scales for this query family,
+    // so every pooled connection starts with it off.
+    this.pool = new Pool({ connectionString: options.url, ssl: options.ssl, options: "-c jit=off" });
     this.events = createEventLedger(this);
     this.conversation = createConversationStore(this);
     this.ingestion = createIngestionCheckpointStore(this);
