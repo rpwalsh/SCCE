@@ -1592,6 +1592,12 @@ export interface ScceKernelDeps {
    * artifact once the adapter has hydrated it. Absent means the field engine runs its identity branch.
    */
   relationPotentialModel?: RelationPotentialModel | (() => RelationPotentialModel | undefined);
+  /**
+   * Optional fitted calibration model set installed from a durable artifact (see calibration-artifact.ts), or a
+   * provider that yields it once the adapter has loaded the artifact. When present it is the set turns consult;
+   * absent means runtime-memory-control refits from the calibration observation table on its cache cycle.
+   */
+  calibrationModelSet?: import("./calibration-spine.js").CalibrationModelSet | (() => import("./calibration-spine.js").CalibrationModelSet | undefined);
   /** Explicit opt-in weights that allow bounded field-operator output to rerank activation mass. */
   fieldOperatorRouting?: import("./field.js").FieldOperatorRoutingConfig;
   /** Durable fit/validate/promote store for the relation-potential artifact. */

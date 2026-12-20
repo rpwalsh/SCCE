@@ -350,6 +350,7 @@ import {
   dialogueInterpretationAdjustmentsFromMetadata,
   preferredDialogueEvidenceForAdjustments,
   preselectionReferentProofEvidenceIds,
+  resolveTurnDiscourseState,
   typedDialoguePreselection,
   typedDialogueTurnContext
 } from "./turn-dialogue-preselection.js";
@@ -364,6 +365,7 @@ export {
   conversationTurnSurfacesFromMetadata,
   dialogueInterpretationAdjustmentsFromMetadata,
   preselectionReferentProofEvidenceIds,
+  resolveTurnDiscourseState,
   typedDialoguePreselection,
   typedDialogueTurnContext
 } from "./turn-dialogue-preselection.js";
@@ -2979,6 +2981,35 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           adjustmentIds: dialogueInterpretationAdjustments.map(adjustment => adjustment.id).slice(0, 16)
         }
       });
+      // The preselection is this turn's discourse resolution input: resolving
+      // it here produces the DialogueCognitiveState the planning handoff
+      // below conditions on and the after-turn writer persists, instead of
+      // the handoff being limited to whatever a previous turn left behind.
+      const dialogueResolution = resolveTurnDiscourseState({
+        observation: dialoguePreselection.observation,
+        candidates: dialoguePreselection.candidates,
+        graph,
+        selectedEvidence,
+        entailment: entailmentResult,
+        previousState: previousDialogueCognitiveState,
+        interpretationAdjustments: dialogueInterpretationAdjustments,
+        hasher
+      });
+      kernelTrace({
+        stage: "dialogue.resolution",
+        label: "kernel.turn",
+        counts: {
+          referents: dialogueResolution.state.referents.length,
+          topics: dialogueResolution.state.topics.length,
+          bindings: dialogueResolution.state.bindings.length,
+          admittedBindings: dialogueResolution.state.bindings.filter(binding => binding.admitted).length
+        },
+        support: {
+          stateId: dialogueResolution.state.id,
+          previousStateId: previousDialogueCognitiveState?.id ?? null,
+          observationId: dialogueResolution.state.observationId
+        }
+      });
       const preferredDialogueEvidenceIds = preferredDialogueEvidenceForAdjustments(dialoguePreselection.candidates, dialogueInterpretationAdjustments);
       if (preferredDialogueEvidenceIds) selectedEvidence = withRequestedValueOwners(selectedEvidence.filter(span => preferredDialogueEvidenceIds.has(String(span.id))));
       kernelTrace({
@@ -5043,7 +5074,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         previousConversationPlan,
         requestCommunicativeAct: requestAct,
         dialoguePlanningHandoff: createDiscoursePlanningHandoff({
-          state: previousDialogueCognitiveState,
+          state: dialogueResolution.state,
           dialogueDependence: requirementField.dialogueDependence,
           inferentialDepth: requirementField.inferentialDepth,
           detailDemand: requirementField.brevityDetailBalance
@@ -5849,6 +5880,35 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           realizationSteps: selectedConversationPlan.realizationSteps.length, roles: selectedConversationPlan.roles.length },
           support: { stateId: persisted.state.id, previousStateId: previousConversationPlan?.id ?? null,
             authority: selectedConversationPlan.authority, externallyFactual: false, persistence: persisted.result } });
+      }
+      // After-turn writer for the dialogue cognitive state resolved above.
+      // The reader at the top of the turn (durable head, then resident copy)
+      // only ever had a writer in tests; persisting here — after the answer
+      // is settled, alongside the conversation-plan persist — is what makes
+      // the next turn's previousDialogueCognitiveState real. A failed or
+      // conflicted compare-and-set leaves the prior head untouched and never
+      // retracts a settled answer, the same convention as the
+      // construction-cycle persist above.
+      if (dialogueCognitiveMemory) {
+        try {
+          const persistedDialogueState = await dialogueCognitiveMemory.persist(
+            dialogueResolution.state,
+            clock.now(),
+            previousDialogueCognitiveState ?? null
+          );
+          if (persistedDialogueState.result.stored) {
+            residentDialogueCognitiveStates.set(dialogueConversationId, dialogueResolution.state);
+          }
+          kernelTrace({ stage: "dialogue.cognitive_state", label: "kernel.turn", counts: { stored: persistedDialogueState.result.stored ? 1 : 0,
+            bindings: dialogueResolution.state.bindings.length, referents: dialogueResolution.state.referents.length },
+            support: { stateId: dialogueResolution.state.id, previousStateId: previousDialogueCognitiveState?.id ?? null,
+              persistence: persistedDialogueState.result } });
+        } catch {
+          // Durable continuity improves later turns; it is never a reason to
+          // fail a turn whose answer is already settled.
+        }
+      } else {
+        residentDialogueCognitiveStates.set(dialogueConversationId, dialogueResolution.state);
       }
       await deps.storage.constructs.putEmission(emission);
       markValidationWindow("putEmission");

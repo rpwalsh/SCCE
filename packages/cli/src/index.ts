@@ -2,8 +2,11 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { runAskViaApi, runChatViaApi } from "./api-surface.js";
 import { runModelCommand, runSensorCommand, runSettingsCommand } from "./settings-commands.js";
 import { runCodeCommand } from "./code-command.js";
+import { runCalibrationCommand } from "./calibration-commands.js";
 import { commandHelp, helpAsJson, renderHelp, suggestCommand } from "./help.js";
 import { declineView, renderDecline } from "@scce/kernel";
 import { negotiateLearning, runLearnCommand } from "./learning-commands.js";
@@ -78,6 +81,36 @@ async function main(): Promise<void> {
     if (!report.ok) process.exitCode = 1;
     return;
   }
+  // Conversational surfaces go through the server API (auto-starting the daemon when
+  // absent), never an in-process runtime: they are dispatched before config/runtime
+  // construction, like doctor, because the daemon owns the runtime.
+  if (parsed.command === "ask") {
+    const prompt = parsed.args.join(" ").trim();
+    if (!prompt) return usage("scce ask <prompt>");
+    process.exitCode = await runAskViaApi({
+      configPath: parsed.configPath,
+      prompt,
+      json: parsed.json,
+      write: text => { process.stdout.write(text); }
+    });
+    return;
+  }
+  if (parsed.command === "chat") {
+    if (parsed.args.length) return usage("scce chat");
+    const lines = createInterface({ input: process.stdin, terminal: false });
+    try {
+      process.exitCode = await runChatViaApi({
+        configPath: parsed.configPath,
+        lines,
+        write: text => { process.stdout.write(text); },
+        writeErr: text => { process.stderr.write(text); },
+        ...(process.stdin.isTTY ? { prompt: () => { process.stdout.write("scce> "); } } : {})
+      });
+    } finally {
+      lines.close();
+    }
+    return;
+  }
   if (parsed.command === "hygiene") {
     await hygiene(parsed.args);
     return;
@@ -117,6 +150,9 @@ async function main(): Promise<void> {
         return;
       case "relation-potential":
         await relationPotential(parsed.configPath, runtime, parsed.args);
+        return;
+      case "calibration":
+        printJson(await runCalibrationCommand(runtime, parsed.args));
         return;
       case "self-rewrite":
         await selfRewrite(config, runtime, parsed.args);

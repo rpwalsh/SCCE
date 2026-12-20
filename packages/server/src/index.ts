@@ -4,8 +4,9 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { createNodeRuntime, readScceRuntimeConfig } from "@scce/adapters-node";
 import { drainDeferredDialoguePersistence, handleRequest, primePostgresStatus, serverPatchValidationRuntime } from "./routes.js";
-import { installProdCalibrations, createTrace, traceEvent } from "@scce/kernel";
+import { installProdCalibrations, parseCalibrationModelSetArtifact, type CalibrationModelSet, createTrace, traceEvent } from "@scce/kernel";
 import { createRuntimeStartupReadiness, startRuntimeSurface } from "./startup.js";
+import { ensureServerBearerToken } from "./server-token.js";
 import { startDreamCycle } from "./dream-cycle.js";
 
 /**
@@ -44,12 +45,48 @@ async function installProdCalibrationProfile(trace: ReturnType<typeof createTrac
     counts: { installed: result.installed.length, ignored: result.ignored.length }
   });
 }
+/**
+ * Installs the fitted calibration model-set artifact if this instance has one (produced by
+ * `scce calibration fit` from the recorded calibration observations). Absent is not an error: the runtime
+ * refits from the observation table on its cache cycle. Malformed is reported and NOT installed -- the
+ * parser fails closed, and a boot must never consult a set that did not survive validation.
+ */
+async function loadCalibrationModelSetArtifact(trace: ReturnType<typeof createTrace>): Promise<CalibrationModelSet | undefined> {
+  const path = process.env.SCCE_CALIBRATION_ARTIFACT ?? "artifacts/calibration/model-set-artifact.json";
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch {
+    traceEvent(trace, { stage: "server.calibration", label: "model_set.absent", support: { path, using: "live_observation_refit" } });
+    return undefined;
+  }
+  try {
+    const artifact = parseCalibrationModelSetArtifact(JSON.parse(raw));
+    traceEvent(trace, {
+      stage: "server.calibration",
+      label: "model_set.installed",
+      support: { path, modelSetId: artifact.modelSet.id, datasetId: artifact.evidence.datasetId, reportId: artifact.evidence.reportId },
+      counts: { observations: artifact.modelSet.observationCount, models: Object.keys(artifact.modelSet.models).length, evaluated: artifact.evidence.evaluatedKeys.length }
+    });
+    return artifact.modelSet;
+  } catch (error) {
+    traceEvent(trace, { stage: "server.calibration", label: "model_set.unreadable", support: { path, using: "live_observation_refit" }, warnings: [String((error as Error)?.message ?? error)] });
+    return undefined;
+  }
+}
 async function main(): Promise<void> {
   const trace = createTrace('server.start');
   const configPath = parseConfigPath(process.argv.slice(2)) ?? "scce.config.json";
   const config = await readScceRuntimeConfig(configPath);
+  // Daemon token provisioning: a configured token wins; otherwise a token
+  // file beside the config is reused or generated on first boot, so surfaces
+  // can auto-discover credentials without any manual token handling. Only
+  // the source and file path are reported -- never the token value.
+  const tokenResolution = await ensureServerBearerToken({ config, configPath });
+  process.stdout.write(`scce.server.token source=${tokenResolution.source}${tokenResolution.tokenFile ? ` file=${tokenResolution.tokenFile}` : ""}\n`);
   await installProdCalibrationProfile(trace);
-  const runtime = createNodeRuntime(config);
+  const calibrationModelSet = await loadCalibrationModelSetArtifact(trace);
+  const runtime = createNodeRuntime(config, calibrationModelSet ? { calibrationModelSet } : {});
   // Resolve the promoted relation-potential artifact before serving, so no turn runs the identity branch silently.
   await runtime.relationPotential.hydrated;
   const startupReadiness = createRuntimeStartupReadiness();

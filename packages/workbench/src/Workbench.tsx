@@ -88,7 +88,7 @@ const viewText: Record<View, { eyebrow: string; title: string; privacy: string }
   settings: { eyebrow: "LOCAL RUNTIME", title: "Settings / Capabilities", privacy: "Server-owned policy" }
 };
 
-export function Workbench({ disconnect, connectionScope, nativeCompanion }: { disconnect(): void; connectionScope: string; nativeCompanion: boolean }) {
+export function Workbench({ disconnect, connectionScope }: { disconnect(): void; connectionScope: string }) {
   const runtime = useLazyLoadQuery<WorkbenchRuntimeQuery>(runtimeQuery, {}, { fetchPolicy: "store-or-network" });
   const environment = useRelayEnvironment();
   const [draft, setDraft] = useState("");
@@ -134,7 +134,7 @@ export function Workbench({ disconnect, connectionScope, nativeCompanion }: { di
       {!runtime.runtime.ready && <StatusNotice tone="warning" title="Local engine not ready">Phase: {runtime.runtime.phase}. Read-only data may remain available, but new work is disabled.</StatusNotice>}
       {view === "work" && <WorkView taskId={taskId} submitted={submitted} draft={draft} busy={busy} error={error}
         ready={runtime.runtime.ready} disconnect={disconnect} setDraft={setDraft} submit={submit} controller={controller}
-        nativeCompanion={nativeCompanion} workspaceContext={workspaceContext} setWorkspaceContext={setWorkspaceContext} />}
+        workspaceContext={workspaceContext} setWorkspaceContext={setWorkspaceContext} />}
       {view === "learning" && <Suspense fallback={<Loading label="Loading sources and learning state" />}><LearningView /></Suspense>}
       {view === "data" && <Suspense fallback={<Loading label="Loading durable data status" />}><DataView /></Suspense>}
       {view === "settings" && <Suspense fallback={<Loading label="Loading settings and capabilities" />}><CapabilitiesView /></Suspense>}
@@ -175,7 +175,7 @@ function WorkspaceActionPolicies({ selected, onSelect, disabled }: { selected?: 
 }
 
 function WorkView(props: { taskId: string | null; submitted: string; draft: string; busy: boolean; error: string; ready: boolean;
-  disconnect(): void; setDraft(value: string): void; submit(): Promise<void>; controller: WorkbenchTurnController; nativeCompanion: boolean;
+  disconnect(): void; setDraft(value: string): void; submit(): Promise<void>; controller: WorkbenchTurnController;
   workspaceContext?: WorkspaceActionContextInput; setWorkspaceContext(value: WorkspaceActionContextInput | undefined): void }) {
   return <>
     <section className="conversation" aria-label="Current work and task">
@@ -184,8 +184,8 @@ function WorkView(props: { taskId: string | null; submitted: string; draft: stri
       {props.submitted && <article className="request"><span>You</span><p dir="auto">{props.submitted}</p></article>}
       {props.taskId && <Suspense fallback={<Loading label="Loading task" />}><Task id={props.taskId} disconnect={props.disconnect} controller={props.controller} ready={props.ready} key={props.taskId} /></Suspense>}
     </section>
-    {props.nativeCompanion && <Suspense fallback={<Loading label="Loading registered workspace scopes" />}><WorkspaceActionPolicies selected={props.workspaceContext}
-      onSelect={props.setWorkspaceContext} disabled={props.busy} /></Suspense>}
+    <Suspense fallback={<Loading label="Loading registered workspace scopes" />}><WorkspaceActionPolicies selected={props.workspaceContext}
+      onSelect={props.setWorkspaceContext} disabled={props.busy} /></Suspense>
     <form className="composer" onSubmit={event => { event.preventDefault(); void props.submit(); }}>
       {props.error && <p role="alert">{props.error}</p>}
       <label htmlFor="request">Your request</label><textarea id="request" dir="auto" value={props.draft} onChange={event => props.setDraft(event.target.value)}

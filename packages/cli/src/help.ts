@@ -25,6 +25,8 @@ export const CLI_GROUPS = [
 
 export const CLI_COMMANDS: CliCommandHelp[] = [
   { name: "turn", group: "Ask and inspect", summary: "Ask the brain one question; a decline is printed as an answer with its typed reason.", usage: ["scce turn [--detail=brief|normal|detailed|stepwise] [--session-id=<id>] <prompt>", "scce turn --workspace-code --path=<workspace-file> --diagnostic-code=<integer> <prompt>"] },
+  { name: "ask", group: "Ask and inspect", summary: "Ask one question through the server API (auto-starts the daemon); the answer streams as it arrives and a decline exits 1.", usage: ["scce ask <prompt>"] },
+  { name: "chat", group: "Ask and inspect", summary: "Interactive conversation through the server API (auto-starts the daemon); one server-side conversation per session, /exit or EOF ends it.", usage: ["scce chat"] },
   { name: "inspect", group: "Ask and inspect", summary: "Inspect brain, graph, evidence, traces, and legacy v2 artifacts.", usage: ["scce inspect <last|brain|graph|ingestion|codebase|self|language|graph-priors|language-memory|localization|corrections|math-spine|snapshot|proofs>", "scce inspect <import|source|evidence|trace> <id>", "scce inspect <v2-artifacts|stream|graph-shard|profile|ngram> <path> [limits]", "scce inspect topic <topic> [--question=<question>]", "scce inspect stream-topic <topic> [--path=<lookup-or-root>]"] },
   { name: "replay", group: "Ask and inspect", summary: "Replay a recorded episode.", usage: ["scce replay <episodeId>"] },
   { name: "benchmark", group: "Ask and inspect", summary: "Run a benchmark config.", usage: ["scce benchmark <config>"] },
@@ -55,6 +57,7 @@ export const CLI_COMMANDS: CliCommandHelp[] = [
   { name: "doctor", group: "Operate", summary: "Read-only environment and brain checks: node, memory/heap sizing, disk, pg tools, schema version.", usage: ["scce doctor [--config=<scce.config.json>]"] },
   { name: "ranker", group: "Database and brain", summary: "Sparse ranker lifecycle: init, evaluate, promote, export, import.", usage: ["scce ranker <init|evaluate|promote|export [file]|import <file> [--replace]> [--task-class=<id>]"] },
   { name: "relation-potential", group: "Database and brain", summary: "Fit, inspect, and promote relation-potential models.", usage: ["scce relation-potential fit [--promote] [--max-edges=N] | status | promote --model-id=<id>"] },
+  { name: "calibration", group: "Database and brain", summary: "Fit a calibration model-set artifact from recorded observations; server boot installs it.", usage: ["scce calibration fit [--out=<path>] [--limit=N] [--dataset=<id>] | status [--out=<path>]"] },
   { name: "self-rewrite", group: "Database and brain", summary: "Propose a bounded self-rewrite toward a goal.", usage: ["scce self-rewrite propose --target=<goal> [--capability=<id>] [--path=<root>]"] },
   { name: "hygiene", group: "Database and brain", summary: "Source hygiene checks.", usage: ["scce hygiene [language-control]"] },
 

@@ -52,6 +52,7 @@ export const ROUTES: RouteManifestEntry[] = [
   { method: "POST", path: "/api/connectors/outlook/search", label: "outlook search mail", mutates: false, requiresDb: false },
   { method: "POST", path: "/api/connectors/outlook/read", label: "outlook read mail", mutates: false, requiresDb: false },
   { method: "POST", path: "/api/connectors/outlook/draft", label: "outlook create draft", mutates: true, requiresDb: false },
+  { method: "POST", path: "/api/connectors/outlook/draft/rollback", label: "roll back a created draft", mutates: true, requiresDb: false },
   { method: "POST", path: "/api/connectors/outlook/send", label: "outlook send draft", mutates: true, requiresDb: false },
   { method: "POST", path: "/api/connectors/outlook/calendar", label: "outlook read calendar", mutates: false, requiresDb: false },
   { method: "POST", path: "/api/connectors/outlook/calendar/create", label: "outlook create calendar event", mutates: true, requiresDb: false },

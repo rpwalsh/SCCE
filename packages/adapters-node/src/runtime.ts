@@ -16,6 +16,7 @@ import {
   type DurableExecutiveEpisode,
   type EvaluationConditionConfig,
   type RelationPotentialModel,
+  type CalibrationModelSet,
   type ScceKernel,
   type ScceStorage,
   describeRelationPotentialCapability,
@@ -65,6 +66,8 @@ export interface NodeScceRuntimeOptions {
   deterministicReplay?: boolean;
   /** Override the config model; null explicitly selects the identity fallback. */
   relationPotentialModel?: RelationPotentialModel | null;
+  /** Installed calibration artifact's fitted model set; null explicitly selects the live observation refit. */
+  calibrationModelSet?: CalibrationModelSet | null;
   /** Independent process-level governance controls; defaults to process.env. */
   governanceEnvironment?: Readonly<Record<string, string | undefined>>;
 }
@@ -169,6 +172,9 @@ export function createNodeRuntime(config: ScceRuntimeConfig, options: NodeScceRu
     runSeed: options.runSeed,
     deterministicReplay: options.deterministicReplay,
     relationPotentialModel: () => resolvedRelationPotentialModel,
+    // An installed calibration artifact is frozen at load time; the provider form matches the
+    // relation-potential seam and leaves the door open to a durable-store hydration later.
+    calibrationModelSet: () => options.calibrationModelSet ?? undefined,
     fieldOperatorRouting: config.runtime.fieldOperatorRouting,
     executive
   });

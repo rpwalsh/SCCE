@@ -170,6 +170,19 @@ export async function dispatch(
     if (!approved(context, "outlook.create_draft", input)) return pendingApproval(context, "outlook.create_draft", input);
     return json(await connectorOperation(context, req, "outlook.create_draft", toJsonValue(input)));
   }
+  if (req.method === "POST" && url.pathname === "/api/connectors/outlook/draft/rollback") {
+    // Symmetric to calendar rollback below: creating the draft declared outlook.delete_draft as its
+    // compensation (connector-capabilities.ts), but no route exposed the rollback, so a created draft had no undo.
+    const body = requireFields(await readBody(req, context.maxBodyBytes), ["to", "subject", "body"]);
+    const input = { to: stringArray(body.to), subject: String(body.subject), body: String(body.body), ...(body.cc ? { cc: stringArray(body.cc) } : {}) };
+    if (!approved(context, "outlook.create_draft", input)) return pendingApproval(context, "outlook.create_draft", input);
+    const ownerId = context.config.security!.informationAccess!.principalId;
+    const operationKey = req.headers["idempotency-key"];
+    const operationId = typeof operationKey === "string" && operationKey.trim() ? operationKey : createHasher().digestHex(canonicalStringify(toJsonValue(input)));
+    const identity = connectorOperationIdentity({ ownerId, operationId, capabilityId: "outlook.create_draft" });
+    const result = await context.runtime.capabilities.rollback(identity);
+    return json({ disposition: result.disposition });
+  }
   if (req.method === "POST" && url.pathname === "/api/connectors/outlook/send") {
     const body = requireFields(await readBody(req, context.maxBodyBytes), ["messageId"]);
     const input = { messageId: String(body.messageId) };
