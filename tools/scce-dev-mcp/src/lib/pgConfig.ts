@@ -10,6 +10,10 @@ export interface PgConnectionInfo {
   /** Default schema to inspect when a tool call does not specify one. */
   defaultSchema: string;
   schemaSource: 'scce-config' | 'default';
+  /** The database the tools will actually land on, after defaulting. */
+  databaseName: string;
+  /** Where the database name came from: an explicit URL/env, the config, an override, or the fallback default. */
+  databaseSource: 'env' | 'config' | 'override' | 'fallback';
 }
 
 export type PgConfigResolution =
@@ -17,7 +21,34 @@ export type PgConfigResolution =
   | { ok: false; reason: 'config_missing'; message: string };
 
 interface ScceConfigFile {
-  database?: { url?: string; schema?: string };
+  database?: { url?: string; schema?: string; name?: string };
+}
+
+/** The active brain database when nothing names a real one. The local
+ *  overlay historically pointed the tools at the maintenance database
+ *  `postgres`, so every pg_* call inspected an empty non-brain. */
+export const FALLBACK_DATABASE = 'scce_trace_one';
+
+function urlDatabaseName(rawUrl: string): string | undefined {
+  try {
+    const parsed = new URL(rawUrl);
+    const name = decodeURIComponent(parsed.pathname.replace(/^\//, '')).trim();
+    return name.length > 0 ? name : undefined;
+  } catch {
+    const match = /(?:^|\s)dbname=([^\s]+)/.exec(rawUrl);
+    return match?.[1];
+  }
+}
+
+function withDatabaseName(rawUrl: string, database: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.pathname = `/${database}`;
+    return parsed.toString();
+  } catch {
+    if (/(?:^|\s)dbname=[^\s]+/.test(rawUrl)) return rawUrl.replace(/((?:^|\s)dbname=)[^\s]+/, `$1${database}`);
+    return `${rawUrl} dbname=${database}`;
+  }
 }
 
 const USABLE_PG_ENV_KEYS = ['PGDATABASE', 'PGUSER', 'PGHOST', 'PGPORT', 'PGSERVICE', 'PGPASSFILE'];
@@ -66,26 +97,58 @@ function readScceConfig(): ScceConfigFile | undefined {
 export function resolvePgConnection(): PgConfigResolution {
   const config = readScceConfig();
   const configSchema = config?.database?.schema?.trim();
+  const schemaFields = {
+    defaultSchema: configSchema && configSchema.length > 0 ? configSchema : 'public',
+    schemaSource: (configSchema && configSchema.length > 0 ? 'scce-config' : 'default') as PgConnectionInfo['schemaSource']
+  };
+  // Database-name override: SCCE_PG_DATABASE beats config database.name.
+  const envOverride = firstNonEmpty(process.env.SCCE_PG_DATABASE);
+  const override = envOverride ?? firstNonEmpty(config?.database?.name);
 
-  const explicitUrl = firstNonEmpty(process.env.SCCE_DATABASE_URL, config?.database?.url, process.env.DATABASE_URL, process.env.PG_URL);
-  if (explicitUrl) {
+  const envUrl = firstNonEmpty(process.env.SCCE_DATABASE_URL, process.env.DATABASE_URL, process.env.PG_URL);
+  const configUrl = firstNonEmpty(config?.database?.url);
+  const url = envUrl ?? configUrl;
+  if (url) {
+    const urlSource = envUrl ? 'env' : 'config';
+    let finalUrl = url;
+    let databaseName = urlDatabaseName(url);
+    let databaseSource: PgConnectionInfo['databaseSource'] = urlSource;
+    if (override) {
+      finalUrl = withDatabaseName(url, override);
+      databaseName = override;
+      databaseSource = 'override';
+    } else if (urlSource === 'config' && (databaseName === undefined || databaseName === 'postgres')) {
+      // A config URL naming the maintenance database (or none) is the local
+      // overlay's placeholder, not a brain: default to the active brain.
+      // Explicit env URLs are the caller's word and are never rewritten.
+      finalUrl = withDatabaseName(url, FALLBACK_DATABASE);
+      databaseName = FALLBACK_DATABASE;
+      databaseSource = 'fallback';
+    }
     return {
       ok: true,
       info: {
-        connectionArgs: ['-d', explicitUrl],
-        defaultSchema: configSchema && configSchema.length > 0 ? configSchema : 'public',
-        schemaSource: configSchema && configSchema.length > 0 ? 'scce-config' : 'default'
+        connectionArgs: ['-d', finalUrl],
+        ...schemaFields,
+        databaseName: databaseName ?? '',
+        databaseSource
       }
     };
   }
 
   if (USABLE_PG_ENV_KEYS.some((key) => Boolean(process.env[key]?.trim()))) {
+    const pgDatabase = firstNonEmpty(process.env.PGDATABASE);
+    if (pgDatabase) {
+      return { ok: true, info: { connectionArgs: [], ...schemaFields, databaseName: pgDatabase, databaseSource: 'env' } };
+    }
+    const named = override ?? FALLBACK_DATABASE;
     return {
       ok: true,
       info: {
-        connectionArgs: [],
-        defaultSchema: configSchema && configSchema.length > 0 ? configSchema : 'public',
-        schemaSource: configSchema && configSchema.length > 0 ? 'scce-config' : 'default'
+        connectionArgs: ['-d', named],
+        ...schemaFields,
+        databaseName: named,
+        databaseSource: override ? 'override' : 'fallback'
       }
     };
   }
