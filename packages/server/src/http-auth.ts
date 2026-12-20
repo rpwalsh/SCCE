@@ -168,6 +168,21 @@ export function isLocalRequest(req: http.IncomingMessage): boolean {
     || isLoopbackHostname(address);
 }
 
+/**
+ * The plaintext bearer token this server authenticates against, resolved
+ * exactly as bearerAuthorized resolves it (configured value, `enc:v1:`
+ * unsealed, environment fallback). Exists for the one caller that must
+ * hand the token to the daemon's own served workbench page
+ * (routes-http.ts's asset branch): disk clients read the token file, a
+ * browser page cannot, and the alternative is the operator pasting the
+ * token into a connect form. Returns undefined when no token is in force.
+ */
+export function resolvedApiBearerToken(config: LoadedConfig | undefined): string | undefined {
+  const raw = config?.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN || "";
+  if (!raw) return undefined;
+  return raw.startsWith("enc:v1:") && config ? resolveSecret(raw, config, "SCCE API bearer token") : raw;
+}
+
 export function bearerAuthorized(req: http.IncomingMessage, config: LoadedConfig | undefined): boolean {
   const expectedRaw = config?.security?.apiBearerToken || process.env.SCCE_API_BEARER_TOKEN || "";
   if (!expectedRaw) return false;

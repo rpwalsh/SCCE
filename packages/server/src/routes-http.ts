@@ -9,9 +9,9 @@ import { performance } from "node:perf_hooks";
 import type { JsonValue } from "@scce/kernel";
 import { canonicalStringify, createHasher, toJsonValue, traceEvent } from "@scce/kernel";
 import { unsupportedProgramResponseReadiness } from "./program-response-readiness.js";
-import { readWorkbenchAsset } from "./workbench-assets.js";
+import { injectWorkbenchToken, readWorkbenchAsset } from "./workbench-assets.js";
 import { HttpError, httpStatusOf } from "./http-error.js";
-import { allowedPagesOrigin, assertAuthorizedRequest, assertHostAllowed, isLoopbackAddress, isSameRequestOrigin } from "./http-auth.js";
+import { allowedPagesOrigin, assertAuthorizedRequest, assertHostAllowed, isLoopbackAddress, isSameRequestOrigin, resolvedApiBearerToken } from "./http-auth.js";
 import { declineViewFromDetail } from "@scce/kernel";
 
 /** Split from routes.ts (item 74): routes-http. routes.ts is the facade; branch order and behavior unchanged. */
@@ -69,8 +69,14 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     }
     if (req.method === "GET" && (url.pathname.startsWith("/workbench/") || url.pathname.startsWith("/scce/workbench/"))) {
       const asset = await readWorkbenchAsset(url.pathname);
+      // The daemon serves its own workbench page only past the Host
+      // allowlist and origin gate above, on a loopback bind; disk clients
+      // read the token file, and this injection is the browser's share of
+      // the same no-paste model (see workbench-assets.ts). Non-HTML assets
+      // and token-less configurations pass through untouched.
+      const body = asset.status === 200 ? injectWorkbenchToken(asset.body, asset.contentType, resolvedApiBearerToken(context.config)) : asset.body;
       res.writeHead(asset.status, { "content-type": asset.contentType, "cache-control": "no-store", "x-content-type-options": "nosniff" });
-      res.end(asset.body);
+      res.end(body);
       return;
     }
     const readinessMutation = invalidatesHydratedRuntimeReadiness(req.method, url.pathname);
