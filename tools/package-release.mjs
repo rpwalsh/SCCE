@@ -25,8 +25,15 @@ const outDir = path.join(root, "artifacts", `scce-${version}`);
 const tarball = path.join(root, "artifacts", `scce-${version}.tar.gz`);
 
 const PACKAGES = ["kernel", "adapters-node", "server", "cli", "workbench", "vscode"];
-const ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "Dockerfile", "compose.yaml", "LICENSE", "NOTICE", "README.md", "QUICKSTART.md"];
+// The repo-root Dockerfile is the from-source developer image (its build stage
+// runs `pnpm build` over sources the artifact does not ship). The artifact
+// ships deploy/Dockerfile.runtime instead -- a prebuilt runtime image --
+// written over the `Dockerfile` name compose.yaml expects.
+const ROOT_FILES = ["package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "compose.yaml", "LICENSE", "NOTICE", "README.md", "QUICKSTART.md"];
 const EXTRA = [
+  // The lockfile pins xlsx from this local archive (file:vendor/xlsx-0.20.3.tgz);
+  // without it `pnpm install --prod --frozen-lockfile` cannot run in the artifact.
+  ["vendor", "vendor"],
   ["packages/server/schema.graphql", "packages/server/schema.graphql"],
   ["packages/server/operations.json", "packages/server/operations.json"],
   ["deploy/scce.config.json", "deploy/scce.config.json"],
@@ -82,6 +89,7 @@ mkdirSync(outDir, { recursive: true });
 for (const file of ROOT_FILES) {
   if (existsSync(path.join(root, file))) cpSync(path.join(root, file), path.join(outDir, file));
 }
+cpSync(path.join(root, "deploy", "Dockerfile.runtime"), path.join(outDir, "Dockerfile"));
 for (const name of PACKAGES) {
   mkdirSync(path.join(outDir, "packages", name), { recursive: true });
   cpSync(path.join(root, "packages", name, "package.json"), path.join(outDir, "packages", name, "package.json"));
@@ -98,15 +106,28 @@ for (const [from, to] of EXTRA) {
 }
 try { chmodSync(path.join(outDir, "packages/cli/dist/index.js"), 0o755); } catch { /* Windows */ }
 writeFileSync(path.join(outDir, "INSTALL.md"), [
-  `# SCCE ${version} -- installable artifact`,
+  `# SCCE ${version} -- installable artifact (prebuilt)`,
   "",
+  "This artifact ships compiled `dist` output only -- no TypeScript sources,",
+  "and nothing in it runs a build. The shipped `Dockerfile` is a runtime",
+  "image: it installs production dependencies from the included lockfile",
+  "and runs the prebuilt server.",
+  "",
+  "Docker path:",
   "1. `node tools/init.mjs` -- create local secrets and data directories.",
-  "2. `docker compose up --build` -- postgres + server; workbench at http://127.0.0.1:3874/workbench/",
+  "2. `docker compose up --build` -- postgres + server (prebuilt runtime image); workbench at http://127.0.0.1:3874/workbench/",
   "3. `node tools/docker-smoke.mjs --url http://127.0.0.1:3874` -- verify the running stack.",
-  "4. CLI: `node packages/cli/dist/index.js help` (or link the `scce` bin from packages/cli).",
   "",
-  "Mutating API routes require the bearer token from `.scce/docker/api-token`",
-  "with no unauthenticated opt-out.",
+  "Without Docker (Node 24 + pnpm 10):",
+  "1. `pnpm install --prod --frozen-lockfile` -- production dependencies from the included lockfile.",
+  "2. Point the config at your Postgres (`SCCE_DATABASE_URL` or `database.url` in the config), then:",
+  "   `node packages/server/dist/index.js --config deploy/scce.config.json`",
+  "3. CLI: `node packages/cli/dist/index.js help` (or link the `scce` bin from packages/cli).",
+  "",
+  "Mutating API routes require a bearer <redacted> Under compose it comes from",
+  "`.scce/docker/api-token` (created by tools/init.mjs); a standalone server",
+  "generates one on first run at `~/.scce/scce.server-token` unless a token is",
+  "configured or SCCE_TOKEN_FILE names another location.",
   ""
 ].join("\n"));
 
