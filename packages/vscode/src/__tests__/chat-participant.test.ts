@@ -76,7 +76,7 @@ describe("registerChatParticipant", () => {
     expect(recorded.markdown[0]).toBe("A creator is a person who creates something.");
     expect(recorded.markdown[1]).toContain("Evidence admitted: 2 spans.");
     expect(streamTurn).toHaveBeenCalledWith(
-      { text: "What is a creator?", sessionId: "vscode.chat-participant" },
+      { text: "What is a creator?", sessionId: expect.stringMatching(/^vscode\.chat\./) },
       expect.any(Function),
       expect.any(AbortSignal)
     );
@@ -109,7 +109,9 @@ describe("registerChatParticipant", () => {
     const { stream, recorded } = fakeStream();
     await handler({ prompt: "q" }, {}, stream, fakeToken().token);
     const joined = recorded.markdown.join("\n");
-    expect(joined).toContain("don't have admitted evidence");
+    // No canned words (canned-text ban): the decline renders as the minimal
+    // structured signal plus the typed reason line.
+    expect(joined).toContain("(declined: withheld.no_admitted_evidence)");
     expect(joined).toContain("Declined: `withheld.no_admitted_evidence`");
     expect(joined).not.toContain("could not complete that request");
     expect(output.lines.some(line => line.includes("withheld withheld.no_admitted_evidence"))).toBe(true);

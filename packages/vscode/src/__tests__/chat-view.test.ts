@@ -147,7 +147,8 @@ describe("ChatViewProvider", () => {
     provider.resolveWebviewView(fake.view);
     await fake.send({ type: "send", text: "q" });
     const post = fake.posted.find(row => row.type === "withheld");
-    expect(post?.text).toContain("couldn't build a supported answer");
+    // No canned words (canned-text ban): the notice is the structured signal.
+    expect(post?.text).toBe("(declined: withheld.surface_refused)");
     expect(fake.posted.some(row => row.type === "error")).toBe(false);
     const history = memento.get<ChatSessionRecord[]>("scce.chat.history.v1", [])!;
     expect(history.at(-1)?.role).toBe("notice");
