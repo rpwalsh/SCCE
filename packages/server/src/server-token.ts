@@ -2,6 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { readScceRuntimeConfig } from "@scce/adapters-node";
 
@@ -17,10 +18,12 @@ type LoadedConfig = Awaited<ReturnType<typeof readScceRuntimeConfig>>;
  *      config (scce.config.json merged with its scce.config.local.json
  *      overlay, including an `enc:v1:` sealed value), or the
  *      SCCE_API_BEARER_TOKEN environment variable.
- *   2. The token file: SCCE_TOKEN_FILE when set, otherwise
- *      `scce.server-token` in the same directory as the resolved config
- *      (the directory that holds scce.config.local.json). An existing file
- *      is read and reused, so restarts are idempotent.
+ *   2. The token file: SCCE_TOKEN_FILE when set, otherwise the canonical
+ *      per-user location `~/.scce/scce.server-token` — one location for
+ *      every surface (server, CLI, VS Code, workbench), independent of
+ *      which config the server was started with, so clients always know
+ *      where to read. An existing file is read and reused, so restarts
+ *      are idempotent.
  *   3. Otherwise a cryptographically random token is generated and written
  *      to the token file with 0600 permissions.
  *
@@ -42,10 +45,11 @@ export interface ServerBearerTokenResolution {
   readonly tokenFile: string | null;
 }
 
-export function serverTokenFilePath(configPath: string, env: NodeJS.ProcessEnv = process.env): string {
+export function serverTokenFilePath(configPath: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
   const override = env[SERVER_TOKEN_FILE_ENV]?.trim();
   if (override) return path.resolve(override);
-  return path.join(path.dirname(path.resolve(configPath)), SERVER_TOKEN_FILENAME);
+  void configPath; // The canonical location no longer depends on the config's directory.
+  return path.join(home, ".scce", SERVER_TOKEN_FILENAME);
 }
 
 /** The token the existing config path already provides, if any (precedence 1 above). */
@@ -57,11 +61,13 @@ export async function ensureServerBearerToken(input: {
   config: LoadedConfig;
   configPath: string;
   env?: NodeJS.ProcessEnv;
+  /** Home directory for the canonical token location; injectable for tests. */
+  home?: string;
 }): Promise<ServerBearerTokenResolution> {
   const env = input.env ?? process.env;
   if (configuredBearerToken(input.config, env)) return { source: "configured", tokenFile: null };
 
-  const tokenFile = serverTokenFilePath(input.configPath, env);
+  const tokenFile = serverTokenFilePath(input.configPath, env, input.home);
   const existing = await readTokenFile(tokenFile);
   if (existing) {
     installToken(input.config, existing);

@@ -1,6 +1,8 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it, vi } from "vitest";
+import { homedir } from "node:os";
+import path from "node:path";
 import {
   ScceApiError,
   checkReadiness,
@@ -117,10 +119,14 @@ describe("daemon discovery", () => {
   });
 });
 
+const CANONICAL_TOKEN_PATH = path.join(homedir(), ".scce", "scce.server-token");
+
 describe("token resolution", () => {
-  it("names the token file beside the config and honors SCCE_TOKEN_FILE", () => {
-    expect(serverTokenFilePath("/cfg/scce.config.json", {})).toBe("/cfg/scce.server-token");
+  it("names the canonical ~/.scce token file and honors SCCE_TOKEN_FILE", () => {
+    expect(serverTokenFilePath("/cfg/scce.config.json", {}, "/home/u")).toBe("/home/u/.scce/scce.server-token");
+    expect(serverTokenFilePath("/elsewhere/scce.config.json", {}, "/home/u")).toBe("/home/u/.scce/scce.server-token");
     expect(serverTokenFilePath("/cfg/scce.config.json", { SCCE_TOKEN_FILE: "/elsewhere/tok" })).toBe("/elsewhere/tok");
+    expect(serverTokenFilePath("/cfg/scce.config.json", { SCCE_TOKEN_FILE: "  " }, "/home/u")).toBe("/home/u/.scce/scce.server-token");
   });
 
   it("prefers the configured token over env and file", async () => {
@@ -145,7 +151,7 @@ describe("token resolution", () => {
       configPath: "/cfg/scce.config.json",
       deps: { readFileFn, env: {} }
     })).resolves.toBe("file-token");
-    expect(readFileFn).toHaveBeenCalledWith("/cfg/scce.server-token", "utf8");
+    expect(readFileFn).toHaveBeenCalledWith(CANONICAL_TOKEN_PATH, "utf8");
   });
 
   it("returns undefined when no token source exists", async () => {

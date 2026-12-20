@@ -25,7 +25,7 @@
  * health-checks the configured server URL, spawns the server detached when absent, polls
  * readiness until ready or a bounded deadline, and resolves the bearer token with the
  * precedence: config security.apiBearerToken > SCCE_API_BEARER_TOKEN env > token file
- * (SCCE_TOKEN_FILE env, else `scce.server-token` beside the config file).
+ * (SCCE_TOKEN_FILE env, else the canonical `~/.scce/scce.server-token`).
  *
  * Every external seam (fetch, spawn, file reads, sleep, clock, id generation) is injectable
  * so the unit tests need no live server, database, or child process.
@@ -34,6 +34,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { declineView, renderDecline, type DeclineView } from "@scce/kernel";
@@ -74,11 +75,12 @@ function depsWithDefaults(deps: ApiClientDeps): Required<Omit<ApiClientDeps, "lo
 // Token resolution
 // ---------------------------------------------------------------------------
 
-/** The token file lives beside the config (same directory as scce.config.local.json), unless SCCE_TOKEN_FILE names it. */
-export function serverTokenFilePath(configPath: string, env: NodeJS.ProcessEnv = process.env): string {
+/** The canonical token file is ~/.scce/scce.server-token for every surface, unless SCCE_TOKEN_FILE names it. */
+export function serverTokenFilePath(configPath: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
   const override = env.SCCE_TOKEN_FILE?.trim();
   if (override) return path.resolve(override);
-  return path.join(path.dirname(path.resolve(configPath)), SERVER_TOKEN_FILE_NAME);
+  void configPath; // The canonical location no longer depends on the config's directory.
+  return path.join(home, ".scce", SERVER_TOKEN_FILE_NAME);
 }
 
 /**
