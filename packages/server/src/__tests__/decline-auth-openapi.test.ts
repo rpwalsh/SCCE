@@ -26,24 +26,25 @@ function fakeReq(options: { method?: string; host?: string; authorization?: stri
 afterEach(() => vi.unstubAllEnvs());
 
 describe("decline rendering (item 61)", () => {
-  it("renders withheld reasons as human answers, keeping the typed reason", () => {
+  it("transports withheld reasons as structured data, authoring no words", () => {
     const view = declineViewFromDetail({
       schema: "scce.runtime.withheld_surface.v1",
       reasonId: "withheld.no_admitted_evidence",
       evidenceCount: 0
     });
-    expect(view?.message).toContain("don't have admitted evidence");
+    expect(view?.message).toBeUndefined();
     expect(view?.reasonId).toBe("withheld.no_admitted_evidence");
-    expect(view?.hint).toBeTruthy();
+    expect(view?.evidenceCount).toBe(0);
+    expect(view?.hint).toBeUndefined();
   });
 
-  it("renders program readiness and unknown reasons without leaking raw ids as the message", () => {
+  it("program readiness and unknown reasons carry no fabricated message either", () => {
     expect(declineViewFromDetail({
       schema: "scce.program.response_readiness.v1", status: "not_ready",
       reasonId: "program.readiness.unsupported_language", languageId: "rust"
-    })?.message).toContain("rust");
+    })?.message).toBeUndefined();
     const unknown = declineViewForReason("withheld.some_future_reason");
-    expect(unknown.message).not.toBe("withheld.some_future_reason");
+    expect(unknown.message).toBeUndefined();
     expect(unknown.reasonId).toBe("withheld.some_future_reason");
   });
 

@@ -5,13 +5,14 @@ import { declineView } from "@scce/kernel/dist/decline.js";
 import { filterEvidence, filterFrames, provenanceLines, summarizePhases } from "./trace-explorer";
 
 describe("workbench decline rendering (item 61)", () => {
-  it("prefers the server decline view, falls back to the typed detail", () => {
+  it("prefers the carried decline view, falls back to the structured typed detail", () => {
     expect(declineView({ reasonId: "withheld.no_admitted_evidence", message: "Server words." })?.message)
       .toBe("Server words.");
     const fallback = declineView(undefined, {
       schema: "scce.runtime.withheld_surface.v1", reasonId: "withheld.surface_refused", evidenceCount: 3
     });
-    expect(fallback?.message).toContain("couldn't build a supported answer");
+    expect(fallback?.message).toBeUndefined();
+    expect(fallback?.reasonId).toBe("withheld.surface_refused");
     expect(fallback?.evidenceCount).toBe(3);
     expect(declineView(undefined, { reasonId: "other" })).toBeUndefined();
   });

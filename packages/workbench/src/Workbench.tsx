@@ -430,8 +430,10 @@ function TaskDetails({ task, disconnect, controller, ready, onTerminal }: { task
   const visibleFrames = filterFrames(frames, traceQuery);
   const phases = summarizePhases(frames);
   // A decline is the answer, rendered in place of the empty answer -- not as an error banner.
+  // No hint override: surfaces do not author words for the brain (canned-text ban); the
+  // decline shows the brain's realized message when it produced one, else the typed reason.
   const decline = !data.result?.answer && !data.latestFrame?.answer
-    ? declineView(data.result?.decline ?? data.latestFrame?.decline, data.result?.detail ?? data.latestFrame?.detail, { "withheld.no_admitted_evidence": "Teach me a source on this topic in Sources / Learning, or rephrase using terms from material I have already learned." })
+    ? declineView(data.result?.decline ?? data.latestFrame?.decline, data.result?.detail ?? data.latestFrame?.detail)
     : undefined;
   const outcome = taskOutcome(data.result?.value);
   const pending = data.result?.httpStatus === 202 && (data.latestFrame?.phase === "application.turn.awaiting_approval" || data.latestFrame?.kind === "result")

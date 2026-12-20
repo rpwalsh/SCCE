@@ -25,5 +25,7 @@ export function withheldSurfaceView(payload: unknown): WithheldSurfaceView | und
   if (!record) return undefined;
   const reasonId = String(record.reasonId);
   const view = declineViewFor(reasonId, record.decline, record);
-  return { ...view, detail: record };
+  // The notice text is the brain's realized words when it produced any;
+  // otherwise the minimal structured signal, never a canned paragraph.
+  return { ...view, message: view.message ?? `(declined: ${reasonId})`, detail: record };
 }

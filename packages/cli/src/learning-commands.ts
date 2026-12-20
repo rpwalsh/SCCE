@@ -25,15 +25,19 @@ export async function negotiateLearning<T extends TurnLike>(runtime: Runtime, tu
   if (!motion) return result;
   if (motion.status === "awaiting_consent" && motion.consent?.planId) {
     if (!stdin.isTTY) {
-      process.stdout.write(`\nNo evidence on this yet. To let SCCE search the web and learn it, approve plan ${motion.consent.planId} (scce learn consent <planId>) and ask again. To stay offline, reject it (scce learn reject-consent ${motion.consent.planId}).\n`);
+      // Structured signal only (canned-text ban): plan id and commands are
+      // data; no authored prose speaks for the brain here.
+      process.stdout.write(`\nawaiting_consent network.search ${motion.consent.planId}\n`);
+      process.stdout.write(`consent: scce learn consent ${motion.consent.planId}\n`);
+      process.stdout.write(`reject: scce learn reject-consent ${motion.consent.planId}\n`);
       return result;
     }
     const rl = createInterface({ input: stdin, output: stdout });
     try {
-      const answer = (await rl.question("\nNo evidence on this yet. Search the web and learn it? [y/N] ")).trim().toLowerCase();
+      const answer = (await rl.question(`\nawaiting_consent ${motion.consent.planId} -- search the web and learn it? [y/N] `)).trim().toLowerCase();
       if (answer !== "y" && answer !== "yes") {
         runtime.approvals.reject(motion.consent.planId);
-        process.stdout.write(`I will stay offline. To explicitly allow this request later: scce learn consent ${motion.consent.planId}\n`);
+        process.stdout.write(`offline ${motion.consent.planId}\n`);
         return result;
       }
     } finally { rl.close(); }
@@ -41,10 +45,10 @@ export async function negotiateLearning<T extends TurnLike>(runtime: Runtime, tu
     return negotiateLearning(runtime, turn, await turn());
   }
   if (motion.status === "held_for_review" && motion.heldSources?.length) {
-    process.stdout.write("\nFound material but have not learned it yet:\n");
+    process.stdout.write("\nheld_for_review\n");
     for (const source of motion.heldSources) printHeld(source);
     if (!stdin.isTTY) {
-      process.stdout.write("Confirm with: scce learn confirm <id> | reject <id>, then ask again.\n");
+      process.stdout.write("confirm: scce learn confirm <id> | reject: scce learn reject <id>\n");
       return result;
     }
     const rl = createInterface({ input: stdin, output: stdout });

@@ -44,14 +44,14 @@ describe("CLI grouped and per-command help (items 68-70)", () => {
 });
 
 describe("CLI decline rendering (item 61)", () => {
-  it("prints a human answer with the typed reason", () => {
+  it("prints the minimal structured signal when the brain realized no words", () => {
     const view = declineView({
       schema: "scce.runtime.withheld_surface.v1",
       reasonId: "withheld.no_admitted_evidence",
       evidenceCount: 0
     });
-    expect(view?.message).toContain("don't have admitted evidence");
-    expect(renderDecline(view!)).toContain("(declined: withheld.no_admitted_evidence)");
+    expect(view?.message).toBeUndefined();
+    expect(renderDecline(view!)).toBe("(declined: withheld.no_admitted_evidence)");
   });
 
   it("prefers a server-carried decline view", () => {

@@ -4,28 +4,28 @@ import { describe, expect, it } from "vitest";
 import { declineViewFor } from "../decline.js";
 
 describe("declineViewFor", () => {
-  it("renders the known no-evidence decline with its hint when nothing is carried", () => {
+  it("authors no words for a known decline when nothing is carried", () => {
     const view = declineViewFor("withheld.no_admitted_evidence");
     expect(view.reasonId).toBe("withheld.no_admitted_evidence");
-    expect(view.message).toBe("I don't have admitted evidence to answer that yet.");
-    expect(view.hint).toContain("Ingest the workspace");
+    expect(view.message).toBeUndefined();
+    expect(view.hint).toBeUndefined();
     expect(view.evidenceCount).toBeUndefined();
   });
 
-  it("renders the known surface-refused decline with its hint", () => {
+  it("authors no words for the surface-refused decline either", () => {
     const view = declineViewFor("withheld.surface_refused");
-    expect(view.message).toContain("couldn't build a supported answer");
-    expect(view.hint).toContain("Narrowing the question");
+    expect(view.message).toBeUndefined();
+    expect(view.hint).toBeUndefined();
   });
 
-  it("prefers a server-carried rendered view over the local table", () => {
+  it("passes a brain-carried rendered view through verbatim", () => {
     const view = declineViewFor("withheld.no_admitted_evidence", {
-      message: "Server words for this decline.",
-      hint: "Server hint.",
+      message: "Words the brain realized.",
+      hint: "Carried hint.",
       evidenceCount: 3
     });
-    expect(view.message).toBe("Server words for this decline.");
-    expect(view.hint).toBe("Server hint.");
+    expect(view.message).toBe("Words the brain realized.");
+    expect(view.hint).toBe("Carried hint.");
     expect(view.evidenceCount).toBe(3);
     expect(view.reasonId).toBe("withheld.no_admitted_evidence");
   });
@@ -37,32 +37,26 @@ describe("declineViewFor", () => {
     expect(view.evidenceCount).toBeUndefined();
   });
 
-  it("falls back to the local table when the carried view has no usable message", () => {
+  it("an unusable carried view yields the structured view, not a fabricated message", () => {
     for (const carried of [{ message: "" }, { message: 7 }, {}, null, undefined, "text", ["array"], 42]) {
       const view = declineViewFor("withheld.no_admitted_evidence", carried);
-      expect(view.message).toBe("I don't have admitted evidence to answer that yet.");
+      expect(view.message).toBeUndefined();
+      expect(view.reasonId).toBe("withheld.no_admitted_evidence");
     }
   });
 
-  it("humanizes an unknown reason id from its last segment", () => {
+  it("unknown reason ids stay structured: no humanized sentence is invented", () => {
     const view = declineViewFor("withheld.some_new_reason");
-    expect(view.message).toBe("I can't answer that yet (some new reason).");
+    expect(view.message).toBeUndefined();
     expect(view.hint).toBeUndefined();
+    expect(declineViewFor("plain_reason").message).toBeUndefined();
+    expect(declineViewFor("withheld.").message).toBeUndefined();
   });
 
-  it("humanizes a bare reason id without a namespace", () => {
-    expect(declineViewFor("plain_reason").message).toBe("I can't answer that yet (plain reason).");
-  });
-
-  it("keeps a trailing-dot reason id readable instead of rendering an empty tail", () => {
-    const view = declineViewFor("withheld.");
-    expect(view.message).toContain("withheld");
-    expect(view.message).not.toContain("()");
-  });
-
-  it("takes the evidence count from detail when the local table renders the message", () => {
+  it("takes the evidence count from detail when nothing is carried", () => {
     const view = declineViewFor("withheld.surface_refused", undefined, { evidenceCount: 5 });
     expect(view.evidenceCount).toBe(5);
+    expect(view.message).toBeUndefined();
   });
 
   it("ignores a non-numeric detail evidence count and a missing detail record", () => {

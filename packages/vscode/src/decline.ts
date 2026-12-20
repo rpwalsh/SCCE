@@ -2,28 +2,21 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 
 /**
- * Extension rendering of a decline. The server may already carry a rendered
- * `decline` view; when it does not (older server, browser brain), the typed
- * reason id is rendered here. Either way the person reads words, and the
- * typed `reasonId` stays available for the details disclosure.
+ * Extension transport of a decline (the extension ships standalone without
+ * the kernel package, so this mirrors packages/kernel/src/decline.ts). It
+ * authors NO words: a decline's text is whatever the brain itself realized
+ * and the turn carried. When the brain realized nothing, the view carries
+ * no message and surfaces render the minimal structured signal -- the
+ * typed reason id -- instead of a canned English paragraph (canned-text
+ * ban, Sarah 2026-12-19).
  */
 export interface DeclineView {
   reasonId: string;
-  message: string;
+  /** Words the brain itself realized for this decline, when it realized any. Never authored here. */
+  message?: string;
   hint?: string;
   evidenceCount?: number;
 }
-
-const MESSAGES: Record<string, { message: string; hint?: string }> = {
-  "withheld.no_admitted_evidence": {
-    message: "I don't have admitted evidence to answer that yet.",
-    hint: "Ingest the workspace or teach me a source on this topic, then ask again."
-  },
-  "withheld.surface_refused": {
-    message: "I found relevant evidence, but I couldn't build a supported answer from it.",
-    hint: "Narrowing the question, or pointing me at the file that states the answer, may let me answer."
-  }
-};
 
 export function declineViewFor(reasonId: string, carried?: unknown, detail?: Record<string, unknown>): DeclineView {
   const view = carried && typeof carried === "object" && !Array.isArray(carried)
@@ -36,12 +29,8 @@ export function declineViewFor(reasonId: string, carried?: unknown, detail?: Rec
       ...(typeof view.evidenceCount === "number" ? { evidenceCount: view.evidenceCount } : {})
     };
   }
-  const known = MESSAGES[reasonId];
-  const tail = reasonId.split(".").filter(Boolean).at(-1) ?? reasonId;
   return {
     reasonId,
-    message: known?.message ?? `I can't answer that yet (${tail.replaceAll("_", " ")}).`,
-    ...(known?.hint ? { hint: known.hint } : {}),
     ...(typeof detail?.evidenceCount === "number" ? { evidenceCount: detail.evidenceCount } : {})
   };
 }
