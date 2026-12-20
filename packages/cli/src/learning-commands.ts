@@ -76,7 +76,7 @@ export async function runLearnCommand(runtime: Runtime, args: string[]): Promise
   }
   if (sub === "curriculum") {
     const items = runtime.approvals.snapshot().pending.map(record => curriculumItemFromPlan({ id: record.planId as never, capabilityId: record.capabilityId, input: record.input })).filter(Boolean);
-    if (!items.length) { process.stdout.write("no self-proposed learning is waiting for consent in this session\n"); return; }
+    if (!items.length) { process.stdout.write("no self-proposed learning is waiting for consent\n"); return; }
     for (const item of items) process.stdout.write(`- ${item!.planId}\n  wants to learn: ${item!.query}\n  ${item!.rationale}\n`);
     return;
   }
@@ -94,12 +94,12 @@ export async function runLearnCommand(runtime: Runtime, args: string[]): Promise
   }
   if (sub === "consent" && args[1]) {
     runtime.approvals.approve(args[1]);
-    process.stdout.write(`consent recorded for ${args[1]} in this process; ask again in the same session to search\n`);
+    process.stdout.write(`consent recorded for ${args[1]}; ask again to search\n`);
     return;
   }
   if (sub === "reject-consent" && args[1]) {
     runtime.approvals.reject(args[1]);
-    process.stdout.write(`offline consent refusal recorded for ${args[1]} in this process\n`);
+    process.stdout.write(`offline consent refusal recorded for ${args[1]}\n`);
     return;
   }
   throw new Error("usage: scce learn pending | confirm <id> | reject <id> | curriculum | pursue <planId> | consent <planId> | reject-consent <planId>");
