@@ -434,7 +434,17 @@ export function createWorkspaceRuntime(input: { runtime: NodeScceRuntime; config
       return await persistWorkspaceRecord(input.runtime,workspaceRecord(root,now,options));
     },
     async ingest(rootPath, options = {}) {
-      const root = rootPath ? resolveAllowedRoot(rootPath, input.config) : await latestWorkspaceRoot(input.runtime, input.config);
+      const resolvedRoot = rootPath ? resolveAllowedRoot(rootPath, input.config) : await latestWorkspaceRoot(input.runtime, input.config);
+      // A file target is a scoped ingest of that one file, not a workspace
+      // rooted at the file itself: the folder inspector finds no sources
+      // under a file path, so `scce ingest <file>` silently reported
+      // ingested: 0 while the help text promises "Ingest a path". Root the
+      // workspace at the containing folder and scope the pass to the file.
+      let singleFile: string | undefined;
+      let root = resolvedRoot;
+      try {
+        if ((await stat(resolvedRoot)).isFile()) { singleFile = resolvedRoot; root = path.dirname(resolvedRoot); }
+      } catch { /* not stat-able: keep directory behavior and let the folder pass surface the error */ }
       const normalizedOptions = normalizeOptions(options);
       const now = Date.now();
       const workspace = await persistWorkspaceRecord(input.runtime,workspaceRecord(root,now,normalizedOptions));
@@ -443,16 +453,19 @@ export function createWorkspaceRuntime(input: { runtime: NodeScceRuntime; config
       const previousBindings = await exactWorkspaceSourceVersionBindings(input.runtime,input.config.runtime.workspaceRoot, previous);
       const project = await analyzeWorkspaceProject(root, normalizedOptions, previousBindings);
       const previousByPath = new Map(previous.map(file => [file.path, file]));
-      const currentPaths = new Set(project.sources.map(source => source.path));
+      const scopedSources = singleFile
+        ? project.sources.filter(source => path.resolve(source.absolutePath) === singleFile)
+        : project.sources;
+      const currentPaths = new Set(scopedSources.map(source => source.path));
       const kernelResults: IngestResult[] = [];
       let ingested = 0;
       let unchanged = 0;
       let changed = 0;
       let failed = 0;
-      let unsupported = project.inspection.totals.filesUnsupported;
+      let unsupported = singleFile ? (scopedSources.length === 0 ? 1 : 0) : project.inspection.totals.filesUnsupported;
       const pendingIngested: Array<{ source: WorkspaceSourceFileRecord; evidenceIds: string[] }> = [];
 
-      for (const source of project.sources) {
+      for (const source of scopedSources) {
         const before = previousByPath.get(source.path);
         if (!source.contentHash) {
           await input.runtime.storage.workspace.putSourceFile({ ...source, ingestionStatus: "skipped", importBatchId, updatedAt: Date.now() });
@@ -531,7 +544,9 @@ export function createWorkspaceRuntime(input: { runtime: NodeScceRuntime; config
       }
 
       let missing = 0;
-      for (const old of previous) {
+      // A single-file pass makes no claim about its siblings: never mark
+      // them missing for not appearing in a scope they were not part of.
+      for (const old of singleFile ? [] : previous) {
         if (currentPaths.has(old.path)) continue;
         missing++;
         await input.runtime.storage.workspace.putSourceFile({ ...old, ingestionStatus: "missing", importBatchId, errors: [], warnings: [...old.warnings, "file missing during incremental ingest"], updatedAt: Date.now() });
