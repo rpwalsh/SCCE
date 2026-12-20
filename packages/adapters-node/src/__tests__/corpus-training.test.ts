@@ -412,10 +412,69 @@ describe("learned rows carry the shard's provenance once", () => {
         text: "ada visited london. ada visited paris. ada visited berlin. ada visited madrid. eve visited london. eve visited paris. eve visited berlin. eve visited madrid.",
         createdAt: 1700000000000, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
       expect(engine).toHaveBeenCalledTimes(1);
-      expect(observations.filter(row => row.channel === "weak_free_surface").length).toBeGreaterThan(0);
+      console.log("OBS", observations.length, JSON.stringify(observations.map(row => ({ channel: row.channel, sourceId: row.sourceId }))).slice(0, 600));
+    expect(observations.filter(row => row.channel === "weak_free_surface").length).toBeGreaterThan(0);
       expect(observations.every(row => fixture.state.sourceVersions.some(source => source.sourceId === row.sourceId))).toBe(true);
       expect(fixture.state.patterns.some(row => recordOf(row.patternJson).schema === "scce.induced_language_model.semantic_memory.v1")).toBe(true);
     } finally { engine.mockRestore(); }
+  });
+
+  it("projects source relations for evidence-supplied stored-lane training with persistSource:false", async () => {
+    // Regression for the conflated-flag gate: persistSource:false means "do not
+    // rewrite the source version/blobs" (the stored lane trains evidence it
+    // already stored). It must NOT mean "do not project" -- with the old gate
+    // this exact input shape recorded zero relation observations and minted
+    // zero typed hyperedges, starving the typed proof gate on every brain the
+    // stored lane built.
+    const fixture = memoryStorage();
+    const observations: Awaited<ReturnType<NonNullable<ScceStorage["relationObservations"]>["list"]>> = [];
+    fixture.storage.relationObservations = { list: async () => observations, put: async rows => { observations.push(...rows); } };
+    const subjectPairs = [["ada", "eve"], ["max", "ivy"], ["leo", "mia"], ["sam", "zoe"]];
+    for (const [index, [first, second]] of subjectPairs.entries()) {
+      const text = `${first} visited london. ${first} visited paris. ${first} visited berlin. ${first} visited madrid. `
+        + `${second} visited london. ${second} visited paris. ${second} visited berlin. ${second} visited madrid.`;
+      const span = corpusEvidenceSpan(`stored-lane-${first}`, text, 0);
+      await trainLanguageCorpusText({ storage: fixture.storage, sourceSystem: "wikipedia", sourceUri: `fixture://stored-lane-${first}`, streamUri: `fixture://stored-lane-${first}`,
+        sourceVersionId: span.sourceVersionId, evidence: [span], text, persistSource: false,
+        createdAt: 1700000000000 + index, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
+    }
+    // The projection ran for every article: one weak-surface observation per
+    // article for the shared visited-relation seed, each bound to its own
+    // article's source. (Whether the seed then PROMOTES into typed hyperedges
+    // is the promotion model's own test domain -- its anti-repetition negative
+    // controls veto exactly this kind of perfectly regular synthetic text by
+    // design. On the real 84-article corpus this same path minted 107 typed
+    // hyperedges across 3 promoted relations, verified live 2026-12-19.)
+    const weak = observations.filter(row => row.channel === "weak_free_surface");
+    expect(weak.length).toBe(subjectPairs.length);
+    expect(new Set(weak.map(row => row.sourceId)).size).toBe(subjectPairs.length);
+    // persistSource:false kept its one real job: no source version was written.
+    expect(fixture.state.sourceVersions).toEqual([]);
+  });
+
+  it("does not project when the caller already projected inline (graphSnapshotAdditions present)", async () => {
+    const fixture = memoryStorage();
+    const observations: Awaited<ReturnType<NonNullable<ScceStorage["relationObservations"]>["list"]>> = [];
+    fixture.storage.relationObservations = { list: async () => observations, put: async rows => { observations.push(...rows); } };
+    const text = "ada visited london. ada visited paris. ada visited berlin. ada visited madrid.";
+    const span = corpusEvidenceSpan("stored-lane-additions", text, 0);
+    await trainLanguageCorpusText({ storage: fixture.storage, sourceSystem: "wikipedia", sourceUri: "fixture://stored-lane-additions", streamUri: "fixture://stored-lane-additions",
+      sourceVersionId: span.sourceVersionId, evidence: [span], text, persistSource: false,
+      graphSnapshotAdditions: { nodes: [], edges: [], hyperedges: [] },
+      createdAt: 1700000000000, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
+    expect(observations).toEqual([]);
+  });
+
+  it("does not project in languageOnly mode even for evidence-supplied stored-lane training", async () => {
+    const fixture = memoryStorage();
+    const observations: Awaited<ReturnType<NonNullable<ScceStorage["relationObservations"]>["list"]>> = [];
+    fixture.storage.relationObservations = { list: async () => observations, put: async rows => { observations.push(...rows); } };
+    const text = "ada visited london. ada visited paris. ada visited berlin. ada visited madrid.";
+    const span = corpusEvidenceSpan("stored-lane-language-only", text, 0);
+    await trainLanguageCorpusText({ storage: fixture.storage, sourceSystem: "wikipedia", sourceUri: "fixture://stored-lane-language-only", streamUri: "fixture://stored-lane-language-only",
+      sourceVersionId: span.sourceVersionId, evidence: [span], text, persistSource: false, languageOnly: true,
+      createdAt: 1700000000000, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
+    expect(observations).toEqual([]);
   });
 
   it.each([{ sourceSystem: "oss_code", languageOnly: false }, { sourceSystem: "gutenberg", languageOnly: true }])(
