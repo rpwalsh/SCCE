@@ -47,15 +47,22 @@ export interface SourceInductionCoverage {
   schema: "scce.source_induction_coverage.v1";
   recipe: typeof SOURCE_WINDOW_INDUCTION_RECIPE_ID;
   inputDigest: string;
+  /** Window coverage: every input span is owned by a window. Says nothing about learning. */
   complete: true;
   inputUtf16Length: number;
   coveredUtf16Length: number;
+  /** Learned coverage: batches actually inducted, and their UTF-16 length.
+   *  In fit-once mode the frozen remainder is NOT inducted and appears only
+   *  in frozenUtf16Length -- window coverage must never be read as learned. */
+  inductedBatches: number;
+  inductedUtf16Length: number;
+  frozenUtf16Length: number;
   batches: number;
   batchBudgetUtf16: number;
   windowCapUtf16: number;
   windows: readonly SourceInductionWindow[];
-  /** Present only in fit-once mode: windows applied to the frozen first model. */
-  fitOnce?: { fittedBatches: number; frozenWindows: number };
+  /** Present only in fit-once mode: windows carried under the frozen first model. */
+  fitOnce?: { fittedBatches: number; frozenWindows: number; frozenUtf16Length: number };
 }
 
 export function sourceInductionInputDigest(documents: readonly LanguageInductionDocument[], hasher: Hasher,
@@ -123,11 +130,12 @@ export interface SourceInductionProducts {
 interface SourceInductionCompileInput { documents: readonly LanguageInductionDocument[]; hasher: Hasher;
   relationContextDocuments?: readonly LanguageInductionDocument[]; modelCache?: Map<string, InducedLanguageMemoryModel>;
   /**
-   * Fit-once/apply-frozen (item 1, the only induction path):
-   * induce the first window batch, then apply that frozen model to every
-   * later window instead of refitting induction per ~16k chars. Coverage
-   * still accounts every window; models contains the single fitted model.
-   * Quality tradeoff is explicit and off by default.
+   * Fit-once/apply-frozen (item 1, opt-in):
+   * induce the first window batch, then carry every later window under
+   * that frozen model instead of refitting induction per ~16k chars.
+   * OFF by default: the default path inducts every batch. Frozen windows
+   * are window-covered only -- coverage reports them separately as
+   * frozenUtf16Length and never counts them as inducted/learned.
    */
   fitOnce?: boolean;
   /** Window checkpoint/commit hook (item 2): called after each batch is accepted, in order. */
@@ -237,9 +245,17 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
   const windows: SourceInductionWindow[] = [];
   let first: InducedLanguageModel | undefined;
   const corpusBindings: string[] = [];
-  const fitOnce = true;
+  // The declared option governs (default OFF: per-batch induction). This was
+  // hardcoded `true`, which silently dropped every later batch's material:
+  // counted as covered, never inducted, and the frozen model never applied.
+  const fitOnce = input.fitOnce ?? false;
   let frozenWindows = 0;
+  let frozenUtf16Length = 0;
+  let inductedBatches = 0;
+  let inductedUtf16Length = 0;
   let batchIndex = 0;
+  const batchUtf16Length = (batch: SourceInductionBatch): number =>
+    batch.windows.reduce((total, window) => total + window.endUtf16 - window.startUtf16, 0);
   const accept = (identity: SourceInductionBatchIdentity, product: SourceInductionBatchProduct): void => {
     attachSourceInductionSegmentationReplay(product);
     if (identity.corpusBinding) corpusBindings.push(identity.corpusBinding);
@@ -254,8 +270,11 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
       windows.push(...batch.windows);
       if (!batch.documents.some(document => document.text.trim())) return;
       if (fitOnce && models.length) {
-        // Apply-frozen: no refit, no new model; windows still covered.
+        // Frozen carry: no refit and no new model. These windows are
+        // window-covered ONLY; they are accounted as frozen, never as
+        // inducted, so coverage cannot claim they were learned.
         frozenWindows += batch.windows.length;
+        frozenUtf16Length += batchUtf16Length(batch);
         input.onBatchCommitted?.({ batchIndex: batchIndex++, windows: batch.windows,
           modelId: models[0]!.id, frozen: true });
         return;
@@ -265,6 +284,8 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
         ...(verified ? { verified } : {}) });
       const cached = input.modelCache?.get(prepared.batchKey);
       accept(prepared, cached ? { compact: cached, segmentationReplay: sourceInductionSegmentationReplay(cached) } : prepared.induce());
+      inductedBatches += 1;
+      inductedUtf16Length += batchUtf16Length(batch);
       input.onBatchCommitted?.({ batchIndex: batchIndex++, windows: batch.windows,
         modelId: models[models.length - 1]!.id, frozen: false });
     }, finish(): SourceInductionProducts {
@@ -279,8 +300,9 @@ function createSourceInductionCompiler(input: SourceInductionCompileInput & { co
       ...(input.corpusIdentity ? { corpusBindings } : {})
     })), complete: true,
     inputUtf16Length, coveredUtf16Length, batches: models.length,
+    inductedBatches, inductedUtf16Length, frozenUtf16Length,
     batchBudgetUtf16: inductionCharBudget(), windowCapUtf16: inductionDocumentCharCap(), windows,
-    ...(fitOnce ? { fitOnce: { fittedBatches: models.length, frozenWindows } } : {})
+    ...(fitOnce ? { fitOnce: { fittedBatches: models.length, frozenWindows, frozenUtf16Length } } : {})
   }) });
   } };
 }
@@ -313,9 +335,10 @@ export async function compileSourceInductionWindowsFromCorpus(input: SourceInduc
 export async function compileSourceInductionWindowsAsync(input: SourceInductionCompileInput & {
   execution: SourceInductionBatchExecution; corpusLoader?: CorpusSegmentationBatchLoader; signal?: AbortSignal;
 }): Promise<SourceInductionProducts> {
-  // Fit-once is the only induction path: one fit, frozen application after.
-  // Parallel workers would each fit their own first batch, so compile is
-  // serial by design; `execution` is accepted for call-site compatibility.
+  // Serial by design: batch models publish to the shared cache and the
+  // products array in batch order, and fit-once (when a caller opts in)
+  // freezes on the FIRST batch. `execution` is accepted for call-site
+  // compatibility; the compile itself stays serial.
   input.signal?.throwIfAborted();
   if (input.corpusLoader) return compileSourceInductionWindowsFromCorpus({ ...input, corpusLoader: input.corpusLoader });
   return compileSourceInductionWindows(input);
