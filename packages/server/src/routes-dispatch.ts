@@ -22,7 +22,7 @@ import { hasExactPostgresCounts, hasRequestedPostgresDetail, healthOk, isRecord,
 import { ApiContext, RequestTiming } from "./routes-context.js";
 import { approved, connectorOperation, isModelId, json, jsonRecord, modelDirectoryForConfig, pendingApproval, readBody } from "./routes-http.js";
 import { requirePublicNetworkAcquisition, turnTaskRoute } from "./routes-streaming.js";
-import { enqueueDialoguePersistence, executeApplicationTurn, invalidateHydratedRuntimeReadiness, loadCognitiveCreditRecord, persistCognitiveCredit, rememberHydratedRuntimeMarker, translationCorrectionInput, validateBenchmark, validatedInterpretationCorrection } from "./routes-turn.js";
+import { enqueueDialoguePersistence, executeApplicationTurn, invalidateHydratedRuntimeReadiness, loadCognitiveCreditRecord, persistCognitiveCredit, readConversationHistory, rememberHydratedRuntimeMarker, translationCorrectionInput, validateBenchmark, validatedInterpretationCorrection } from "./routes-turn.js";
 import { boundedNumber, numberParam, parseInspect, validateCausalAnalysisRequest, validateCausalDiscoveryRequest, validateCodebaseIngest, validateIngest, validateTrain, workspaceOptions, workspaceOptionsFromUrl } from "./routes-validate.js";
 import { executeWorkspaceActionPolicyRegistration, executeWorkspaceCodeEdit } from "./routes-vscode.js";
 import { boundedGithubOssIngestReceipt, executeWorkspacePatchApiRequest, parseGithubOssIngestRequest, parseWorkspaceCodingPatchPlanRequest, parseWorkspacePatchPlanRequest, parseWorkspacePatchRequest, planWorkspaceCodingPatchApiRequest, planWorkspacePatchApiRequest, resolveWorkspacePatchValidationPolicy, workspacePatchValidationApprovalBinding } from "./routes-workspace-patch.js";
@@ -114,6 +114,7 @@ export async function dispatch(
   if (req.method === "GET" && url.pathname === "/api/db/stats") return json(await context.runtime.storage.stats());
   if (req.method === "GET" && url.pathname === "/api/tools") return json(await diagnoseDocumentTools(context.config));
   if (req.method === "GET" && url.pathname === "/api/session/approvals") return json(context.runtime.approvals.snapshot());
+  if (req.method === "GET" && url.pathname === "/api/conversation/history") return json(await readConversationHistory(context, url));
   if (req.method === "POST" && url.pathname === "/api/session/approve") {
     const body = requireFields(await readBody(req, context.maxBodyBytes), ["planId"]);
     return json({ approved: context.runtime.approvals.approve(String(body.planId)), session: context.runtime.approvals.snapshot() });

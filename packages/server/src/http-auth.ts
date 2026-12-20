@@ -152,6 +152,7 @@ function requiresApiAuth(pathname: string, route: RouteManifestEntry | undefined
   return pathname.startsWith("/api/db/")
     || pathname === "/api/tools"
     || pathname.startsWith("/api/connectors/")
+    || pathname.startsWith("/api/conversation/")
     || pathname.startsWith("/api/session/")
     || pathname.startsWith("/api/workspace/")
     || pathname.startsWith("/api/project/")

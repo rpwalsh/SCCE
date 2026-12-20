@@ -46,6 +46,7 @@ export const ROUTES: RouteManifestEntry[] = [
   { method: "POST", path: "/api/session/approve", label: "approve pending capability", mutates: true, requiresDb: false },
   { method: "POST", path: "/api/session/reject", label: "reject pending capability", mutates: true, requiresDb: false },
   { method: "POST", path: "/api/session/operator-grant", label: "toggle temporary operator grant", mutates: true, requiresDb: false },
+  { method: "GET", path: "/api/conversation/history", label: "conversation history for a session", mutates: false, requiresDb: true },
   { method: "GET", path: "/api/connectors/quota", label: "connector quota", mutates: false, requiresDb: false },
   { method: "POST", path: "/api/connectors/search", label: "web search", mutates: false, requiresDb: false },
   { method: "POST", path: "/api/connectors/fetch", label: "web fetch", mutates: false, requiresDb: false },

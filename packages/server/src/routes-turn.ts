@@ -539,6 +539,49 @@ export function conversationTurnForMetadata(record: ConversationTurnRecord): Jso
   };
 }
 
+/**
+ * The conversation-history surface: the stored owner/assistant turn pairs
+ * for one session, in turn order, in the same projection the turn path
+ * hydrates its own context from (conversationTurnForMetadata). Until this
+ * route existed the pairs were write-only from outside the server -- a
+ * surface could post turns but never read a thread back, so a conversation
+ * started in one surface (VS Code) could not be continued in another (the
+ * workbench) with its history intact.
+ *
+ * The store keys pairs by sessionId (persistConversationTurnPair), and the
+ * dialogue layer already treats conversationId as an alias for the session
+ * when a request names only one of them (dialogueConversationId), so this
+ * read accepts either parameter with sessionId taking precedence. `limit`
+ * is lenient (default 100, clamped 1..500 -- a history read is larger than
+ * the 24-turn context window by design); `beforeTurnIndex` pages backwards
+ * and is strict, because a malformed page cursor silently returning the
+ * wrong window is worse than a 400.
+ */
+export async function readConversationHistory(context: ApiContext, url: URL): Promise<JsonValue> {
+  const sessionId = url.searchParams.get("sessionId")?.trim() || url.searchParams.get("conversationId")?.trim() || "";
+  if (!sessionId) throw new HttpError(400, "sessionId is required");
+  if (sessionId.length > 256) throw new HttpError(400, "sessionId is too long");
+  const limitRaw = url.searchParams.get("limit");
+  const limitParsed = limitRaw === null ? NaN : Number(limitRaw);
+  const limit = Number.isFinite(limitParsed) ? Math.max(1, Math.min(500, Math.floor(limitParsed))) : 100;
+  const beforeRaw = url.searchParams.get("beforeTurnIndex");
+  const beforeParsed = beforeRaw === null ? undefined : Number(beforeRaw);
+  if (beforeParsed !== undefined && (!Number.isSafeInteger(beforeParsed) || beforeParsed < 0)) {
+    throw new HttpError(400, "beforeTurnIndex must be a non-negative integer");
+  }
+  const turns = await context.runtime.storage.conversation.listTurns({
+    sessionId,
+    limit,
+    ...(beforeParsed !== undefined ? { beforeTurnIndex: beforeParsed } : {})
+  });
+  return {
+    schema: "scce.conversation_history.v1",
+    sessionId,
+    count: turns.length,
+    turns: turns.map(conversationTurnForMetadata)
+  };
+}
+
 export async function hydratedRuntimeForTurn(
   context: ApiContext
 ): Promise<{ marker: HydratedRuntimeMarker; source: "startup_verified_cache" | "durable_verification" }> {
