@@ -340,6 +340,7 @@ import type {
 } from "./types.js";
 import { invokeRuntimeCapability } from "./capability-runtime.js";
 import { executeBoundCapability } from "./bound-capability-runtime.js";
+import { executePlannedCapabilityCalls } from "./capability-plan-executor.js";
 import { programTaskArtifactsBound } from "./program-runtime.js";
 import { capabilityBindingForRequest } from "./capability-construction.js";
 import { assembleTurnConstruct } from "./turn-construct-assembly.js";
@@ -3867,6 +3868,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       }
       const candidateApprovalPolicyPatch = deps.approvals?.policyPatch?.() ?? {};
       let boundCapabilityExecution: Awaited<ReturnType<typeof executeBoundCapability>> | undefined;
+      // Plans this turn executes inline under a different executive identity
+      // (the bound-capability dispatch below, the build/test dispatch further
+      // down) are recorded here so the executor sweep at the end of the turn
+      // never re-dispatches them: their ledger rows can still read "planned"
+      // while their effects already ran, and re-dispatch would double-run.
+      const inlineExecutedCapabilityPlanIds = new Set<string>();
       const workspaceActionScope = jsonRecord(jsonRecord(jsonRecord(input.metadata).runtime).workspaceActionScope);
       // Program authority still requires a verified program artifact. Its source-bound prerequisite
       // effects additionally require the existing registered workspace policy, concrete approvals and
@@ -3898,6 +3905,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           capabilities: deps.capabilities, approvals: deps.approvals, audit: deps.storage.capabilities,
           idFactory, hasher, now: () => clock.now() });
         for (const plan of boundCapabilityExecution.plans) {
+          inlineExecutedCapabilityPlanIds.add(String(plan.id));
           events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityObserved", payload: toJsonValue({
             planId: plan.id, capabilityId: plan.capabilityId,
             executiveEpisodeId: boundCapabilityExecution.executiveEpisodeId, result: plan.result }) })));
@@ -4670,6 +4678,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           // ever run, and the turn answered with prose about the request instead of the program it had planned.
           // For a program request the built, tested program is the answer, so it runs.
           if (permission.allowed && !permission.dryRun) {
+            inlineExecutedCapabilityPlanIds.add(String(plan.id));
             events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityInvoked", payload: { capabilityId: capability.id, planId: plan.id } })));
             const buildTestMetadata = jsonRecord(jsonRecord(input.metadata).buildTest);
             const buildFaultInjection = typeof buildTestMetadata.faultInjection === "string" ? buildTestMetadata.faultInjection : undefined;
@@ -4744,6 +4753,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityPlanned", payload: retryPlan })));
               const retryPermission = retryPlan.permission as { allowed?: boolean; dryRun?: boolean };
               if (!retryPermission.allowed || retryPermission.dryRun) return undefined;
+              inlineExecutedCapabilityPlanIds.add(String(retryPlan.id));
               events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityInvoked", payload: { capabilityId: retryCapability.id, planId: String(retryPlan.id) } })));
               return (await dispatchBuildTestThroughExecutive({ deps, episodeId, construct: candidate, capabilityId: retryCapability.id, approved: retryApproved,
                 planId: String(retryPlan.id), conversationId: dialogueConversationId, operatorIds: activeOperatorIds, hasher, clock, signal: requestSignal })).buildTest;
@@ -6067,6 +6077,40 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         if (requiresExplicitApproval(plan)) await deps.approvals?.observePending(plan);
         events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityPlanned", payload: plan })));
       }
+      // The plan ledger's executor sweep (capability-plan-executor.ts): every
+      // plan this episode's writers persisted -- tool cognition, the learning
+      // acquisition lane directly above, the consent gate -- is drained here,
+      // once, after all of them have written, so no row is left sitting in
+      // "planned" for want of a reader. Plans the turn already executed
+      // inline under different executive identities are excluded by id. A
+      // sweep failure is recorded on the episode ledger, never surfaced as a
+      // turn failure: the answer above is already settled.
+      let plannedCapabilityOutcome: Awaited<ReturnType<typeof executePlannedCapabilityCalls>> | undefined;
+      try {
+        plannedCapabilityOutcome = await executeTurnPlannedCapabilities({
+          deps, episodeId, policy, hasher, now: () => clock.now(),
+          excludePlanIds: inlineExecutedCapabilityPlanIds,
+          ...(requestSignal ? { signal: requestSignal } : {})
+        });
+      } catch (error) {
+        events.push(await append(eventFactory.create({ episodeId, typeId: "FailureObserved", payload: toJsonValue({
+          stage: "capability.plan_executor", error: error instanceof Error ? error.message : String(error) }) })));
+      }
+      if (plannedCapabilityOutcome) {
+        const updatedPlansById = new Map(plannedCapabilityOutcome.plans.map(plan => [String(plan.id), plan]));
+        for (let index = 0; index < capabilityPlans.length; index++) {
+          const updated = updatedPlansById.get(String(capabilityPlans[index]!.id));
+          if (updated) capabilityPlans[index] = updated;
+        }
+        for (const execution of plannedCapabilityOutcome.executions) {
+          if (!execution.executed) continue;
+          events.push(await append(eventFactory.create({ episodeId,
+            typeId: execution.disposition === "succeeded" ? "CapabilitySucceeded" : "CapabilityFailed",
+            payload: toJsonValue({ capabilityId: execution.capabilityId, planId: execution.planId,
+              disposition: execution.disposition, executor: "capability-plan-executor",
+              ...(execution.receiptId ? { receiptId: execution.receiptId } : {}) }) })));
+        }
+      }
       const mvpTrainingPlan = trainingOrchestrator.plan({
         train: { config: { learningGoals: learningGoals.length ? learningGoals : runtimeModel.learningGoals, policy } },
         evidence: selectedEvidence,
@@ -6175,7 +6219,10 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         corrections: correctionMemory.summarize(correctionRules),
         userModelStore: userModelStoreToJson(userModelStore),
         brain,
-        learningLoop: toJsonValue({ loop: learningLoopPlan.audit, acquisitionPlans: learningCapabilityPlans, training: mvpTrainingPlan.audit, trainingStatus: mvpTrainingPlan.statusHistory }),
+        learningLoop: toJsonValue({ loop: learningLoopPlan.audit, acquisitionPlans: learningCapabilityPlans, training: mvpTrainingPlan.audit, trainingStatus: mvpTrainingPlan.statusHistory,
+          ...(plannedCapabilityOutcome ? { plannedCapabilityExecutions: plannedCapabilityOutcome.executions.map(execution => ({
+            planId: execution.planId, capabilityId: execution.capabilityId, disposition: execution.disposition, executed: execution.executed,
+            ...(execution.receiptId ? { receiptId: execution.receiptId } : {}) })) } : {}) }),
         timing,
         buildTest,
         ...evaluationTraceResult(),
@@ -6195,6 +6242,44 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
   }
 
   return { turn, prepareRequestCommunicativeAct };
+}
+
+/**
+ * The turn's executor sweep over the capability plan ledger, invoked once
+ * after the learning-plans loop has written the last of the episode's plans.
+ * A named helper because the turn body is a single large closure; the
+ * sweep's contract is small: no capability service configured means no
+ * sweep (undefined, the ledger keeps its rows for a configured runtime),
+ * and the owner/policy fingerprint matches the bound-capability dispatch so
+ * executive receipts land under the same identity as the turn's inline work.
+ * `excludePlanIds` carries the plans the turn already executed inline under
+ * different executive identities (bound-capability and build/test
+ * dispatch); the executor leaves those rows exactly as stored.
+ */
+export async function executeTurnPlannedCapabilities(input: {
+  deps: ScceKernelDeps;
+  episodeId: EpisodeId;
+  policy: PolicyProfile;
+  hasher: ReturnType<typeof createHasher>;
+  now: () => number;
+  excludePlanIds: ReadonlySet<string>;
+  signal?: AbortSignal;
+}): Promise<Awaited<ReturnType<typeof executePlannedCapabilityCalls>> | undefined> {
+  const capabilities = input.deps.capabilities;
+  if (!capabilities) return undefined;
+  return executePlannedCapabilityCalls({
+    audit: input.deps.storage.capabilities,
+    episodeId: input.episodeId,
+    capabilities,
+    policy: input.policy,
+    ownerId: input.deps.informationAccess?.principalId ?? "scce-runtime",
+    policyVersionId: `policy_${input.hasher.digestHex(canonicalStringify(input.deps.policy ?? {}))}`,
+    ...(input.deps.approvals ? { approvals: input.deps.approvals } : {}),
+    hasher: input.hasher,
+    now: input.now,
+    excludePlanIds: input.excludePlanIds,
+    ...(input.signal ? { signal: input.signal } : {})
+  });
 }
 
 // Build, repair, and connector operators share the same durable dispatcher and result store.
