@@ -124,6 +124,8 @@ export type {
   MouthSemanticSlot,
   MouthSemanticRelation,
   MouthSemanticInput,
+  ProofGateVerdict,
+  ProofPosture,
   SpeakInput,
   SpokenOutput,
   Mouth
@@ -796,6 +798,7 @@ export function createMouth(options: { languageMemory: LanguageMemoryRuntime; co
         evidenceRefs: outputSurfaceText.trim() ? evidenceRefs : [],
         surfaceValid: selectedSurfaceEnergy.valid,
         hardSurfaceViolationIds: selectedSurfaceEnergy.hardViolations.map(violation => violation.id),
+        proofProvenance: { verdict: proofGateVerdict(input.entailment), certified: proofGateVerdict(input.entailment) === "certified", posture: input.proofPosture ?? "generative" },
         constructionCycleOutcome: selected?.constructionCycleOutcome,
         uncertainty: [
           ...uncertaintyMarkers(plan, outputSurfacePreservation, input.construct),
@@ -992,6 +995,7 @@ export function unavailableSpokenOutput(
     evidenceRefs: [],
     surfaceValid: true,
     hardSurfaceViolationIds: [],
+    proofProvenance: { verdict: proofGateVerdict(input.entailment), certified: proofGateVerdict(input.entailment) === "certified", posture: input.proofPosture ?? "generative" },
     uncertainty: uncertaintyMarkers(plan, preservation, input.construct),
     inspectRefs: [
       { kind: "proof", id: String(input.entailment.proof.id) },

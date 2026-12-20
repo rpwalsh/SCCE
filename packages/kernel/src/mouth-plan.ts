@@ -4,7 +4,7 @@
 
 import { conversationPlanReceiptIsCurrent, type ConversationPlanReceipt } from "./conversation-plan-memory.js";
 import { type SemanticAnswerConstructState, type SemanticAnswerFact, invariantSymbols, jsonRecord, semanticAnswerConstructState, semanticFactFromRealizationConstraints, semanticFactKey } from "./mouth-source-facts.js";
-import type { Mouth, SpeakInput, SpokenOutput, SurfaceCandidatePath, UncertaintyMarker } from "./mouth-contracts.js";
+import type { Mouth, ProofGateVerdict, ProofPosture, SpeakInput, SpokenOutput, SurfaceCandidatePath, UncertaintyMarker } from "./mouth-contracts.js";
 import { containsSurface, normalizeEvidenceSentence, tidySurface } from "./mouth-surface-text.js";
 
 
@@ -176,7 +176,7 @@ export function selectedImportedIds(candidate: { importedPieceIds: string[] } | 
   return ids.filter(id => prefixes.some(prefix => id.startsWith(prefix)));
 }
 
-export type ProofGateVerdict = "certified" | "insufficient_evidence" | "contradicted" | "unsupported_prior_only" | "source_bound_only" | "ambiguous";
+export type { ProofGateVerdict } from "./mouth-contracts.js";
 
 export function proofGateVerdict(entailment: SemanticEntailmentResult): ProofGateVerdict | undefined {
   const scores = jsonRecord(entailment.proof.scores);
@@ -202,7 +202,15 @@ export function isProofGateVerdict(value: string): value is ProofGateVerdict {
     value === "ambiguous";
 }
 
-export function proofGateAllowsFactualSurface(entailment: SemanticEntailmentResult): boolean {
+/**
+ * Whether the proof gate admits the factual surface for this entailment.
+ * In the default generative posture the gate never vetoes: certification
+ * is computed and carried as provenance, and the factual surface competes
+ * on its merits. Only the explicit grounded posture restores the strict
+ * gate (verdict absent or certified admits; anything else blocks).
+ */
+export function proofGateAllowsFactualSurface(entailment: SemanticEntailmentResult, posture: ProofPosture = "generative"): boolean {
+  if (posture !== "grounded") return true;
   const verdict = proofGateVerdict(entailment);
   return verdict === undefined || verdict === "certified";
 }
@@ -531,7 +539,11 @@ export function surfacePoints(input: SpeakInput, evidenceById: Map<string, Evide
     if (obligation.status !== "satisfied" && obligation.status !== "contradicted" && obligation.status !== "underdetermined") continue;
     if (certifiedProofGate && obligation.status === "underdetermined") continue;
     if (certifiedProofGate && obligation.status === "contradicted") continue;
-    if (nonCertifiedProofGate && obligation.status !== "contradicted") continue;
+    // Grounded posture only: an uncertified gate verdict suppresses the
+    // obligation's surface points outright. In the generative posture the
+    // points are emitted with their own force and caveat -- the verdict
+    // labels the answer, it does not delete its content.
+    if (input.proofPosture === "grounded" && nonCertifiedProofGate && obligation.status !== "contradicted") continue;
     const proposition = obligationPointText(obligation.claimText, obligation.reason, obligation.status);
     if (!proposition || out.some(point => point.proposition === proposition)) continue;
     out.push({

@@ -57,7 +57,8 @@ import { createEmissionEngine, createProgramGraphBuilder, createValidationGraphB
 import { createProofCarryingAnswer } from "./proof-carrying-answer.js";
 import { createRuntimeAcquisition } from "./runtime-acquisition.js";
 import {
-  positiveRuntimeInt
+  positiveRuntimeInt,
+  runtimeProofPosture
 } from "./runtime-graph-cache.js";
 import { createRuntimeGraphRetrieval } from "./runtime-graph-retrieval.js";
 import { createRuntimeMemoryControl } from "./runtime-memory-control.js";
@@ -169,6 +170,7 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     failedFlushDuringRunFailure: error => failures.push(`event batch persistence failed: ${error instanceof Error ? error.message : String(error)}`)
   });
   const turnProofEvidenceLimit = positiveRuntimeInt("SCCE_TURN_PROOF_EVIDENCE", 2);
+  const defaultProofPosture = runtimeProofPosture("SCCE_PROOF_POSTURE");
   const surfaceLanguageMemoryCacheMs = positiveRuntimeInt("SCCE_SURFACE_LANGUAGE_CACHE_MS", 600_000);
 
   const languageIdentityRuntime = createLanguageIdentityRuntime({ store: deps.storage.languageIdentities, hasher, now: () => clock.now(), informationLabel: deps.sourceInformationLabel, corpusRegistry: createCorpusRegistry(deps.corpusRegistry ?? []) });
@@ -272,6 +274,7 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     policy,
     failures,
     turnProofEvidenceLimit,
+    defaultProofPosture,
     clock,
     hasher,
     idFactory,

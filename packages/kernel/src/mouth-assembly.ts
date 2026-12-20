@@ -351,6 +351,13 @@ export function supportBoundaryCandidate(
   const verdict = proofGateVerdict(input.entailment) ?? (input.entailment.semanticVerdict === "contradicted"
     ? "contradicted" : supportState || unanchoredImportedPrior ? "insufficient_evidence" : undefined);
   if (verdict !== "contradicted" && verdict !== "source_bound_only") return undefined;
+  // The source-bound boundary surface is the proof gate's veto made
+  // speakable; it belongs to the grounded posture. In the generative
+  // posture a source_bound_only verdict labels the regular answer
+  // instead of replacing it. A contradicted verdict keeps its
+  // counterexample candidate in every posture -- surfacing the
+  // contradiction is content, not certification.
+  if (verdict === "source_bound_only" && input.proofPosture !== "grounded") return undefined;
   if (verdict === "source_bound_only") {
     const text = supportBoundarySurfaceFromRuntime(input, verdict);
     if (!text) return undefined;

@@ -92,8 +92,32 @@ export interface MouthSemanticInput {
   relations?: MouthSemanticRelation[];
 }
 
+/**
+ * The proof engine's gate verdicts for a turn, as recorded on the
+ * entailment's proof scores. A verdict is provenance: it says how the
+ * answer's claims fared under certification, in every posture.
+ */
+export type ProofGateVerdict = "certified" | "insufficient_evidence" | "contradicted" | "unsupported_prior_only" | "source_bound_only" | "ambiguous";
+
+/**
+ * How the proof gate may act on a turn.
+ * - "generative" (the default): the system is a general AI -- the best
+ *   candidate is emitted on its merits (generation quality, graph
+ *   support, coherence) and the proof verdict rides along as a
+ *   certified/uncertified label. Lack of certification never vetoes or
+ *   degrades an answer into a decline; abstention is reserved for
+ *   genuinely having no material or construction.
+ * - "grounded": proof-bound mode -- certification gates the factual
+ *   surface exactly as the pre-posture system behaved. Selected
+ *   explicitly by a caller (turn metadata `proofPosture`) or by
+ *   deployment config (`SCCE_PROOF_POSTURE=grounded`).
+ */
+export type ProofPosture = "generative" | "grounded";
+
 export interface SpeakInput {
   verifiedComputation?: import("./source-computation-acquisition.js").VerifiedSourceComputationResult;
+  /** Proof-gate posture for this turn; absent means "generative". See ProofPosture. */
+  proofPosture?: ProofPosture;
   conversationId?: string;
   requestTurnId?: string;
   previousConversationPlan?: import("./conversation-plan-memory.js").ConversationPlanState;
@@ -190,6 +214,13 @@ export interface SpokenOutput {
    */
   surfaceValid: boolean;
   hardSurfaceViolationIds: string[];
+  /**
+   * Proof provenance of the emitted surface, present in every posture:
+   * the proof gate's verdict for the turn and whether it certified.
+   * In the generative posture this is a label only -- it never gated
+   * the surface. In the grounded posture it records the gate's action.
+   */
+  proofProvenance?: { verdict?: ProofGateVerdict; certified: boolean; posture: ProofPosture };
   /** The selected learned construction's typed meaning/surface cycle, if one won. */
   constructionCycleOutcome?: ConstructionCycleConsistencyOutcome;
 }

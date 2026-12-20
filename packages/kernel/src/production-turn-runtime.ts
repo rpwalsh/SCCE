@@ -109,6 +109,7 @@ import { calibrated } from "./calibrations/prod-calibrations.js";
 import {
   mergeCorrectionRules,
   pcaForceForMouthSurface,
+  proofPostureFromMetadata,
   registerIdFromMetadata,
   repoFilesFromMetadata,
   requiresExplicitApproval,
@@ -164,6 +165,7 @@ import {
   surfaceCarriesInternalFeatureKeys,
   withSurfaceContract,
   selectedConversationPlanForOutput,
+  type ProofPosture,
   type SpeakInput,
   type SpokenOutput
 } from "./mouth.js";
@@ -498,6 +500,8 @@ export function createProductionTurnRuntime(options: {
   policy: PolicyProfile;
   failures: string[];
   turnProofEvidenceLimit: number;
+  /** Deployment-default proof posture; a turn's metadata `proofPosture` overrides it. Absent means generative. */
+  defaultProofPosture?: ProofPosture;
   clock: ReturnType<typeof createClock>;
   hasher: ReturnType<typeof createHasher>;
   idFactory: ReturnType<typeof createIdFactory>;
@@ -955,6 +959,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const turnContract = (args: Omit<Parameters<typeof launchContractForTurn>[0], "now">) =>
         launchContractForTurn({ ...args, now: clock.now() });
       const episodeId = idFactory.episodeId();
+      // One posture resolution for the whole turn: the entailment
+      // composition, the meaning verifier, and the mouth all read the
+      // same value, so a turn can never be generative at one layer and
+      // grounded at another. Caller metadata wins; the deployment
+      // default (SCCE_PROOF_POSTURE) is next; generative is the floor.
+      const turnProofPosture: ProofPosture = proofPostureFromMetadata(input.metadata) ?? options.defaultProofPosture ?? "generative";
       const evaluationTrace = deps.evaluationCondition
         ? createEvaluationTrace(deps.evaluationCondition, {
           traceId: idFactory.semanticId("evaluation_trace", { configHash: deps.evaluationCondition.configHash, episodeId }),
@@ -2709,6 +2719,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               semanticNodes: proofNodes,
               field,
               createdAt: clock.now(),
+              proofPosture: turnProofPosture,
               sourceExcerpts: proofSourceExcerpts,
               ...(typedScope.status === "active" ? { typedRelations: typedScope.typedRelations, proofClaims: typedScope.proofClaims } : {}),
               calibrationModels
@@ -5023,6 +5034,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             nodes: graph.nodes,
             field,
             createdAt: clock.now(),
+            proofPosture: turnProofPosture,
             calibrationModels
           });
           return { support: verdict.support, contradiction: verdict.contradiction };
@@ -5033,6 +5045,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
 
       const speakInput = {
         requestText: input.text,
+        proofPosture: turnProofPosture,
         requestControlPatterns: turnRequestControlPatterns,
         requestClosedClassWords: new Set(requestClosedClassWords()),
         // Corroborated code shape, not a bare language name. "Java", "Ruby", "Swift" and "Python" are ordinary
@@ -5979,6 +5992,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           epistemicForce: emission.epistemicForce,
           assistantForce: emission.assistantForce,
           realizationAvailability: toJsonValue(spoken.realizationAvailability),
+          proofProvenance: spoken.proofProvenance ? toJsonValue(spoken.proofProvenance) : undefined,
           evidence: selectedEvidence,
           field,
           entailment: answerEntailment,
@@ -6165,6 +6179,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         epistemicForce: emission.epistemicForce,
         assistantForce: emission.assistantForce,
           realizationAvailability: toJsonValue(spoken.realizationAvailability),
+          proofProvenance: spoken.proofProvenance ? toJsonValue(spoken.proofProvenance) : undefined,
         evidence: selectedEvidence,
         field,
         entailment: answerEntailment,

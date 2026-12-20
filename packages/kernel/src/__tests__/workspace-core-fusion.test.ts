@@ -142,6 +142,11 @@ describe("workspace core fusion", () => {
         field: createAlphaFieldEngine().activate({ text: statement, nodes: promoted.graph.nodes, edges: promoted.graph.edges }),
         proofClaims: [claim],
         proofEvidence: [record],
+        // Revalidation is a proof-bound operation by nature: this
+        // consumer explicitly selects the grounded posture, where a
+        // failed source binding still demotes the finding's force.
+        // (Conversational turns default to the generative posture.)
+        proofPosture: "grounded",
         createdAt: 1000
       });
       expect(result.proof.claimId).toBe(result.claim.id);

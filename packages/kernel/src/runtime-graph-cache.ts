@@ -27,6 +27,15 @@ export function positiveRuntimeInt(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * Deployment-selected proof posture from an env var. Only the exact
+ * value "grounded" (any case, trimmed) opts into proof-bound mode;
+ * every other value, including unset, is the generative default.
+ */
+export function runtimeProofPosture(name: string): "generative" | "grounded" {
+  return runtimeEnv(name)?.trim().toLowerCase() === "grounded" ? "grounded" : "generative";
+}
+
 
 export function runtimeFlag(name: string, fallback: boolean): boolean {
   const raw = runtimeEnv(name);
