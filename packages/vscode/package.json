@@ -86,6 +86,10 @@
         "title": "SCCE: Clear Task Timeline"
       },
       {
+        "command": "scce.quickFix",
+        "title": "SCCE: Quick Fix"
+      },
+      {
         "command": "scce.learning.review",
         "title": "SCCE: Review Learned Material"
       },
@@ -113,6 +117,16 @@
           "type": "string",
           "default": "http://127.0.0.1:3873",
           "description": "Local SCCE server origin. Only localhost, 127.0.0.0/8, and ::1 are accepted."
+        },
+        "scce.daemonCommand": {
+          "type": "string",
+          "default": "",
+          "description": "Command used to spawn the SCCE daemon when the configured server is not answering. Empty uses the installed `scce serve` package entry."
+        },
+        "scce.daemonReadyTimeoutMs": {
+          "type": "number",
+          "default": 30000,
+          "description": "How long to wait for a spawned SCCE daemon to start answering before giving up for this attempt."
         },
         "scce.requestTimeoutMs": {
           "type": "number",

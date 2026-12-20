@@ -8,6 +8,7 @@ import { ChatViewProvider } from "./chat-view.js";
 import { registerChatParticipant } from "./chat-participant.js";
 import { ScceClient } from "./client.js";
 import { normalizeLocalServerUrl, normalizeRequestTimeout, normalizeToken } from "./config.js";
+import { createDaemonEnsurer, daemonSpawnCommand, defaultTokenFilePath, resolveClientToken, spawnPackagedDaemon } from "./daemon.js";
 import { TaskTimeline, type ExtensionTaskRecord } from "./task-timeline.js";
 import { EXTENSION_PROTOCOL_SCHEMA, parseExtensionMessage, type ExtensionMessage, type ExtensionTaskState, type ScceEndpoint } from "./protocol.js";
 import {
@@ -114,11 +115,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.registerTextDocumentContentProvider(PATCH_PREVIEW_SCHEME, patchPreview)
   );
 
-  const client = async () => new ScceClient({
-    serverUrl: configuredServerUrl(),
-    token: normalizeToken(await context.secrets.get(TOKEN_SECRET_KEY)),
-    timeoutMs: configuredTimeout()
+  // One managed daemon: the first client use probes the configured server
+  // and spawns it detached when nothing answers, then reads the bearer
+  // token from the daemon's token file (an explicitly stored secret still
+  // wins). A daemon that cannot be started surfaces as ordinary request
+  // failures, exactly as a manually-started server being down did before.
+  const daemonEnsurer = createDaemonEnsurer({
+    probe: {
+      ready: async () => {
+        try {
+          const response = await new ScceClient({ serverUrl: configuredServerUrl(), timeoutMs: 1_500 }).ready();
+          return Boolean(response && typeof response === "object");
+        } catch {
+          return false;
+        }
+      }
+    },
+    spawnDaemon: () => {
+      const { command, args } = daemonSpawnCommand(vscode.workspace.getConfiguration("scce").get<string>("daemonCommand"));
+      spawnPackagedDaemon(command, args);
+    },
+    maxWaitMs: normalizeDaemonReadyTimeout(vscode.workspace.getConfiguration("scce").get<number>("daemonReadyTimeoutMs"))
   });
+  const client = async () => {
+    await daemonEnsurer.ensure().catch(() => undefined);
+    return new ScceClient({
+      serverUrl: configuredServerUrl(),
+      token: await resolveClientToken({
+        secretToken: await context.secrets.get(TOKEN_SECRET_KEY),
+        tokenFilePath: defaultTokenFilePath()
+      }),
+      timeoutMs: configuredTimeout()
+    });
+  };
 
   const chatViewProvider = new ChatViewProvider(context.extensionUri, context.workspaceState, client, output);
   void autoIngestOpenWorkspace(client, output);
@@ -605,6 +634,12 @@ function configuredServerUrl(): string {
 
 function configuredTimeout(): number {
   return normalizeRequestTimeout(vscode.workspace.getConfiguration("scce").get<number>("requestTimeoutMs"));
+}
+
+/** Daemon ready-wait, bounded to the same 1s..600s discipline as request timeouts. */
+function normalizeDaemonReadyTimeout(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return 30_000;
+  return Math.min(600_000, Math.max(1_000, Math.trunc(raw)));
 }
 
 async function chooseLocalWorkspacePathForInitialization(): Promise<string | undefined> {

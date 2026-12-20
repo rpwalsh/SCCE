@@ -5,7 +5,12 @@ const testHeapMb = Number(process.env.SCCE_TEST_HEAP_MB ?? 7168);
 if (!Number.isSafeInteger(testHeapMb) || testHeapMb <= 0) throw new Error("SCCE_TEST_HEAP_MB must be a positive integer");
 
 export default defineConfig({
-  resolve: { alias: [{ find: /^@scce\/kernel$/u, replacement: fileURLToPath(new URL("./packages/kernel/src/index.ts", import.meta.url)) }] },
+  resolve: { alias: [
+    { find: /^@scce\/kernel$/u, replacement: fileURLToPath(new URL("./packages/kernel/src/index.ts", import.meta.url)) },
+    // The "vscode" module exists only inside the extension host; unit tests of the
+    // host-bound extension modules run against the recording stub instead.
+    { find: /^vscode$/u, replacement: fileURLToPath(new URL("./packages/vscode/src/__tests__/fixtures/vscode-stub.ts", import.meta.url)) }
+  ] },
   test: {
     include: ["packages/**/*.test.ts"],
     setupFiles: ["./packages/server/src/__tests__/setup-auth.ts"],

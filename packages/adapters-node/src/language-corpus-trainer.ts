@@ -44,6 +44,7 @@ import {
   sourceCodeFunctionPatternId,
   createSourceAdmissionController,
   compileLanguageTrainingBatch,
+  summarizeLanguageTrainingAuditForEvent,
   SOURCE_REQUEST_EDIT_PUBLICATION, sourceRequestEditDependencies,
   publishCompiledLanguagePatterns,
   prepareLanguageTrainingInduction,
@@ -1211,7 +1212,15 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
   }
   const inducedProducts = preparedInduction ? preparedLanguageInductionProducts({ documents: inductionDocuments, hasher, prepared: preparedInduction }) : undefined;
   const graphEligible = corpusGraphEligible(createCorpusRegistry(input.corpusRegistry ?? []), sourceSystemId);
-  const sourceProjection = source && input.persistSource !== false && graphEligible && naturalInduction
+  // The projection is gated on having a source to project and on the caller not having projected already --
+  // NOT on persistSource. persistSource governs whether this call writes the source version and its blobs;
+  // callers that train evidence they already stored (the stored-corpus lane) set it false for that reason
+  // alone, and the old gate read it as "do not project", so the lane that builds brains from stored corpora
+  // never minted a typed hyperedge: the typed proof gate downstream had no data on any turn those brains
+  // served. The Wikipedia shard lane projects inline and hands the result in as graphSnapshotAdditions;
+  // when additions are present the caller owns projection and this stays out of its way.
+  const callerOwnsProjection = input.graphSnapshotAdditions !== undefined;
+  const sourceProjection = !callerOwnsProjection && graphEligible && naturalInduction && (source !== undefined || evidence.length > 0)
     ? await prepareCorpusSourceGraphProjection({ storage: input.storage, sourceId, sourceVersionId, uri: sourceUri, mediaType: input.mediaType ?? "text/plain",
       text, metadata, evidence, models: inducedProducts?.models, informationLabel, ids, hasher, observedAt: createdAt }) : undefined;
   const snapshotSpan = trainTrace.span("train.graph-snapshot");
@@ -1352,7 +1361,9 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
     episodeId: input.episodeId ?? ids.episodeId(),
     typeId: "SymbolPatternLearned",
     payload: {
-      ...jsonRecord(compiledBatch.audit),
+      // The full audit diagnostics tree is not ledger material (see summarizeLanguageTrainingAuditForEvent):
+      // the event carries its identity and digest; the tree itself travels in this call's returned result.
+      audit: summarizeLanguageTrainingAuditForEvent(compiledBatch.audit, hasher),
       segmentation: toJsonValue(input.preparedCorpusSegmentation!.identity),
       sourceSystem,
       sourceSystemId,
@@ -1381,7 +1392,8 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       },
       compilerRecipe: languageCorpusTrainingRecipeId(sourceSystem),
       graphProjection: { mode: input.graphSnapshotAdditions ? "stored_graph_plus_source_projection" : "stored_graph_snapshot", dependencyDigest: graphSnapshotDigest(batchGraphSnapshot) },
-      corpusMetadata: metadata,
+      // No corpusMetadata copy: it is the source record's own metadata (the largest single payload key,
+      // ~12 KB of outbound links and page structure), recoverable from the source by sourceVersionId.
       ...(input.acquisitionProvenance ? { acquisitionProvenance: input.acquisitionProvenance } : {})
     }
   });
