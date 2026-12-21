@@ -29,6 +29,7 @@ function fixture() {
     transaction: async work => { state.transactions++; state.depth++; try { return await work(); } finally { state.depth--; } },
     requireWritableInformationLabel: value => value ?? label,
     informationAccessPredicate: (alias, first) => ({ sql: `${alias}.information_label->>'tenantId'=$${first}`, params: ["tenant"] }),
+    internedInformationAccessPredicate: (alias, first) => ({ sql: `${alias}.information_label_id IS NOT NULL OR $${first}::text='tenant'`, params: ["tenant"] }),
     evidence: async ids => { expect(state.depth).toBeGreaterThan(0); return cold(state.evidence.filter(span => ids.includes(span.id))); },
     async query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
       calls.push(sql);

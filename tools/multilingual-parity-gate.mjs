@@ -167,9 +167,9 @@ async function candidateTitles(client, text) {
        SELECT DISTINCT evidence.source_title AS title
        FROM evidence_spans evidence
        WHERE evidence.source_title <> ''
-         AND evidence.information_label->>'exportClass' = 'public'
-         AND JSONB_ARRAY_LENGTH(COALESCE(evidence.information_label->'principals','[]'::jsonb)) = 0
-         AND JSONB_ARRAY_LENGTH(COALESCE(evidence.information_label->'compartments','[]'::jsonb)) = 0
+         AND (SELECT label.information_label->>'exportClass' FROM graph_information_labels label WHERE label.id=evidence.information_label_id) = 'public'
+         AND JSONB_ARRAY_LENGTH(COALESCE((SELECT label.information_label->'principals' FROM graph_information_labels label WHERE label.id=evidence.information_label_id),'[]'::jsonb)) = 0
+         AND JSONB_ARRAY_LENGTH(COALESCE((SELECT label.information_label->'compartments' FROM graph_information_labels label WHERE label.id=evidence.information_label_id),'[]'::jsonb)) = 0
      ) titles
      WHERE $1 LIKE '%' || ' ' || title || ' ' || '%'
         OR ($2::boolean AND $1 LIKE '%' || title || '%')

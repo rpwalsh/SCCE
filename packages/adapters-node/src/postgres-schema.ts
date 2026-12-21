@@ -432,6 +432,77 @@ function evidenceAnchorOnlyFeatureStatements(q: string): string[] {
   $scce_evidence_anchor_only_features$`];
 }
 
+/**
+ * Schema 48 interns information labels for the core layer -- source_versions
+ * and evidence_spans -- into the brain's single label dictionary
+ * (graph_information_labels, the dictionary schema 45 built for the graph
+ * tables; the name is historical, the role is brain-wide). Same template as
+ * the graph migration: one dictionary row per distinct label value, rows
+ * carry information_label_id, writers join labels before interning, access
+ * predicates resolve through the dictionary. Measured on the exercise brain:
+ * exactly ONE distinct label value across all 604 source versions and 579
+ * evidence spans, stored verbatim on every row; the census counts 26 tables
+ * still embedding the label, and this is the first group (the rest follow
+ * the same template group by group). Semantics are unchanged -- the
+ * dictionary stores the exact label JSONB.
+ *
+ * Runs after informationLabelMigrationStatements in schemaStatements: that
+ * policy migration is marker-gated and rewrites label VALUES on these
+ * tables, so interning must consume its output, never precede it. Fresh
+ * brains are born with the JSONB column and are converted by this block in
+ * the same migrate() pass, which keeps every upgrade path on one shape.
+ * Forward-only: the downgrade guard follows POSTGRES_SCHEMA_VERSION.
+ */
+function coreInformationLabelInternStatements(q: string): string[] {
+  const c = clean(q);
+  return [`DO $scce_core_information_labels$
+  DECLARE
+    core_table text;
+    has_label boolean;
+    has_label_id boolean;
+    unresolved bigint;
+  BEGIN
+    LOCK TABLE ${q}.source_versions,${q}.evidence_spans IN ACCESS EXCLUSIVE MODE;
+    FOREACH core_table IN ARRAY ARRAY['source_versions','evidence_spans'] LOOP
+      SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=('${q}.'||core_table)::regclass AND attname='information_label' AND NOT attisdropped),
+             EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=('${q}.'||core_table)::regclass AND attname='information_label_id' AND NOT attisdropped)
+        INTO has_label,has_label_id;
+      IF has_label AND has_label_id THEN
+        -- The label policy migration above unconditionally re-adds the JSONB
+        -- column (with its public default) on every migrate, so on an
+        -- already-interned brain both columns exist and the JSONB one is a
+        -- re-added artifact no writer has touched since interning (writers
+        -- write ids only). Interning is transactional, so both-present can
+        -- only be that artifact: drop it and proceed. The id column is NOT
+        -- NULL with an FK, so every row's label survives in the dictionary.
+        EXECUTE format('ALTER TABLE ${q}.%I DROP COLUMN information_label',core_table);
+        has_label := false;
+      END IF;
+      IF has_label THEN
+        EXECUTE format('INSERT INTO ${q}.graph_information_labels(information_label) SELECT DISTINCT information_label FROM ${q}.%I ON CONFLICT(information_label) DO NOTHING',core_table);
+        EXECUTE format('ALTER TABLE ${q}.%I ADD COLUMN information_label_id BIGINT',core_table);
+        EXECUTE format('UPDATE ${q}.%I core_row SET information_label_id=label.id FROM ${q}.graph_information_labels label WHERE label.information_label=core_row.information_label',core_table);
+        EXECUTE format('SELECT COUNT(*) FROM ${q}.%I WHERE information_label_id IS NULL',core_table) INTO unresolved;
+        IF unresolved > 0 THEN
+          RAISE EXCEPTION 'Core information label interning left % unresolved rows on %',unresolved,core_table;
+        END IF;
+        EXECUTE format('ALTER TABLE ${q}.%I DROP COLUMN information_label',core_table);
+      ELSIF NOT has_label_id THEN
+        INSERT INTO ${q}.graph_information_labels(information_label)
+          VALUES('{"tenantId":"migration.unassigned","principals":["migration.explicit-backfill-required"],"compartments":["legacy.unlabeled"],"exportClass":"restricted","mergePolicy":"isolated"}'::jsonb)
+          ON CONFLICT(information_label) DO NOTHING;
+        EXECUTE format('ALTER TABLE ${q}.%I ADD COLUMN information_label_id BIGINT',core_table);
+        EXECUTE format('UPDATE ${q}.%I SET information_label_id=(SELECT id FROM ${q}.graph_information_labels WHERE information_label=''{"tenantId":"migration.unassigned","principals":["migration.explicit-backfill-required"],"compartments":["legacy.unlabeled"],"exportClass":"restricted","mergePolicy":"isolated"}''::jsonb)',core_table);
+      END IF;
+      EXECUTE format('ALTER TABLE ${q}.%I ALTER COLUMN information_label_id SET NOT NULL',core_table);
+      IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=('${q}.'||core_table)::regclass AND conname='scce_'||core_table||'_information_label_fk') THEN
+        EXECUTE format('ALTER TABLE ${q}.%I ADD CONSTRAINT %I FOREIGN KEY(information_label_id) REFERENCES ${q}.graph_information_labels(id) ON DELETE RESTRICT',core_table,'scce_'||core_table||'_information_label_fk');
+      END IF;
+    END LOOP;
+  END
+  $scce_core_information_labels$`];
+}
+
 function informationLabelMigrationStatements(
   q: string,
   informationAccess?: InformationAccessContext
@@ -640,24 +711,21 @@ function informationLabelMigrationStatements(
 }
 
 /**
- * listNgramModels ranks by `trainedMass DESC, updated_at DESC, id ASC` under
- * either a sourceSystem or a profileIds filter; these two indexes carry that
- * whole ordering so neither scoping has to sort the table.
- *
- * They are created ONLY on a schema this migration just created. Both index
- * expressions read inside `model_json`, which forces a detoast of every row
- * (ngram_models is 784kB of heap against 1680MB of TOAST on the live
- * schema), and `migrate()` runs its statements inside one transaction, so
- * CREATE INDEX CONCURRENTLY is not available to it. Building these against a
- * populated ngram_models would therefore hold a write lock on a running
- * server for as long as it takes to read 1.6GB. On an existing schema they
- * are an operator action, run CONCURRENTLY out of band.
+ * Fresh-schema-only index hook. Its former contents (ngram_model *_ranked
+ * expression indexes) were retired in the 2026-12-19 dedupe: they duplicated
+ * the stored-column *_trained_rank indexes key-for-key. See the retirement
+ * note on the function body.
  */
 export function freshSchemaIndexStatements(q: string): string[] {
-  return [
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_ranked ON ${q}.ngram_models((model_json->>'sourceSystem'), (COALESCE((model_json->'model'->>'totalUnigramCount')::numeric, 0)) DESC, updated_at DESC, id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_ranked ON ${q}.ngram_models((model_json->>'profileId'), (COALESCE((model_json->'model'->>'totalUnigramCount')::numeric, 0)) DESC, updated_at DESC, id)`
-  ];
+  // Retired 2026-12-19: the two ngram_model *_ranked expression indexes this
+  // returned duplicated the stored-column *_trained_rank indexes key-for-key
+  // (profile_id = model_json->>'profileId', trained_mass = the same
+  // totalUnigramCount expression, as generated columns). Fresh schemas now
+  // get only the column indexes from schemaStatements, and schemaStatements
+  // drops the expression pair on existing schemas. Kept as an empty list so
+  // the migrate() fresh-schema hook stays a stable extension point.
+  void q;
+  return [];
 }
 
 /**
@@ -842,12 +910,17 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     languagePatternSelectionHeaderStatement(q),
     `CREATE TABLE IF NOT EXISTS ${q}.semantic_frames (id TEXT PRIMARY KEY, frame_json JSONB NOT NULL, embedding VECTOR(64) NOT NULL, evidence_ids TEXT[] NOT NULL, alpha DOUBLE PRECISION NOT NULL, created_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL)`,
     `ALTER TABLE ${q}.semantic_frames ADD COLUMN IF NOT EXISTS normalized_surface_hash TEXT`,
+    // Frame scope keys as stored generated columns (2026-12-19 dedupe, same
+    // migration as language_patterns/ngram_models): every frame scope filter
+    // now reads the columns; the expression rank indexes are retired below.
+    `ALTER TABLE ${q}.semantic_frames ADD COLUMN IF NOT EXISTS profile_id TEXT GENERATED ALWAYS AS (frame_json->>'profileId') STORED, ADD COLUMN IF NOT EXISTS source_system TEXT GENERATED ALWAYS AS (frame_json->>'sourceSystem') STORED`,
     `CREATE TABLE IF NOT EXISTS ${q}.translation_alignments (id TEXT PRIMARY KEY, source_frame_id TEXT NOT NULL, target_frame_id TEXT NOT NULL, source_language TEXT NOT NULL, target_language TEXT NOT NULL, force TEXT NOT NULL, loss_vector JSONB NOT NULL, alignment_json JSONB NOT NULL, evidence_ids TEXT[] NOT NULL, updated_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL)`,
     ...informationLabelMigrationStatements(q, informationAccess),
     ...graphEvidenceInternStatements(q),
     ...graphEdgeInternStatements(q),
     ...propositionMetadataDietStatements(q),
     ...evidenceAnchorOnlyFeatureStatements(q),
+    ...coreInformationLabelInternStatements(q),
     ngramModelContinuationBackfillStatement(q),
     ...canonicalLanguageUnitSchemaStatements(q),
     `CREATE TABLE IF NOT EXISTS ${q}.scce2_import_ledger (id TEXT PRIMARY KEY, import_run_id TEXT NOT NULL, brain_version TEXT NOT NULL, root_path TEXT NOT NULL, section_id TEXT NOT NULL, section_kind TEXT NOT NULL, force_class TEXT NOT NULL, source_path TEXT, file_hash TEXT, shard_hash TEXT, source_version_id TEXT, evidence_ids TEXT[] NOT NULL, node_ids TEXT[] NOT NULL, row_counts_json JSONB NOT NULL, warnings TEXT[] NOT NULL, metadata_json JSONB NOT NULL, imported_at TIMESTAMPTZ NOT NULL, UNIQUE(import_run_id, section_id))`,
@@ -1072,12 +1145,25 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     // Unscoped listNgramObservations ordering; without this the 7.6M-row
     // table is fully sorted per call (measured live: 6+ minutes).
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_global_rank ON ${q}.ngram_observations(count DESC, observed_at DESC, id ASC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_version_updated ON ${q}.ngram_models((model_json->>'sourceVersionId'),updated_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_updated ON ${q}.ngram_models((model_json->>'profileId'),updated_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_updated ON ${q}.ngram_models((model_json->>'sourceSystem'), updated_at DESC)`,
-    // Models load best-trained first (learned unigram mass), not newest first.
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_trained ON ${q}.ngram_models((model_json->>'sourceSystem'), (COALESCE((model_json->'model'->>'totalUnigramCount')::numeric, 0)) DESC, updated_at DESC)`,
-    // Same ranking, on the stored narrow columns: cheap enough to build on a populated table, unlike the JSONB-expression indexes above (fresh-schema only, see freshSchemaIndexStatements).
+    // ngram_models expression indexes, retired (2026-12-19 dedupe): every
+    // scope/ranking query now reads the stored generated columns
+    // (profile_id, source_system, trained_mass), which carry exactly the
+    // expressions these indexes indexed. source_version_updated had no
+    // query at all; source_system_trained duplicated the (source_system,
+    // trained_mass DESC, updated_at DESC) ordering of the column rank
+    // index below; profile/source_system _updated are replaced by column
+    // indexes of the same shape right here.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_version_updated`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_profile_updated`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_system_updated`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_system_trained`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_profile_ranked`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_system_ranked`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_id_updated ON ${q}.ngram_models(profile_id, updated_at DESC, id)`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_updated ON ${q}.ngram_models(source_system, updated_at DESC, id)`,
+    // Models load best-trained first (learned unigram mass), not newest first:
+    // the ranking on the stored narrow columns, cheap enough to build on a
+    // populated table, unlike the JSONB-expression indexes retired above.
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_id_trained_rank ON ${q}.ngram_models(profile_id, trained_mass DESC, updated_at DESC, id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_trained_rank ON ${q}.ngram_models(source_system, trained_mass DESC, updated_at DESC, id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_profiles_created ON ${q}.language_profiles(created_at DESC,id ASC)`,
@@ -1088,7 +1174,12 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_units_profile ON ${q}.language_units(profile_id,alpha DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_profile_signature_source_version ON ${q}.language_profile_signatures(source_version_id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_units_source_system_rank ON ${q}.language_units((metadata_json->>'sourceSystem'), alpha DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_patterns_source_system_rank ON ${q}.language_patterns((pattern_json->>'sourceSystem'), support DESC, updated_at DESC)`,
+    // The stored-column rank index below supersedes the JSON-expression one:
+    // source_system is a generated column carrying exactly
+    // pattern_json->>'sourceSystem', every scope filter now reads the column
+    // (languagePatternSourceSystemExpression), so the expression index is a
+    // second index on the same values in the same order -- pure duplication.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_language_patterns_source_system_rank`,
     // Same shape on the stored column: a sequential scan otherwise detoasts the whole table (5.4GB) to evaluate the WHERE (measured 18.9s->1.9s forcing the JSONB index; this one the planner can choose on its own).
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_patterns_source_system_stored_rank ON ${q}.language_patterns(source_system, support DESC, updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_patterns_profile_rank ON ${q}.language_patterns(profile_id,support DESC,updated_at DESC)`,
@@ -1100,12 +1191,24 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_lexical_units_lookup ON ${q}.language_patterns USING GIN ((pattern_json->'lexicalUnits')) WHERE pattern_schema='${LEXICAL_SENSE_SCHEMA}'`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_lexical_grammar_units_lookup ON ${q}.language_patterns USING GIN ((pattern_json->'lexicalUnits')) WHERE pattern_schema='${LEXICAL_GRAMMAR_SCHEMA}'`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_source_question_frame_lookup ON ${q}.language_patterns USING GIN ((pattern_json->'lexicalUnits')) WHERE pattern_schema='${SOURCE_QUESTION_FRAME_SCHEMA}'`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_source_system_rank ON ${q}.semantic_frames((frame_json->>'sourceSystem'), alpha DESC, created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_profile_rank ON ${q}.semantic_frames((frame_json->>'profileId'),alpha DESC,created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_source_version_rank ON ${q}.semantic_frames((frame_json->>'sourceVersionId'),alpha DESC,created_at DESC)`,
+    // Retired expression rank indexes (2026-12-19 dedupe): source_system and
+    // profile ranks move to the stored columns above in the same shape;
+    // source_version_rank had no query at all (listSemanticFrames has no
+    // sourceVersionId filter) and is dropped with no replacement.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_source_system_rank`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_profile_rank`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_source_version_rank`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_source_system_rank ON ${q}.semantic_frames(source_system, alpha DESC, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_profile_rank ON ${q}.semantic_frames(profile_id,alpha DESC,created_at DESC)`,
     `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_surface_rank`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_normalized_surface_hash_rank ON ${q}.semantic_frames(normalized_surface_hash,alpha DESC,created_at DESC,id ASC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_embedding ON ${q}.semantic_frames USING ivfflat (embedding vector_cosine_ops) WITH (lists = 64)`,
+    // Same ruling as evidence_visual_embedding below: frame embeddings are
+    // read as text and compared in-process (rowToSemanticFrame/parseVectorText);
+    // no SQL query orders or filters by frame-embedding distance, so this
+    // ivfflat index indexed a pointer nothing dereferences. Columns and the
+    // in-process comparison stay; the index goes until a SQL-side frame
+    // similarity search exists to use it.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_embedding`,
     // Visual search is wired (config-gated CLIP embedder writes
     // visual_embedding/visual_regions, runtime retrieval searches them),
     // but the ivfflat index is not: it preallocates its lists (352KB on a
@@ -1163,8 +1266,8 @@ export function requiredHydrationColumns(): Record<string, string[]> {
     conversation_turns: ["id", "session_id", "episode_id", "turn_index", "role_id", "text", "evidence_ids", "metadata_json"],
     blobs: ["content_hash", "media_type", "byte_length", "content", "range_parent_hash", "range_start", "range_end", "archive_reference"],
     sources: ["id", "namespace", "canonical_uri"],
-    source_versions: ["id", "source_id", "content_hash", "media_type", "observed_at", "byte_length", "trust_vector", "metadata_json", "information_label"],
-    evidence_spans: ["id", "source_id", "source_version_id", "content_hash", "byte_start", "byte_end", "char_start", "char_end", "text_preview", "trust_vector", "provenance_json", "features", "status", "alpha", "information_label", "surrogate_key"],
+    source_versions: ["id", "source_id", "content_hash", "media_type", "observed_at", "byte_length", "trust_vector", "metadata_json", "information_label_id"],
+    evidence_spans: ["id", "source_id", "source_version_id", "content_hash", "byte_start", "byte_end", "char_start", "char_end", "text_preview", "trust_vector", "provenance_json", "features", "status", "alpha", "information_label_id", "surrogate_key"],
     graph_nodes: ["id", "type_key", "representation_json", "alpha", "evidence_ids", "features", "metadata_json", "information_label_id", "surrogate_key"],
     graph_edges: ["id", "source_key", "target_key", "relation_key", "alpha", "weight", "evidence_ids", "metadata_json", "information_label_id", "surrogate_key"],
     graph_terms: ["id", "term"],

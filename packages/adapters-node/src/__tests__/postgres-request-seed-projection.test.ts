@@ -344,8 +344,8 @@ it("selects only typed requirement frame metadata before returning rows and leav
   expect(sql).toContain("jsonb_typeof(frame.frame_json->'requirementCoefficients')='object'");
   expect(sql).toContain("jsonb_object_agg(seed_field.key,seed_field.value)");
   expect(sql).toContain("'[]'::text AS embedding");
-  expect(sql).toContain("frame.frame_json->>'profileId'=ANY(");
-  expect(sql).toContain("frame.frame_json->>'sourceSystem'=");
+  expect(sql).toContain("frame.profile_id=ANY(");
+  expect(sql).toContain("frame.source_system=");
   expect(sql).toContain("frame.information_label->>'tenantId'");
   expect(await adapter.languageMemory.listSemanticFrames({ limit: 8 })).toEqual(rows);
   expect(calls.at(-1)!.sql).toContain("SELECT id, frame_json, embedding::text AS embedding");

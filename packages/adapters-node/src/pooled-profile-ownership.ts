@@ -1,12 +1,15 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { PostgresStorageAdapter } from "./postgres.js";
-type OwnershipStorage = Pick<PostgresStorageAdapter, "table" | "informationAccessPredicate">;
+type OwnershipStorage = Pick<PostgresStorageAdapter, "table" | "internedInformationAccessPredicate">;
 export interface ProfileOwnershipLifecycle { lifecycle?: "current" | "historical" }
 
 /** The same current, accessible parent evidence owns publication and every pooled-profile read. */
 export function pooledProfileOwnershipSql(storage: OwnershipStorage, params: unknown[], profileId: string, sourceVersionId: string, binding: string, options: ProfileOwnershipLifecycle = {}): string {
-  const access = (alias: string) => { const predicate = storage.informationAccessPredicate(alias, params.length + 1); params.push(...predicate.params); return predicate.sql; };
+  // Every alias here is a source_versions or evidence_spans row: both tables
+  // intern their labels (schema 48), so the access decision goes through the
+  // label dictionary, never a per-row information_label column.
+  const access = (alias: string) => { const predicate = storage.internedInformationAccessPredicate(alias, params.length + 1); params.push(...predicate.params); return predicate.sql; };
   const versionAccess = access("pooled_parent"), evidenceAccess = access("pooled_evidence");
   const current = options.lifecycle !== "historical";
   const newerVersionAccess = current ? access("pooled_newer") : "", newerEvidenceAccess = current ? access("pooled_newer_evidence") : "";
@@ -36,7 +39,7 @@ export function pooledProfileOwnershipSql(storage: OwnershipStorage, params: unk
 }
 
 export function profileSourceOwnershipSql(storage: OwnershipStorage, params: unknown[], alias: string, options: ProfileOwnershipLifecycle = {}): string {
-  const access = storage.informationAccessPredicate("sv", params.length + 1); params.push(...access.params);
+  const access = storage.internedInformationAccessPredicate("sv", params.length + 1); params.push(...access.params);
   return `((NOT (${alias}.profile_json ? 'pooledSourceBinding') AND EXISTS (SELECT 1 FROM ${storage.table("source_versions")} sv JOIN ${storage.table("sources")} s ON s.id=sv.source_id
     WHERE sv.id=${alias}.source_version_id AND ${access.sql}))
     OR ${pooledProfileOwnershipSql(storage, params, `${alias}.id`, `${alias}.source_version_id`, `(${alias}.profile_json->'pooledSourceBinding')`, options)})`;

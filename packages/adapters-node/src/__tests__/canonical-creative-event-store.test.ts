@@ -124,7 +124,7 @@ describe("canonical creative-event domain normalization", () => {
   it("encodes and decodes values without event bundles without opening a database transaction", async () => {
     const codec = createCanonicalCreativeEventCodec({ table: name => `"pure"."${name}"`,
       query: async () => { throw Error("unexpected SQL query"); }, transaction: async () => { throw Error("unexpected transaction"); },
-      requireWritableInformationLabel: value => value ?? label, informationAccessPredicate: () => ({ sql: "TRUE", params: [] }) });
+      requireWritableInformationLabel: value => value ?? label, informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), internedInformationAccessPredicate: () => ({ sql: "TRUE", params: [] }) });
     const original = { retained: { exact: "🧪é\u0000雪" }, unrelated: { schema: "fixture.non_join.v1" } };
     const encoded = await codec.encodeMany([{ value: original }]);
     expect(await codec.decodeMany(cold(encoded))).toEqual([original]);

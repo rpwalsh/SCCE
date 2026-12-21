@@ -15,6 +15,40 @@ import type { StructuredSemanticCandidate } from "../structured-semantic-candida
 import { canonicalTemporalCoordinates } from "../canonical-temporal.js";
 import type { EvidenceId, SourceId, SourceVersionId } from "../types.js";
 
+describe("relation observation source families", () => {
+  it("keeps multi-dependency family ids bounded, stable and set-sensitive", () => {
+    // Pooled-shard candidates carry one dependency group per member source
+    // (~30 long source-version ids). Serializing that set into the family id
+    // produced ~2.3 KB ids that overflowed the relation_observations
+    // primary-key btree row limit (2704 bytes) in Postgres.
+    const groups = Array.from({ length: 40 }, (_, index) =>
+      `source-version:source_version_${String(index).padStart(4, "0")}${"a".repeat(48)}`);
+    const withGroups = (dependencyGroupIds: string[], id: string) => ({
+      ...separableCandidates(1)[0]!,
+      id,
+      provenance: {
+        ...separableCandidates(1)[0]!.provenance,
+        sourceIndependence: { independentSourceCount: 1, dependencyGroupIds, estimate: 1 }
+      }
+    });
+    const [first] = relationObservationsFromCandidates([withGroups(groups, "candidate.set")]);
+    const [reordered] = relationObservationsFromCandidates([withGroups([...groups].reverse(), "candidate.reordered")]);
+    const [different] = relationObservationsFromCandidates([withGroups(groups.slice(1), "candidate.different")]);
+    expect(first!.sourceFamilyId.startsWith("dependency_set:")).toBe(true);
+    expect(first!.sourceFamilyId.length).toBeLessThan(100);
+    expect(reordered!.sourceFamilyId).toBe(first!.sourceFamilyId);
+    expect(different!.sourceFamilyId).not.toBe(first!.sourceFamilyId);
+    // The full primary-key tuple must stay far under the btree row limit.
+    const tupleBytes = Buffer.byteLength(first!.relationSeedId + first!.channel + first!.sourceFamilyId + first!.signature, "utf8");
+    expect(tupleBytes).toBeLessThan(2704);
+  });
+
+  it("keeps a single dependency group as the family id verbatim", () => {
+    const [observation] = relationObservationsFromCandidates(separableCandidates(1));
+    expect(observation!.sourceFamilyId).toBe("source.0");
+  });
+});
+
 describe("held-out relation promotion", () => {
   it("promotes source-independent relations only after real held-out compression and recovery", () => {
     const candidates = separableCandidates(80);

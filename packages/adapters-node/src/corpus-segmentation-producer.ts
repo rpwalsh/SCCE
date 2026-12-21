@@ -37,8 +37,8 @@ function owner(value: JsonValue): Owner {
 }
 async function* textChunks(storage: PostgresStorageAdapter, run: PostgresCorpusSegmentationRun, source: Owner, chunkCodePoints: number): AsyncGenerator<string> {
   void run;
-  const evidenceAccess = storage.informationAccessPredicate("e", 3);
-  const sourceAccess = storage.informationAccessPredicate("sv", 3 + evidenceAccess.params.length);
+  const evidenceAccess = storage.internedInformationAccessPredicate("e", 3);
+  const sourceAccess = storage.internedInformationAccessPredicate("sv", 3 + evidenceAccess.params.length);
   const rows = await storage.query<{ content_hash: string }>(`SELECT e.content_hash
     FROM ${storage.table("evidence_spans")} e JOIN ${storage.table("source_versions")} sv ON sv.id=e.source_version_id
     WHERE e.id=$1 AND sv.id=$2 AND e.status='promoted' AND ${evidenceAccess.sql} AND ${sourceAccess.sql}`,

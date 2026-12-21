@@ -130,7 +130,7 @@ describe("learned rows carry the shard's provenance once", () => {
     expect(receipts).toHaveLength(1);
     expect(recordOf(recordOf(recordOf(receipts[0]!.patternJson).inheritedMetadata).value).sourceMetadata).toEqual(snapshot);
     const codec = createSourceArtifactMetadataCodec({ table: name => name, requireWritableInformationLabel: value => value ?? publicCorpusInformationLabel,
-      informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), query: async <T>(_sql: string, params: unknown[] = []): Promise<T[]> =>
+      informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), internedInformationAccessPredicate: () => ({ sql: "TRUE", params: [] }), query: async <T>(_sql: string, params: unknown[] = []): Promise<T[]> =>
         receipts.filter(receipt => (params[0] as string[]).includes(receipt.id)).map(receipt => ({ id: receipt.id, profile_id: receipt.profileId,
           pattern_json: receipt.patternJson, information_label: receipt.informationLabel })) as T[] });
     const encoded = await codec.encodeMany(fixture.state.units.map(unit => ({ value: unit.metadata, profileId: unit.profileId,

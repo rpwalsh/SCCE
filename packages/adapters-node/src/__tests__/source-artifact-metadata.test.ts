@@ -32,6 +32,7 @@ function fixture(suffix = "", inherited: Record<string, JsonValue> = {}, schema 
   const state = { accessible: true, row }, calls: Array<{ sql: string; params: unknown[] }> = [];
   const host: CreativeEventStorageHost = { transaction: async operation => operation(), table: name => `"fixture"."${name}"`, requireWritableInformationLabel: value => value ?? label,
     informationAccessPredicate: (alias, first) => ({ sql: `${alias}.information_label->>'tenantId'=$${first}`, params: [label.tenantId] }),
+    internedInformationAccessPredicate: (alias, first) => ({ sql: `${alias}.information_label_id IS NOT NULL OR $${first}::text='x'`, params: [label.tenantId] }),
     query: async <T>(sql: string, params: unknown[] = []): Promise<T[]> => { calls.push({ sql, params }); return state.accessible && (params[0] as string[]).includes(state.row.id) ? [clone(state.row) as T] : []; } };
   const codec = createSourceArtifactMetadataCodec(host);
   const originals = [stamped.units[0]!.metadata, stamped.patterns[0]!.patternJson, stamped.semanticFrames[0]!.frameJson, stamped.models[0]!.modelJson];

@@ -607,7 +607,7 @@ describe("Postgres language-memory ownership queries", () => {
     expect(deletion).toBeDefined();
     expect(deletion?.sql).toContain("pattern.pattern_json->>'schema'=$2");
     expect(deletion?.sql).toContain("pattern.pattern_json->>'sourceVersionId'=$3");
-    expect(deletion?.sql).toContain("pattern.pattern_json->>'sourceSystem'=$4");
+    expect(deletion?.sql).toContain("pattern.source_system=$4");
     expect(deletion?.params.slice(0, 4)).toEqual([
       "profile.fixture",
       "scce.request_requirement_pattern.v1",
@@ -725,7 +725,7 @@ describe("Postgres language-memory ownership queries", () => {
     });
 
     const sql = calls[0]!.sql;
-    expect(sql).toContain("frame_json->>'profileId'=ANY");
+    expect(sql).toContain("frame.profile_id=ANY");
     expect(sql).not.toContain("sourceVersionId");
     expect(sql.indexOf("profileId")).toBeLessThan(sql.indexOf("LIMIT"));
     expect(calls[0]?.params[0]).toBe("fixture");

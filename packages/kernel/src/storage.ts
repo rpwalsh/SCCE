@@ -1466,7 +1466,7 @@ export interface KernelRuntimePorts {
 // Includes bounded lexical pages, source-owned construction decision pages, durable event append positions,
 // interned graph evidence associations/labels (45), interned graph edge endpoints/relations/node types (46),
 // and anchor-only stored evidence features with the visual ivfflat index dropped (47).
-export const POSTGRES_SCHEMA_VERSION = 47;
+export const POSTGRES_SCHEMA_VERSION = 48;
 
 export const POSTGRES_REQUIRED_TABLES = [
   "storage_meta",

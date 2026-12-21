@@ -60,7 +60,7 @@ export function createSourceArtifactMetadataCodec(host: Omit<CreativeEventStorag
       const access = host.informationAccessPredicate("receipt", params.length + 1); params.push(...access.params);
       const profileAccess = host.informationAccessPredicate("profile", params.length + 1); params.push(...profileAccess.params);
       const ownership = profileSourceOwnershipSql(host, params, "profile");
-      const versionAccess = host.informationAccessPredicate("version", params.length + 1); params.push(...versionAccess.params);
+      const versionAccess = host.internedInformationAccessPredicate!("version", params.length + 1); params.push(...versionAccess.params);
       const rows = await host.query<Holder>(`SELECT receipt.id,receipt.profile_id,receipt.pattern_json,receipt.information_label
         FROM ${host.table("language_patterns")} receipt JOIN ${host.table("language_profiles")} profile ON profile.id=receipt.profile_id
         JOIN ${host.table("source_versions")} version ON version.id=receipt.pattern_json->'compilation'->>'sourceVersionId'

@@ -4,9 +4,15 @@ export { SOURCE_OWNED_PROJECT_PROJECTION_PREFIX, isSourceOwnedProjectProjection 
 export function projectContractDependencyEligibilitySql(storage: {
   table(name: string): string;
   informationAccessPredicate(alias: string, offset: number): { sql: string; params: unknown[] };
+  internedInformationAccessPredicate(alias: string, offset: number): { sql: string; params: unknown[] };
 }, params: unknown[], allowPendingRoot = false): string {
   const access = (alias: string) => { const predicate = storage.informationAccessPredicate(alias, params.length + 1); params.push(...predicate.params); return predicate.sql; };
-  const profileAccess = access("project_profile"), sourceAccess = access("project_source"), dependencyAccess = access("project_dependency"), originalAccess = access("project_original"), evidenceAccess = access("project_evidence");
+  // source_versions and evidence_spans intern their labels (schema 48):
+  // access goes through the dictionary predicate, and label equality with a
+  // JSON label value goes through the dictionary row.
+  const internedAccess = (alias: string) => { const predicate = storage.internedInformationAccessPredicate(alias, params.length + 1); params.push(...predicate.params); return predicate.sql; };
+  const labelEquals = (alias: string) => `EXISTS (SELECT 1 FROM ${storage.table("graph_information_labels")} ${alias}_label WHERE ${alias}_label.id=${alias}.information_label_id AND ${alias}_label.information_label=active_projection.value_json->'informationLabel')`;
+  const profileAccess = access("project_profile"), sourceAccess = internedAccess("project_source"), dependencyAccess = internedAccess("project_dependency"), originalAccess = internedAccess("project_original"), evidenceAccess = internedAccess("project_evidence");
   return `EXISTS (SELECT 1 FROM ${storage.table("language_profiles")} project_profile JOIN ${storage.table("source_versions")} project_source ON project_source.id=project_profile.source_version_id
     WHERE project_profile.id=active_projection.value_json->>'profileId' AND project_source.id=active_projection.value_json->>'sourceVersionId'
       AND project_source.source_id=active_projection.value_json->>'sourceId' AND ${profileAccess} AND ${sourceAccess})
@@ -39,14 +45,14 @@ export function projectContractDependencyEligibilitySql(storage: {
       LEFT JOIN ${storage.table("source_versions")} project_dependency ON project_dependency.id=dependency.value->>'sourceVersionId'
         AND project_dependency.source_id=dependency.value->>'sourceId' AND project_dependency.content_hash=dependency.value->>'contentHash'
         AND project_dependency.metadata_json->'_scceSourceVersion'->>'role'='evidence-derivative'
-        AND project_dependency.metadata_json->'_scceSourceVersion'->'derivation'->>'derivedFromSourceVersionId'=dependency.value->>'originalSourceVersionId' AND project_dependency.information_label=active_projection.value_json->'informationLabel' AND ${dependencyAccess}
+        AND project_dependency.metadata_json->'_scceSourceVersion'->'derivation'->>'derivedFromSourceVersionId'=dependency.value->>'originalSourceVersionId' AND ${labelEquals("project_dependency")} AND ${dependencyAccess}
       LEFT JOIN ${storage.table("source_versions")} project_original ON project_original.id=dependency.value->>'originalSourceVersionId'
         AND project_original.source_id=dependency.value->>'sourceId' AND project_original.content_hash=dependency.value->>'originalContentHash'
-        AND project_original.metadata_json->'_scceSourceVersion'->>'role'='original' AND project_original.information_label=active_projection.value_json->'informationLabel' AND ${originalAccess}
+        AND project_original.metadata_json->'_scceSourceVersion'->>'role'='original' AND ${labelEquals("project_original")} AND ${originalAccess}
       WHERE project_dependency.id IS NULL OR project_original.id IS NULL
         OR jsonb_typeof(dependency.value->'evidenceIds') IS DISTINCT FROM 'array' OR jsonb_array_length(CASE WHEN jsonb_typeof(dependency.value->'evidenceIds')='array' THEN dependency.value->'evidenceIds' ELSE '[]'::jsonb END)=0
         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(dependency.value->'evidenceIds')='array' THEN dependency.value->'evidenceIds' ELSE '[]'::jsonb END) requested(id)
           LEFT JOIN ${storage.table("evidence_spans")} project_evidence ON project_evidence.id=requested.id
             AND project_evidence.source_version_id=project_dependency.id AND project_evidence.source_id=project_dependency.source_id
-            AND project_evidence.status='promoted' AND project_evidence.information_label=active_projection.value_json->'informationLabel' AND ${evidenceAccess} WHERE project_evidence.id IS NULL))`;
+            AND project_evidence.status='promoted' AND ${labelEquals("project_evidence")} AND ${evidenceAccess} WHERE project_evidence.id IS NULL))`;
 }

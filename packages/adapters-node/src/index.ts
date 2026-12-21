@@ -27,6 +27,8 @@ export * from "./gutenberg-corpus.js";
 export * from "./oss-corpus.js";
 export * from "./github-oss-acquisition.js";
 export * from "./source-brain-build.js";
+export * from "./source-brain-core-activation.js";
+export * from "./graph-evidence-association-rebuild.js";
 export * from "./evaluation-gate-runner.js";
 export * from "./relation-potential-training.js";
 export * from "./self-rewrite-runtime.js";

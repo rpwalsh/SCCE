@@ -37,12 +37,13 @@ function fixture() {
       media_type: item.mediaType, byte_start: String(item.byteStart), byte_end: String(item.byteEnd), char_start: String(item.charStart), char_end: String(item.charEnd),
       text_preview: item.textPreview, language_hints: item.languageHints, script_hints: item.scriptHints,
       trust_vector: item.trustVector, provenance_json: item.provenance, features: item.features, status: item.status, alpha: String(item.alpha),
-      observed_at: new Date(item.observedAt), information_label: label, visual_regions: [[0, 0, 1, 1]], visual_score: "0.875"};
+      observed_at: new Date(item.observedAt), information_label_id: "1", information_label: label, visual_regions: [[0, 0, 1, 1]], visual_score: "0.875"};
   });
   Object.defineProperty(adapter, "transaction", {value: async <T>(operation: () => Promise<T>) => operation()});
   adapter.query = async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
     calls.push({sql, params});
     if (sql.includes("current_setting('enable_seqscan')")) return [{enabled: "on"}] as T[];
+    if (sql.startsWith("SELECT id::text AS id, information_label FROM")) return [{id: "1", information_label: label}] as T[];
     if (sql.startsWith("SELECT sv.id,sv.source_id,sv.content_hash,sv.byte_length")) {
       return [...owners.values()].filter(owner => (params[0] as string[]).includes(owner.id) && allowed.has(owner.id)) as T[];
     }
@@ -97,8 +98,8 @@ describe("Postgres canonical evidence full-text path", () => {
     const byteReads = f.calls.flatMap((call, index) => call.sql.includes('FROM "evidence_canonical"."blobs" blob') ? [index] : []);
     expect(byteReads).toHaveLength(2); expect(byteReads.every(index => index > authorization)).toBe(true);
     expect(f.calls[authorization]!.params[0]).toEqual(["a", "b"]);
-    expect(f.calls[authorization]!.sql).toContain("sv.information_label");
-    expect(f.calls[0]!.sql).toContain("evidence.information_label");
+    expect(f.calls[authorization]!.sql).toContain("sv.information_label_id");
+    expect(f.calls[0]!.sql).toContain("evidence.information_label_id");
   });
 
   it("returns no bytes or evidence when the owning source version is inaccessible", async () => {

@@ -168,19 +168,21 @@ export function corpusSegmentationScopeId(scope: CorpusSegmentationScope): strin
 function inventorySql(storage: PostgresStorageAdapter, scope: CorpusSegmentationScope, firstParameter: number) {
   const params: unknown[] = [JSON.stringify(scope.informationLabel)];
   const bind = (value: unknown) => { params.push(value); return `$${firstParameter + params.length - 1}`; };
-  const where = ["e.status='promoted'", `e.information_label=$${firstParameter}::jsonb`, `sv.information_label=$${firstParameter}::jsonb`];
+  const where = ["e.status='promoted'", `e_label.information_label=$${firstParameter}::jsonb`, `sv_label.information_label=$${firstParameter}::jsonb`];
   if (scope.sourceVersionIds) where.push(`sv.id=ANY(${bind([...scope.sourceVersionIds])}::text[])`);
   if (scope.sourceSystems) where.push(`e.provenance_json->>'sourceSystem'=ANY(${bind([...scope.sourceSystems])}::text[])`);
   if (scope.activeImportVersion !== undefined) where.push(`sv.metadata_json->>'activeImportVersion'=${bind(scope.activeImportVersion)}`);
-  const evidenceAccess = storage.informationAccessPredicate("e", firstParameter + params.length); params.push(...evidenceAccess.params); where.push(evidenceAccess.sql);
-  const sourceAccess = storage.informationAccessPredicate("sv", firstParameter + params.length); params.push(...sourceAccess.params); where.push(sourceAccess.sql);
+  const evidenceAccess = storage.internedInformationAccessPredicate("e", firstParameter + params.length); params.push(...evidenceAccess.params); where.push(evidenceAccess.sql);
+  const sourceAccess = storage.internedInformationAccessPredicate("sv", firstParameter + params.length); params.push(...sourceAccess.params); where.push(sourceAccess.sql);
   return { params, sql: `SELECT e.id AS evidence_id, jsonb_build_object(
     'evidenceId',e.id,'sourceId',e.source_id,'sourceVersionId',sv.id,'sourceContentHash',sv.content_hash,
     'evidenceContentHash',e.content_hash,
     'byteStart',e.byte_start,'byteEnd',e.byte_end,'charStart',e.char_start,'charEnd',e.char_end,
-    'codePoints',e.char_end-e.char_start,'informationLabel',e.information_label,'sourceInformationLabel',sv.information_label,
+    'codePoints',e.char_end-e.char_start,'informationLabel',e_label.information_label,'sourceInformationLabel',sv_label.information_label,
     'sourceFamilyId',e.source_id,'parentSourceVersionId',sv.metadata_json#>'{_scceSourceVersion,derivation,derivedFromSourceVersionId}') AS row_json
     FROM ${storage.table("evidence_spans")} e JOIN ${storage.table("source_versions")} sv ON sv.id=e.source_version_id
+    JOIN ${storage.table("graph_information_labels")} e_label ON e_label.id=e.information_label_id
+    JOIN ${storage.table("graph_information_labels")} sv_label ON sv_label.id=sv.information_label_id
     WHERE ${where.join(" AND ")}` };
 }
 

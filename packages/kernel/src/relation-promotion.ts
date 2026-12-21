@@ -601,7 +601,14 @@ function sourceFamilyFor(candidate: StructuredSemanticCandidate): string {
   )].sort();
   if (dependencyGroups.length === 1) return dependencyGroups[0]!;
   if (dependencyGroups.length > 1) {
-    return `dependency_set:${canonicalStringify(dependencyGroups)}`;
+    // The family id is an opaque equality/grouping key (counted, sorted, hashed
+    // for held-out partitioning); nothing parses the member list back out of it.
+    // Serializing the whole set made pooled-shard families ~2.3 KB long, which
+    // overflowed the relation_observations primary-key btree row limit (2704 B)
+    // in Postgres and failed whole training shards. A content digest keeps the
+    // same identity semantics (same set -> same id, different set -> different
+    // id) at a bounded 64 hex chars.
+    return `dependency_set:${createHasher().digestHex(canonicalStringify(dependencyGroups))}`;
   }
   return `source:${String(candidate.sourceId)}`;
 }

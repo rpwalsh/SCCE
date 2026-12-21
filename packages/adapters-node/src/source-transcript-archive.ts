@@ -91,15 +91,15 @@ export async function readSourceTranscriptArchive(storage: Pick<ScceStorage, "bl
 }
 
 /** Only the new descriptor can be appended; all existing metadata stays unchanged. */
-export function sourceTranscriptArchiveAppendSql(blobsTable: string, sourcesTable: string): string {
+export function sourceTranscriptArchiveAppendSql(blobsTable: string, sourcesTable: string, labelsTable: string): string {
   return `CASE WHEN stored.source_id=EXCLUDED.source_id AND stored.content_hash=EXCLUDED.content_hash
-    AND stored.information_label=EXCLUDED.information_label
+    AND stored.information_label_id=EXCLUDED.information_label_id
     AND EXCLUDED.metadata_json->'transcriptArchive'->>'schema'='${SOURCE_TRANSCRIPT_ARCHIVE_SCHEMA}'
     AND EXCLUDED.metadata_json->'transcriptArchive'->>'sourceId'=stored.source_id
     AND EXCLUDED.metadata_json->'transcriptArchive'->>'sourceVersionId'=stored.id
     AND EXCLUDED.metadata_json->'transcriptArchive'->>'contentHash'=stored.content_hash
     AND EXCLUDED.metadata_json->'transcriptArchive'->>'textDigest'=substring(stored.content_hash FROM 8)
-    AND EXCLUDED.metadata_json->'transcriptArchive'->'informationLabel'=stored.information_label
+    AND EXCLUDED.metadata_json->'transcriptArchive'->'informationLabel'=(SELECT dict.information_label FROM ${labelsTable} dict WHERE dict.id=stored.information_label_id)
     AND EXCLUDED.metadata_json->'transcriptArchive'->>'authorship'=stored.metadata_json->>'authorship'
     AND (NOT (stored.metadata_json ? 'transcriptArchive') OR stored.metadata_json->'transcriptArchive'=EXCLUDED.metadata_json->'transcriptArchive')
     AND EXISTS (SELECT 1 FROM ${sourcesTable} archive_owner WHERE archive_owner.id=stored.source_id
