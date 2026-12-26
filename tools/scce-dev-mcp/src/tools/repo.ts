@@ -138,9 +138,31 @@ function declarativeRoutesTable(root: string): Array<{ method: string; path: str
   }
 }
 
+/**
+ * repo:deps / repo:dead are root package.json scripts that wrap a single
+ * node tool (madge / knip). They were previously invoked through `pnpm`,
+ * which made both tools unavailable on any host without a pnpm shim on
+ * PATH (spawn pnpm ENOENT) even though the wrapped tools are installed
+ * in the repository's own node_modules. Run the wrapped tool directly
+ * with the current node binary instead; the pnpm script names remain
+ * only as the human-facing aliases in package.json.
+ */
+function nodeTool(root: string, binRelative: string): string | undefined {
+  const candidate = join(root, 'node_modules', binRelative);
+  return existsSync(candidate) ? candidate : undefined;
+}
+
 export async function handleRepoDeps(): Promise<string> {
   const root = resolveRepositoryRoot();
-  const status = await runProcess({ commandId: 'pnpm.repo:deps', command: 'pnpm', args: ['repo:deps'], cwd: root, timeoutMs: 120_000 });
+  const madge = nodeTool(root, join('madge', 'bin', 'cli.js'));
+  if (!madge) return JSON.stringify({ ok: false, error: 'not_available', message: 'madge is not installed in the repository node_modules' });
+  const status = await runProcess({
+    commandId: 'tool.repo:deps',
+    command: process.execPath,
+    args: [madge, 'packages/kernel/src', 'packages/adapters-node/src', 'packages/server/src', 'packages/cli/src', '--extensions', 'ts,tsx', '--circular', '--exclude', 'dist'],
+    cwd: root,
+    timeoutMs: 120_000
+  });
   if (status.spawnError) return JSON.stringify({ ok: false, error: 'not_available', message: status.spawnError });
   const lines = [status.stdout, status.stderr].join('\n').split(/\r?\n/).filter(Boolean).slice(0, 80);
   return JSON.stringify({ ok: status.exitCode === 0, exitCode: status.exitCode, summary: lines.join('\n') });
@@ -148,7 +170,9 @@ export async function handleRepoDeps(): Promise<string> {
 
 export async function handleRepoDeadCode(): Promise<string> {
   const root = resolveRepositoryRoot();
-  const status = await runProcess({ commandId: 'pnpm.repo:dead', command: 'pnpm', args: ['repo:dead'], cwd: root, timeoutMs: 120_000 });
+  const knip = nodeTool(root, join('knip', 'bin', 'knip.js'));
+  if (!knip) return JSON.stringify({ ok: false, error: 'not_available', message: 'knip is not installed in the repository node_modules' });
+  const status = await runProcess({ commandId: 'tool.repo:dead', command: process.execPath, args: [knip], cwd: root, timeoutMs: 120_000 });
   if (status.spawnError) return JSON.stringify({ ok: false, error: 'not_available', message: status.spawnError });
   const lines = [status.stdout, status.stderr].join('\n').split(/\r?\n/).filter(Boolean).slice(0, 80);
   return JSON.stringify({ ok: status.exitCode === 0, exitCode: status.exitCode, summary: lines.join('\n') });

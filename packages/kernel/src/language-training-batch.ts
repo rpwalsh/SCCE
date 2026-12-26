@@ -325,6 +325,32 @@ export interface CompiledLanguageTrainingBatch {
   audit: JsonValue;
 }
 
+/**
+ * The event-ledger form of a training audit. The full audit is a diagnostics tree (per-memory audits, KN
+ * populations, coverage and alignment subtrees -- measured ~13 KB per learned source, the largest single
+ * key being the source's own corpus metadata) and no production reader consumes it from the ledger: the
+ * learned artifacts themselves live in the language pattern/unit/model tables, and consolidation reads
+ * only event ids and kinds. The ledger therefore records the audit's identity -- recipe, induction mode,
+ * input size, coverage flag -- plus a digest and byte size of the full tree, so a reader can verify which
+ * audit a run produced without the ledger re-materializing it. The full audit still travels in the
+ * training result returned to the caller of the run that produced it.
+ */
+export function summarizeLanguageTrainingAuditForEvent(audit: JsonValue, hasher: Hasher): JsonValue {
+  const record = audit && typeof audit === "object" && !Array.isArray(audit)
+    ? audit as Record<string, JsonValue> : {};
+  const serialized = canonicalStringify(audit);
+  return toJsonValue({
+    compiler: typeof record.compiler === "string" ? record.compiler : null,
+    naturalLanguageInduction: typeof record.naturalLanguageInduction === "boolean" ? record.naturalLanguageInduction : null,
+    inputUtf16Length: typeof record.inputUtf16Length === "number" ? record.inputUtf16Length : null,
+    chunks: typeof record.chunks === "number" ? record.chunks : null,
+    completeInputCoverage: typeof record.completeInputCoverage === "boolean" ? record.completeInputCoverage : null,
+    memoryAudits: Array.isArray(record.memory) ? record.memory.length : 0,
+    auditDigest: hasher.digestHex(serialized),
+    auditBytes: serialized.length
+  });
+}
+
 export function compileLanguageTrainingBatch(input: {
   batch: LanguageTrainingBatch;
   runtime: LanguageMemoryRuntime;

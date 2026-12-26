@@ -24,11 +24,13 @@ interface State {
   blobs: Map<string, Uint8Array>; profiles: LanguageProfile[]; patterns: LanguagePatternRecord[];
   models: NgramModelRecord[]; units: LanguageUnitRecord[]; frames: SemanticFrameRecord[];
   checkpoints: Map<string, IngestionCheckpoint>;
+  graphNodes: unknown[]; graphEdges: unknown[]; graphHyperedges: unknown[];
 }
 
 function fixture(subjects: string[]): { storage: ScceStorage; state: State; ids: string[] } {
   const state: State = { events: [], sourceVersions: [], evidence: [], blobs: new Map(), profiles: [],
-    patterns: [], models: [], units: [], frames: [], checkpoints: new Map() };
+    patterns: [], models: [], units: [], frames: [], checkpoints: new Map(),
+    graphNodes: [], graphEdges: [], graphHyperedges: [] };
   const ids: string[] = [];
   subjects.forEach((subject, index) => {
     const text = articleText(subject);
@@ -149,7 +151,17 @@ function fixture(subjects: string[]): { storage: ScceStorage; state: State; ids:
       get: async (id: string) => state.checkpoints.get(id) ?? null,
       list: async () => [...state.checkpoints.values()]
     },
-    graph: { getSlice: async (query: unknown) => ({ nodes: [], edges: [], hyperedges: [], bounded: true, query }) },
+    graph: {
+      getSlice: async (query: unknown) => ({ nodes: [], edges: [], hyperedges: [], bounded: true, query }),
+      // Full-mode training persists its source projection through the graph store; the language-only
+      // lane never calls these, which is why the stub originally omitted them.
+      upsertNode: async (node: unknown) => { state.graphNodes.push(node); },
+      upsertNodes: async (nodes: readonly unknown[]) => { state.graphNodes.push(...nodes); },
+      upsertEdge: async (edge: unknown) => { state.graphEdges.push(edge); },
+      upsertEdges: async (edges: readonly unknown[]) => { state.graphEdges.push(...edges); },
+      upsertHyperedge: async (hyperedge: unknown) => { state.graphHyperedges.push(hyperedge); },
+      upsertHyperedges: async (hyperedges: readonly unknown[]) => { state.graphHyperedges.push(...hyperedges); }
+    },
     init: async () => undefined,
     transaction: async <T>(fn: () => Promise<T>) => fn(),
     migrate: async () => undefined,
@@ -169,6 +181,12 @@ const options = (storage: ScceStorage, ids: string[]) => ({
   // Two articles per durable sub-shard commit on this fixture.
   pooledSubShardChars: 12_000
 });
+// Full stored-corpus replay: no languageOnly flag and no explicit shard budget. Pooling must
+// engage anyway — it is the production default for wikipedia initial learning in both modes.
+const fullOptions = (storage: ScceStorage, ids: string[]) => {
+  const { languageOnly: _languageOnly, ...rest } = options(storage, ids);
+  return rest;
+};
 
 describe("stored-corpus pooled shard training", () => {
   it("trains acquired articles as pooled sub-shards with per-article reports", async () => {
@@ -241,6 +259,135 @@ describe("stored-corpus pooled shard training", () => {
     expect(state.profiles[0]?.pooledSourceBinding).toBeUndefined();
     expect(String(state.profiles[0]?.sourceVersionId)).toBe(ids[0]);
     expect(report.reports[0]?.pooledShard).toBeUndefined();
+  });
+
+  it("pools full-mode replay by default, under full-mode checkpoint roots", async () => {
+    const { storage, state, ids } = fixture(SUBJECTS);
+    const report = await trainStoredCorpusConstructions(fullOptions(storage, ids));
+
+    expect(report.batchesFailed).toEqual([]);
+    expect(report.sourcesSkipped).toEqual([]);
+    expect(report.articlesTrained).toBe(6);
+    expect(report.exhausted).toBe(true);
+    expect(report.pooledShards).toMatchObject({ shardsTrained: 1, subShardsTrained: 3, articlesPooled: 6 });
+    // Same republication collapse as the language-only lane: one profile/KN model per sub-shard.
+    expect(state.profiles).toHaveLength(3);
+    expect(state.models).toHaveLength(3);
+    const parents = state.profiles.flatMap(profile => profile.pooledSourceBinding?.parents ?? []);
+    expect([...parents].sort()).toEqual([...ids].sort());
+    for (const row of report.reports) {
+      expect(row.pooledShard?.memberCount).toBe(2);
+      expect(row.artifacts.evidenceIds).toHaveLength(1);
+    }
+    expect(report.reports.reduce((sum, row) => sum + row.languageUnits, 0)).toBe(state.units.length);
+    expect(report.reports.reduce((sum, row) => sum + row.languagePatterns, 0)).toBe(state.patterns.length);
+    // The full compile really ran (not a language-only pass in disguise): it persisted its source
+    // projection through the graph store, which the language-only lane never touches.
+    expect(state.graphNodes.length).toBeGreaterThan(0);
+    // Full-mode pooled checkpoints live under the /full root so a language-only shard checkpoint
+    // can never satisfy a full-mode replay (or the reverse).
+    const pooledRoots = [...state.checkpoints.values()].map(row => row.rootUri).filter(uri => uri.includes("pooled-shard"));
+    expect(pooledRoots.length).toBeGreaterThan(0);
+    expect(pooledRoots.every(uri => uri.endsWith("pooled-shard.v1/full"))).toBe(true);
+  });
+
+  it("never recovers a pooled replay across the language-only/full checkpoint boundary", async () => {
+    const { storage, state, ids } = fixture(SUBJECTS);
+    await trainStoredCorpusConstructions(options(storage, ids));
+    const languageRoots = [...state.checkpoints.values()].map(row => row.rootUri).filter(uri => uri.includes("pooled-shard"));
+    expect(languageRoots.every(uri => uri.endsWith("pooled-shard.v1"))).toBe(true);
+
+    // Same articles, full mode: the language-only checkpoints must not be read as full compiles.
+    const full = await trainStoredCorpusConstructions(fullOptions(storage, ids));
+    expect(full.articlesTrained).toBe(6);
+    expect(full.batchesFailed).toEqual([]);
+    expect(full.reports.every(row => !row.warnings.includes("pooled_shard_replay"))).toBe(true);
+    const fullRoots = [...state.checkpoints.values()].map(row => row.rootUri)
+      .filter(uri => uri.includes("pooled-shard") && uri.endsWith("/full"));
+    expect(fullRoots.length).toBeGreaterThan(0);
+
+    // A second full run DOES recover its own mode's checkpoints.
+    const fullReplay = await trainStoredCorpusConstructions(fullOptions(storage, ids));
+    expect(fullReplay.articlesTrained).toBe(6);
+    expect(fullReplay.reports.every(row => row.warnings.includes("pooled_shard_replay"))).toBe(true);
+
+    // Reverse direction on a fresh brain: full first, then language-only must retrain, because only
+    // /full checkpoints exist and the language-only root does not see them.
+    const fresh = fixture(SUBJECTS);
+    await trainStoredCorpusConstructions(fullOptions(fresh.storage, fresh.ids));
+    const language = await trainStoredCorpusConstructions(options(fresh.storage, fresh.ids));
+    expect(language.articlesTrained).toBe(6);
+    expect(language.batchesFailed).toEqual([]);
+    expect(language.reports.every(row => !row.warnings.includes("pooled_shard_replay"))).toBe(true);
+  });
+
+  it("honours the shard accumulation budget in full mode", async () => {
+    const { storage, state, ids } = fixture(SUBJECTS);
+    // One fixture article is ~5.7k chars; a 12k budget flushes the queue roughly every two
+    // articles, producing several shards instead of one.
+    const report = await trainStoredCorpusConstructions({ ...fullOptions(storage, ids), pooledShardChars: 12_000 });
+    expect(report.batchesFailed).toEqual([]);
+    expect(report.articlesTrained).toBe(6);
+    expect(report.pooledShards?.articlesPooled).toBe(6);
+    expect(report.pooledShards?.shardsTrained).toBeGreaterThan(1);
+    expect(state.profiles.length).toBeGreaterThan(1);
+    const parents = state.profiles.flatMap(profile => profile.pooledSourceBinding?.parents ?? []);
+    expect([...parents].sort()).toEqual([...ids].sort());
+  });
+
+  it("keeps a lone article on the ordinary per-article path in full mode", async () => {
+    const { storage, state, ids } = fixture(["Alpha"]);
+    const report = await trainStoredCorpusConstructions(fullOptions(storage, ids));
+    expect(report.articlesTrained).toBe(1);
+    expect(report.pooledShards).toMatchObject({ shardsTrained: 0, subShardsTrained: 0, articlesPooled: 0 });
+    expect(state.profiles).toHaveLength(1);
+    expect(state.profiles[0]?.pooledSourceBinding).toBeUndefined();
+    expect(report.reports[0]?.pooledShard).toBeUndefined();
+  });
+
+  it("trains nothing when the selection matches no stored source, in either mode", async () => {
+    const { storage, state } = fixture(SUBJECTS);
+    // An empty sourceVersionIds list means "no filter" in this API, so the no-work case is a
+    // selection whose ids match nothing in storage.
+    for (const run of [options(storage, ["sv-absent"]), fullOptions(storage, ["sv-absent"])]) {
+      const report = await trainStoredCorpusConstructions(run);
+      expect(report.articlesTrained).toBe(0);
+      expect(report.batchesFailed).toEqual([]);
+      expect(report.reports).toEqual([]);
+    }
+    expect(state.profiles).toHaveLength(0);
+    expect(state.patterns).toHaveLength(0);
+    expect(state.graphNodes).toHaveLength(0);
+  });
+
+  it("writes slim SymbolPatternLearned events: audit identity and digest, no embedded audit tree or corpus metadata", async () => {
+    const { storage, state, ids } = fixture(SUBJECTS);
+    const report = await trainStoredCorpusConstructions(options(storage, ids));
+    expect(report.batchesFailed).toEqual([]);
+    const learned = state.events.filter(event => event.typeId === "SymbolPatternLearned");
+    expect(learned.length).toBeGreaterThan(0);
+    for (const event of learned) {
+      const payload = event.payload as Record<string, unknown>;
+      // The fat audit subtrees are gone from the ledger record.
+      expect(payload.memory).toBeUndefined();
+      expect(payload.kn).toBeUndefined();
+      expect(payload.creativeEventSourceCoverage).toBeUndefined();
+      expect(payload.sparseTypedIncidenceAlignment).toBeUndefined();
+      expect(payload.sourceInductionCoverage).toBeUndefined();
+      const audit = payload.audit as Record<string, unknown>;
+      expect(audit).toBeDefined();
+      expect(audit.auditDigest).toMatch(/^[0-9a-f]{64}$/);
+      expect(typeof audit.auditBytes).toBe("number");
+      expect(payload.sourceVersionId).toBeDefined();
+      // Corpus metadata survives only as identity fields: no links, no page structure trees.
+      const corpusMetadata = payload.corpusMetadata as Record<string, unknown>;
+      expect(corpusMetadata).toBeDefined();
+      expect(corpusMetadata.links).toBeUndefined();
+      expect(corpusMetadata.structure).toBeUndefined();
+      expect(corpusMetadata.normalization).toBeUndefined();
+      // The ledger record stays small even though the training audit it summarizes is not.
+      expect(JSON.stringify(payload).length).toBeLessThan(20_000);
+    }
   });
 
   it("commits sub-shards durably and resumes after interruption at the sub-shard boundary", async () => {
