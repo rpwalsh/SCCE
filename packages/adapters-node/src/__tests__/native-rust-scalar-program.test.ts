@@ -9,6 +9,7 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {compileSourceOwnedContracts} from "../source-owned-contract-compiler.js";
 import {findCodeVerifierCapability} from "../code-verifier-discovery.js";
+import {requireNativeToolchain} from "./fixtures/native-toolchain.js";
 import {NodeBuildTestAdapter} from "../process.js";
 import type {ScceRuntimeConfig} from "../config.js";
 import {sourceOwnedProgramBehaviorFromDocumentation,projectSourceOwnedProgramBehavior,codeRequestSignal,programIntentForTurn,COGNITIVE_OPERATOR_IDS,createHasher,createClock,createIdFactory,createProgramGraphBuilder,replanOwnerBehaviorProgramIntent,createProgramPlanner,type ProgramExpression,type SemanticEntailmentResult} from "@scce/kernel";
@@ -40,22 +41,26 @@ async function privateBinary(root:string,program:Awaited<ReturnType<typeof selec
  await promisify(execFile)(path.join(root,"private.exe"),[],{cwd:root,timeout:60000});
 }
 describe("source-owned native Rust scalar programs",()=>{
- it("realizes source-declared i64 piecewise bounds using native IR, including exact unseen values beyond 2^53",async()=>{
+ it("realizes source-declared i64 piecewise bounds using native IR, including exact unseen values beyond 2^53",async context=>{
+  await requireNativeToolchain(context,"rust");
   const item=await acquire("pub fn z0(value:i64,lower:i64,upper:i64)->i64",'z0(10,0,5) => 5\nz0(-3,0,5) => 0\nz0(3,0,5) => 3\nz0(-7,-10,-4) => -7\nz0(-15,-10,-4) => -10\nz0(99,-10,-4) => -4\nz0(4,-10,-4) => -4'),root=await mkdtemp(path.join(tmpdir(),"scce-rust-i64-bounds-"));
   try{
    const program=await selected(item,root),source=program.files.find(file=>file.path==="module.rs")!.content;expect(source).toContain("-> i64");expect(source).not.toContain("f64");
    await privateBinary(root,program,`mod module;fn main(){for (v,lo,hi,want) in [(19,-7,13,13),(-12,-7,13,-7),(0,-7,13,0),(-7,-7,13,-7),(13,-7,13,13),(9007199254740993,9007199254740992,9007199254740995,9007199254740993),(i64::MIN,i64::MIN,i64::MAX,i64::MIN),(i64::MAX,i64::MIN,i64::MAX,i64::MAX)]{assert_eq!(module::z0(v,lo,hi),want);}}`);
   }finally{await rm(root,{recursive:true,force:true});}
  });
- it.each([false,true])("keeps i64 addition exact and rejects overflow consistently (optimized=%s)",async optimized=>{
+ it.for([false,true])("keeps i64 addition exact and rejects overflow consistently (optimized=%s)",async (optimized,context)=>{
+  await requireNativeToolchain(context,"rust");
   const item=await acquire("pub fn z0(value:i64)->i64",addExamples),root=await mkdtemp(path.join(tmpdir(),"scce-rust-i64-add-"));
   try{const program=await selected(item,root);await privateBinary(root,program,`mod module;fn main(){assert_eq!(module::z0(9007199254740993),9007199254740994);assert_eq!(module::z0(-9007199254740993),-9007199254740992);assert_eq!(module::z0(i64::MAX-1),i64::MAX);assert_eq!(module::z0(i64::MIN),i64::MIN+1);assert!(std::panic::catch_unwind(||module::z0(i64::MAX)).is_err());}`,optimized);}finally{await rm(root,{recursive:true,force:true});}
  });
- it("executes the declared i8 endpoints without widening or wrapping",async()=>{
+ it("executes the declared i8 endpoints without widening or wrapping",async context=>{
+  await requireNativeToolchain(context,"rust");
   const item=await acquire("pub fn z0(value:i8)->i8",'z0(-128) => -127\nz0(-1) => 0\nz0(0) => 1\nz0(126) => 127'),root=await mkdtemp(path.join(tmpdir(),"scce-rust-i8-"));
   try{const program=await selected(item,root);await privateBinary(root,program,`mod module;fn main(){assert_eq!(module::z0(i8::MIN),-127);assert_eq!(module::z0(125),126);assert!(std::panic::catch_unwind(||module::z0(i8::MAX)).is_err());}`);}finally{await rm(root,{recursive:true,force:true});}
  });
- it("preserves source-declared f64 scalar emission and native execution",async()=>{
+ it("preserves source-declared f64 scalar emission and native execution",async context=>{
+  await requireNativeToolchain(context,"rust");
   const item=await acquire("pub fn z0(value:f64)->f64",'z0(1.25) => 2.5\nz0(-2.5) => -5\nz0(3.5) => 7\nz0(0.5) => 1'),root=await mkdtemp(path.join(tmpdir(),"scce-rust-f64-"));
   try{const program=await selected(item,root);await privateBinary(root,program,`mod module;fn main(){assert_eq!(module::z0(1.125),2.25);assert_eq!(module::z0(-0.125),-0.25);}`);}finally{await rm(root,{recursive:true,force:true});}
  });

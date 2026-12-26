@@ -68,6 +68,25 @@ test("brain completion refuses physical rows that cannot cold-hydrate and verify
     /unexpectedly invoked language training/u);
 });
 
+test("zero qualified families after exhaustive publication is a recorded absence, not an incomplete build", () => {
+  const zero = {
+    exhausted: true, stoppedByStorageFailure: false, stoppedByInterruption: false, stoppedByHeapSafetyBound: false,
+    languageTrainingReports: 0, contextualQaReports: 2, contextualQaFamilies: 0, deferred: [],
+    physicalContextualQaPatterns: 0, activeContextualQaPatterns: 0, coldVerifiedContextualQaPatterns: 0
+  };
+  // Strict default (standalone QA publisher) still refuses.
+  assert.throws(() => assertStoredDialogueQaPublication(zero), /no contextual-QA patterns/u);
+  // Brain builder may activate with the capability recorded absent.
+  assert.equal(assertStoredDialogueQaPublication(zero, { allowNoQualifiedFamilies: true }), zero);
+  // Incomplete publication still hard-fails even for the builder.
+  assert.throws(() => assertStoredDialogueQaPublication(
+    { ...zero, deferred: [{ sourceVersionId: "s", reason: "headroom" }] }, { allowNoQualifiedFamilies: true }), /incomplete/u);
+  // Patterns that exist but cannot cold-verify still hard-fail.
+  assert.throws(() => assertStoredDialogueQaPublication(
+    { ...zero, contextualQaFamilies: 1, physicalContextualQaPatterns: 1, activeContextualQaPatterns: 1 },
+    { allowNoQualifiedFamilies: true }), /cold-verifiable/u);
+});
+
 test("database schema names cannot enter publication SQL", async () => {
   const report = { exhausted: true, reports: [], contextualQa: { reports: [], deferred: [] } };
   await assert.rejects(runStoredDialogueQaPublication({

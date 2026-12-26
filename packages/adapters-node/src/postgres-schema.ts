@@ -47,8 +47,18 @@ export const DEFERRED_INDEX_RESTORE_SORT_MEMORY = "768MB";
 
 export const DEFERRED_INDEX_RESTORE_PARALLEL_WORKERS = 2;
 
-/** Tables whose secondary indexes exist to serve reads and can be rebuilt after a corpus build. */
-export const BULK_LOAD_DEFERRABLE_TABLES = ["ngram_observations"] as const;
+/**
+ * Tables whose secondary indexes exist to serve reads and can be rebuilt after a corpus build (item 11).
+ * Every index on these tables is declared in the always-run migration, so
+ * `db migrate` really is the way back. Excluded on purpose: events and
+ * brain_import_lifecycle (unique secondary indexes carry invariants), and
+ * ngram_models (two fresh-schema-only indexes a later migrate would not
+ * restore on a populated schema).
+ */
+export const BULK_LOAD_DEFERRABLE_TABLES = [
+  "ngram_observations", "graph_edges", "graph_nodes", "evidence_spans",
+  "language_patterns", "language_units", "semantic_frames"
+] as const;
 
 /**
  * Exact continuation counts projected once per model.  The canonical model
@@ -101,54 +111,396 @@ function ngramModelContinuationBackfillStatement(q: string): string {
       OR ${q}.${NGRAM_MODEL_CONTINUATION_RELATION}.information_label IS DISTINCT FROM EXCLUDED.information_label`;
 }
 
-/** One membership key also serves reverse lookup; owner pagination keeps its own ordered index. */
-function graphEvidenceMembershipIndexStatement(q: string): string {
-  return `DO $scce_graph_evidence_membership_index$
+/**
+ * Schema 45 interns graph evidence associations to surrogate integers.
+ * Measured on the 166-article slice: 30,498 associations carried 53-char
+ * entity ids and 62-char evidence ids in the heap, the membership primary
+ * key (7.1MB) and the owner-order index, 16.64MB total. The parent tables
+ * (graph_nodes/graph_edges/graph_hyperedges) and evidence_spans already
+ * are the dictionary -- every association is required to resolve to a
+ * parent and an evidence row (writers fail closed on missing evidence and
+ * insert the parent in the same transaction) -- so each of those tables
+ * gains an identity surrogate_key and associations store
+ * (entity_kind smallint, entity_key, evidence_key) instead of text ids.
+ * No separate dictionary table duplicates the id text. Migration validates
+ * that every legacy association resolves before dropping the text columns;
+ * an unresolved association aborts the migration rather than being lost.
+ * Forward-only: the downgrade guard follows POSTGRES_SCHEMA_VERSION.
+ */
+function graphEvidenceInternStatements(q: string): string[] {
+  const c = clean(q);
+  return [`DO $scce_graph_evidence_intern$
   DECLARE
-    target_table regclass := '${q}.graph_evidence_associations'::regclass;
+    has_old boolean;
+    has_new boolean;
     primary_name text;
-    primary_attributes smallint[];
-    primary_columns text[];
-    primary_valid boolean;
-    reverse_index regclass;
-    reverse_valid boolean;
+    unresolved bigint;
   BEGIN
-    EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE',target_table);
-    reverse_index := to_regclass('${q}.idx_${clean(q)}_graph_evidence_reverse');
-    SELECT c.conname,c.conkey,
-      ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(attnum,ordinality)
-        JOIN pg_catalog.pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.attnum ORDER BY k.ordinality),
-      NOT c.condeferrable AND c.convalidated AND i.indisvalid AND i.indisready
-    INTO primary_name,primary_attributes,primary_columns,primary_valid
-    FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid
-    WHERE c.conrelid=target_table AND c.contype='p';
-    IF primary_name IS NULL OR primary_valid IS NOT TRUE
-      OR primary_columns NOT IN (ARRAY['entity_kind','entity_id','evidence_id']::text[],ARRAY['evidence_id','entity_kind','entity_id']::text[]) THEN
-      RAISE EXCEPTION 'Unexpected graph evidence membership primary key; refusing index migration';
+    LOCK TABLE ${q}.evidence_spans,${q}.graph_nodes,${q}.graph_edges,${q}.graph_hyperedges,${q}.graph_evidence_associations IN ACCESS EXCLUSIVE MODE;
+    ALTER TABLE ${q}.evidence_spans ADD COLUMN IF NOT EXISTS surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY;
+    ALTER TABLE ${q}.graph_nodes ADD COLUMN IF NOT EXISTS surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY;
+    ALTER TABLE ${q}.graph_edges ADD COLUMN IF NOT EXISTS surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY;
+    ALTER TABLE ${q}.graph_hyperedges ADD COLUMN IF NOT EXISTS surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_${c}_evidence_surrogate ON ${q}.evidence_spans(surrogate_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_${c}_nodes_surrogate ON ${q}.graph_nodes(surrogate_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_${c}_edges_surrogate ON ${q}.graph_edges(surrogate_key);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_${c}_hyperedges_surrogate ON ${q}.graph_hyperedges(surrogate_key);
+    SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='${q}.graph_evidence_associations'::regclass AND attname='entity_id' AND NOT attisdropped),
+           EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='${q}.graph_evidence_associations'::regclass AND attname='entity_key' AND NOT attisdropped)
+      INTO has_old,has_new;
+    IF has_old AND has_new THEN
+      RAISE EXCEPTION 'Incomplete graph evidence association interning: both text and surrogate columns present';
     END IF;
-    IF reverse_index IS NOT NULL THEN
-      SELECT i.indrelid=target_table AND NOT i.indisunique AND NOT i.indisprimary
-        AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnatts=3
-        AND ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,ordinality)
-          JOIN pg_catalog.pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum ORDER BY k.ordinality)
-          =ARRAY['evidence_id','entity_kind','entity_id']::text[]
-      INTO reverse_valid FROM pg_catalog.pg_index i WHERE i.indexrelid=reverse_index;
-      IF reverse_valid IS NOT TRUE OR EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conindid=reverse_index) THEN
-        RAISE EXCEPTION 'Unexpected graph evidence reverse index; refusing index migration';
+    IF NOT has_old AND NOT has_new THEN
+      RAISE EXCEPTION 'Unexpected graph evidence association shape: neither text nor surrogate columns present';
+    END IF;
+    IF has_old THEN
+      ALTER TABLE ${q}.graph_evidence_associations
+        ADD COLUMN entity_key BIGINT,ADD COLUMN evidence_key BIGINT,ADD COLUMN entity_kind_code SMALLINT;
+      UPDATE ${q}.graph_evidence_associations association
+        SET entity_kind_code=1,entity_key=parent.surrogate_key,evidence_key=evidence.surrogate_key
+        FROM ${q}.graph_nodes parent,${q}.evidence_spans evidence
+        WHERE association.entity_kind='node' AND parent.id=association.entity_id AND evidence.id=association.evidence_id;
+      UPDATE ${q}.graph_evidence_associations association
+        SET entity_kind_code=2,entity_key=parent.surrogate_key,evidence_key=evidence.surrogate_key
+        FROM ${q}.graph_edges parent,${q}.evidence_spans evidence
+        WHERE association.entity_kind='edge' AND parent.id=association.entity_id AND evidence.id=association.evidence_id;
+      UPDATE ${q}.graph_evidence_associations association
+        SET entity_kind_code=3,entity_key=parent.surrogate_key,evidence_key=evidence.surrogate_key
+        FROM ${q}.graph_hyperedges parent,${q}.evidence_spans evidence
+        WHERE association.entity_kind='hyperedge' AND parent.id=association.entity_id AND evidence.id=association.evidence_id;
+      SELECT COUNT(*) INTO unresolved FROM ${q}.graph_evidence_associations
+        WHERE entity_key IS NULL OR evidence_key IS NULL OR entity_kind_code IS NULL;
+      IF unresolved > 0 THEN
+        RAISE EXCEPTION 'Graph evidence association interning has % unresolved associations; refusing to drop text ids',unresolved;
       END IF;
-    END IF;
-    IF primary_columns=ARRAY['entity_kind','entity_id','evidence_id']::text[] THEN
-      IF EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE contype='f' AND confrelid=target_table
-        AND confkey @> primary_attributes AND confkey <@ primary_attributes) THEN
-        RAISE EXCEPTION 'Referenced graph evidence membership primary key; refusing index migration';
+      SELECT conname INTO primary_name FROM pg_catalog.pg_constraint
+        WHERE conrelid='${q}.graph_evidence_associations'::regclass AND contype='p';
+      IF primary_name IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE ${q}.graph_evidence_associations DROP CONSTRAINT %I',primary_name);
       END IF;
-      -- The DO statement and surrounding migration are atomic. ALTER holds the
-      -- table lock throughout: no writer can observe a gap in uniqueness.
-      EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I',target_table,primary_name);
-      EXECUTE format('ALTER TABLE %s ADD CONSTRAINT %I PRIMARY KEY (evidence_id,entity_kind,entity_id)',target_table,primary_name);
+      DROP INDEX IF EXISTS ${q}.idx_${c}_graph_evidence_owner_order;
+      DROP INDEX IF EXISTS ${q}.idx_${c}_graph_evidence_reverse;
+      ALTER TABLE ${q}.graph_evidence_associations
+        DROP COLUMN entity_kind,DROP COLUMN entity_id,DROP COLUMN evidence_id;
+      ALTER TABLE ${q}.graph_evidence_associations RENAME COLUMN entity_kind_code TO entity_kind;
+      ALTER TABLE ${q}.graph_evidence_associations
+        ALTER COLUMN entity_key SET NOT NULL,
+        ALTER COLUMN evidence_key SET NOT NULL,
+        ALTER COLUMN entity_kind SET NOT NULL,
+        ADD CONSTRAINT graph_evidence_associations_entity_kind_check CHECK(entity_kind IN (1,2,3)),
+        ADD PRIMARY KEY(evidence_key,entity_kind,entity_key);
     END IF;
-    IF reverse_index IS NOT NULL THEN EXECUTE format('DROP INDEX %s',reverse_index); END IF;
-  END $scce_graph_evidence_membership_index$`;
+    CREATE INDEX IF NOT EXISTS idx_${c}_graph_evidence_owner_order
+      ON ${q}.graph_evidence_associations(entity_kind,entity_key,association_order);
+  END
+  $scce_graph_evidence_intern$`,
+  // Graph information labels are interned the same way language-unit labels
+  // already are: one dictionary row per distinct label value, graph rows
+  // carry information_label_id. Measured: a single 144B label value repeated
+  // on all 17,883 nodes + 8,720 edges of the slice (~3.8MB heap). Semantics
+  // are unchanged -- the dictionary stores the exact label JSONB, access
+  // predicates resolve through it, and writers join labels before interning.
+  `DO $scce_graph_information_labels$
+  DECLARE
+    graph_table text;
+    has_label boolean;
+    has_label_id boolean;
+    unresolved bigint;
+  BEGIN
+    LOCK TABLE ${q}.graph_nodes,${q}.graph_edges,${q}.graph_hyperedges IN ACCESS EXCLUSIVE MODE;
+    FOREACH graph_table IN ARRAY ARRAY['graph_nodes','graph_edges','graph_hyperedges'] LOOP
+      SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=('${q}.'||graph_table)::regclass AND attname='information_label' AND NOT attisdropped),
+             EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=('${q}.'||graph_table)::regclass AND attname='information_label_id' AND NOT attisdropped)
+        INTO has_label,has_label_id;
+      IF has_label AND has_label_id THEN
+        RAISE EXCEPTION 'Incomplete graph information label interning on %',graph_table;
+      END IF;
+      IF has_label THEN
+        EXECUTE format('INSERT INTO ${q}.graph_information_labels(information_label) SELECT DISTINCT information_label FROM ${q}.%I ON CONFLICT(information_label) DO NOTHING',graph_table);
+        EXECUTE format('ALTER TABLE ${q}.%I ADD COLUMN information_label_id BIGINT',graph_table);
+        EXECUTE format('UPDATE ${q}.%I graph_row SET information_label_id=label.id FROM ${q}.graph_information_labels label WHERE label.information_label=graph_row.information_label',graph_table);
+        EXECUTE format('SELECT COUNT(*) FROM ${q}.%I WHERE information_label_id IS NULL',graph_table) INTO unresolved;
+        IF unresolved > 0 THEN
+          RAISE EXCEPTION 'Graph information label interning left % unresolved rows on %',unresolved,graph_table;
+        END IF;
+        EXECUTE format('ALTER TABLE ${q}.%I DROP COLUMN information_label',graph_table);
+      ELSIF NOT has_label_id THEN
+        -- Pre-label legacy shape: fail closed with the locked legacy label,
+        -- never a public default, for rows whose provenance is unknown.
+        INSERT INTO ${q}.graph_information_labels(information_label)
+          VALUES('{"tenantId":"migration.unassigned","principals":["migration.explicit-backfill-required"],"compartments":["legacy.unlabeled"],"exportClass":"restricted","mergePolicy":"isolated"}'::jsonb)
+          ON CONFLICT(information_label) DO NOTHING;
+        EXECUTE format('ALTER TABLE ${q}.%I ADD COLUMN information_label_id BIGINT',graph_table);
+        EXECUTE format('UPDATE ${q}.%I SET information_label_id=(SELECT id FROM ${q}.graph_information_labels WHERE information_label=''{"tenantId":"migration.unassigned","principals":["migration.explicit-backfill-required"],"compartments":["legacy.unlabeled"],"exportClass":"restricted","mergePolicy":"isolated"}''::jsonb)',graph_table);
+      END IF;
+      EXECUTE format('ALTER TABLE ${q}.%I ALTER COLUMN information_label_id SET NOT NULL',graph_table);
+      IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=('${q}.'||graph_table)::regclass AND conname='scce_'||graph_table||'_information_label_fk') THEN
+        EXECUTE format('ALTER TABLE ${q}.%I ADD CONSTRAINT %I FOREIGN KEY(information_label_id) REFERENCES ${q}.graph_information_labels(id) ON DELETE RESTRICT',graph_table,'scce_'||graph_table||'_information_label_fk');
+      END IF;
+    END LOOP;
+  END
+  $scce_graph_information_labels$`];
+}
+
+/**
+ * Schema 46 interns graph edge endpoints/relations and node types, the same
+ * pattern as schema 45. Measured on the 166-article slice: 8,720 edges each
+ * carried two 53-char endpoint ids and a 57-char relation id in the heap and
+ * the 53-char endpoint again in each rank index, and 17,883 nodes each
+ * carried a 58-char type id drawn from 10 distinct values (6 distinct
+ * relations). Endpoints resolve to graph_nodes.surrogate_key -- the node
+ * table already is the dictionary, writers fail closed on a missing endpoint
+ * node exactly as association writers fail closed on missing evidence, and
+ * every in-repo producer upserts nodes before edges. Relation and type ids
+ * intern through graph_terms, one dictionary row per distinct value, the
+ * same shape as graph_information_labels. Migration validates that every
+ * legacy endpoint/type/relation resolves before dropping the text columns;
+ * a dangling endpoint aborts the migration rather than being lost.
+ * Forward-only: the downgrade guard follows POSTGRES_SCHEMA_VERSION.
+ */
+function graphEdgeInternStatements(q: string): string[] {
+  const c = clean(q);
+  return [`DO $scce_graph_edge_intern$
+  DECLARE
+    has_old boolean;
+    has_new boolean;
+    unresolved bigint;
+  BEGIN
+    LOCK TABLE ${q}.graph_nodes,${q}.graph_edges IN ACCESS EXCLUSIVE MODE;
+    SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='${q}.graph_nodes'::regclass AND attname='type_id' AND NOT attisdropped),
+           EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='${q}.graph_nodes'::regclass AND attname='type_key' AND NOT attisdropped)
+      INTO has_old,has_new;
+    IF has_old AND has_new THEN
+      RAISE EXCEPTION 'Incomplete graph edge interning: both text and surrogate columns present';
+    END IF;
+    IF NOT has_old AND NOT has_new THEN
+      RAISE EXCEPTION 'Unexpected graph shape: neither text nor surrogate type columns present';
+    END IF;
+    IF has_old THEN
+      INSERT INTO ${q}.graph_terms(term)
+        SELECT type_id FROM ${q}.graph_nodes
+        UNION
+        SELECT relation_id FROM ${q}.graph_edges
+        ON CONFLICT(term) DO NOTHING;
+      ALTER TABLE ${q}.graph_nodes ADD COLUMN type_key BIGINT;
+      UPDATE ${q}.graph_nodes node SET type_key=term.id
+        FROM ${q}.graph_terms term WHERE term.term=node.type_id;
+      ALTER TABLE ${q}.graph_edges
+        ADD COLUMN source_key BIGINT,ADD COLUMN target_key BIGINT,ADD COLUMN relation_key BIGINT;
+      UPDATE ${q}.graph_edges edge SET source_key=endpoint.surrogate_key
+        FROM ${q}.graph_nodes endpoint WHERE endpoint.id=edge.source_node_id;
+      UPDATE ${q}.graph_edges edge SET target_key=endpoint.surrogate_key
+        FROM ${q}.graph_nodes endpoint WHERE endpoint.id=edge.target_node_id;
+      UPDATE ${q}.graph_edges edge SET relation_key=term.id
+        FROM ${q}.graph_terms term WHERE term.term=edge.relation_id;
+      SELECT (SELECT COUNT(*) FROM ${q}.graph_nodes WHERE type_key IS NULL)
+           + (SELECT COUNT(*) FROM ${q}.graph_edges
+              WHERE source_key IS NULL OR target_key IS NULL OR relation_key IS NULL)
+        INTO unresolved;
+      IF unresolved > 0 THEN
+        RAISE EXCEPTION 'Graph edge interning has % unresolved endpoints/types/relations; refusing to drop text ids',unresolved;
+      END IF;
+      DROP INDEX IF EXISTS ${q}.idx_${c}_edges_source_rank;
+      DROP INDEX IF EXISTS ${q}.idx_${c}_edges_target_rank;
+      ALTER TABLE ${q}.graph_nodes DROP COLUMN type_id;
+      ALTER TABLE ${q}.graph_edges
+        DROP COLUMN source_node_id,DROP COLUMN target_node_id,DROP COLUMN relation_id;
+      ALTER TABLE ${q}.graph_nodes ALTER COLUMN type_key SET NOT NULL;
+      ALTER TABLE ${q}.graph_edges
+        ALTER COLUMN source_key SET NOT NULL,
+        ALTER COLUMN target_key SET NOT NULL,
+        ALTER COLUMN relation_key SET NOT NULL;
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='${q}.graph_nodes'::regclass AND conname='scce_graph_nodes_type_key_fk') THEN
+      ALTER TABLE ${q}.graph_nodes ADD CONSTRAINT scce_graph_nodes_type_key_fk
+        FOREIGN KEY(type_key) REFERENCES ${q}.graph_terms(id) ON DELETE RESTRICT;
+    END IF;
+    IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid='${q}.graph_edges'::regclass AND conname='scce_graph_edges_relation_key_fk') THEN
+      ALTER TABLE ${q}.graph_edges ADD CONSTRAINT scce_graph_edges_relation_key_fk
+        FOREIGN KEY(relation_key) REFERENCES ${q}.graph_terms(id) ON DELETE RESTRICT;
+    END IF;
+  END
+  $scce_graph_edge_intern$`];
+}
+
+/**
+ * Proposition-node metadata diet, one-time strip of existing rows. Writers
+ * drop metadata.predicate/constraints/sourceVersionId only when exactly
+ * derivable from the representation / evidence association, and readers
+ * recompute absent fields (stored values win), so pre-diet rows stay
+ * readable with or without this strip; it exists to reclaim the bytes on a
+ * populated brain. Run-once marker: after the first migrate, new writes
+ * arrive already dieted. Table rewrite leaves bloat; VACUUM FULL reclaims.
+ */
+function propositionMetadataDietStatements(q: string): string[] {
+  return [`DO $scce_proposition_metadata_diet$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM ${q}.storage_meta WHERE key='proposition_metadata_diet') THEN
+      -- Set-based: aggregate each node's distinct evidence source once.
+      -- The correlated-subquery form re-scanned associations per node and
+      -- did not finish on a 1,451-article proof brain in 15 minutes.
+      UPDATE ${q}.graph_nodes node
+      SET metadata_json = node.metadata_json
+        - CASE WHEN jsonb_typeof(node.representation_json->'predicate')='string'
+                AND node.metadata_json->'predicate'=node.representation_json->'predicate'
+               THEN 'predicate' ELSE '' END
+        - CASE WHEN jsonb_typeof(node.representation_json->'constraints')='array'
+                AND node.metadata_json->'constraints'=to_jsonb(jsonb_array_length(node.representation_json->'constraints'))
+               THEN 'constraints' ELSE '' END
+        - CASE WHEN node.metadata_json ? 'sourceVersionId'
+                AND single_source.source_version_id=node.metadata_json->>'sourceVersionId'
+               THEN 'sourceVersionId' ELSE '' END
+      FROM (
+        SELECT association.entity_key,
+               MIN(evidence.source_version_id) AS source_version_id
+        FROM ${q}.graph_evidence_associations association
+        JOIN ${q}.evidence_spans evidence ON evidence.surrogate_key=association.evidence_key
+        WHERE association.entity_kind=1
+        GROUP BY association.entity_key
+        HAVING COUNT(DISTINCT evidence.source_version_id)=1
+      ) single_source
+      WHERE single_source.entity_key=node.surrogate_key
+        AND node.representation_json->>'schema'='scce.proposition_node.v1'
+        AND node.metadata_json ?| ARRAY['predicate','constraints','sourceVersionId'];
+      -- Nodes with no single evidence source still get predicate/constraints stripped.
+      UPDATE ${q}.graph_nodes node
+      SET metadata_json = node.metadata_json
+        - CASE WHEN jsonb_typeof(node.representation_json->'predicate')='string'
+                AND node.metadata_json->'predicate'=node.representation_json->'predicate'
+               THEN 'predicate' ELSE '' END
+        - CASE WHEN jsonb_typeof(node.representation_json->'constraints')='array'
+                AND node.metadata_json->'constraints'=to_jsonb(jsonb_array_length(node.representation_json->'constraints'))
+               THEN 'constraints' ELSE '' END
+      WHERE node.representation_json->>'schema'='scce.proposition_node.v1'
+        AND node.metadata_json ?| ARRAY['predicate','constraints'];
+      INSERT INTO ${q}.storage_meta(key,value_json,updated_at)
+      VALUES('proposition_metadata_diet','{"schema":"scce.proposition_metadata_diet.v1"}'::jsonb,NOW())
+      ON CONFLICT(key) DO NOTHING;
+    END IF;
+  END
+  $scce_proposition_metadata_diet$`];
+}
+
+/**
+ * Schema 47 stores evidence features anchor-only. The base sym/bi/tri/char
+ * set and the structural span/section/density features are deleted from
+ * storage: base recomputes from the exact span text on hydration, and the
+ * structural set had no reader. Measured on the 166-article slice:
+ * 42,012 of 221,605 postings and ~2.3MB of the 10.5MB features GIN were
+ * non-anchor. Writers already emit anchor-only; this run-once strip
+ * reclaims populated brains. Title sym/bi/tri stamped by older wiki
+ * ingest are converted to their anchor spelling rather than dropped, so
+ * title findability survives the strip. Table rewrite leaves bloat;
+ * VACUUM FULL reclaims.
+ *
+ * Hashed-integer feature encoding was measured and rejected for now:
+ * 84,504 distinct anchor features on the slice, so a bigint[] GIN could
+ * roughly halve the remaining ~8.2MB index, but it makes every posting
+ * opaque to inspection, needs a dictionary or accepts hash collisions
+ * as false postings at corpus scale, and touches every reader, writer
+ * and the title-subject SQL. Revisit if the anchor GIN itself becomes
+ * the dominant table cost.
+ */
+function evidenceAnchorOnlyFeatureStatements(q: string): string[] {
+  return [`DO $scce_evidence_anchor_only_features$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM ${q}.storage_meta WHERE key='evidence_anchor_only_features') THEN
+      UPDATE ${q}.evidence_spans evidence
+      SET features = ARRAY(
+        SELECT feature FROM (
+          SELECT feature, MIN(ord) AS first_ord FROM (
+            SELECT feature, ord FROM unnest(evidence.features) WITH ORDINALITY AS item(feature, ord)
+            WHERE feature LIKE 'anchor:bi:%' OR feature LIKE 'anchor:sym:%'
+            UNION ALL
+            SELECT 'anchor:' || feature, ord FROM unnest(evidence.features) WITH ORDINALITY AS item(feature, ord)
+            WHERE feature LIKE 'sym:%' OR feature LIKE 'bi:%'
+          ) kept(feature, ord)
+          GROUP BY feature
+        ) ordered
+        ORDER BY first_ord
+      )
+      WHERE EXISTS (
+        SELECT 1 FROM unnest(evidence.features) AS feature
+        WHERE feature NOT LIKE 'anchor:bi:%' AND feature NOT LIKE 'anchor:sym:%'
+      );
+      INSERT INTO ${q}.storage_meta(key,value_json,updated_at)
+      VALUES('evidence_anchor_only_features','{"schema":"scce.evidence_anchor_only_features.v1"}'::jsonb,NOW())
+      ON CONFLICT(key) DO NOTHING;
+    END IF;
+  END
+  $scce_evidence_anchor_only_features$`];
+}
+
+/**
+ * Schema 48 interns information labels for the core layer -- source_versions
+ * and evidence_spans -- into the brain's single label dictionary
+ * (graph_information_labels, the dictionary schema 45 built for the graph
+ * tables; the name is historical, the role is brain-wide). Same template as
+ * the graph migration: one dictionary row per distinct label value, rows
+ * carry information_label_id, writers join labels before interning, access
+ * predicates resolve through the dictionary. Measured on the exercise brain:
+ * exactly ONE distinct label value across all 604 source versions and 579
+ * evidence spans, stored verbatim on every row; the census counts 26 tables
+ * still embedding the label, and this is the first group (the rest follow
+ * the same template group by group). Semantics are unchanged -- the
+ * dictionary stores the exact label JSONB.
+ *
+ * Runs after informationLabelMigrationStatements in schemaStatements: that
+ * policy migration is marker-gated and rewrites label VALUES on these
+ * tables, so interning must consume its output, never precede it. Fresh
+ * brains are born with the JSONB column and are converted by this block in
+ * the same migrate() pass, which keeps every upgrade path on one shape.
+ * Forward-only: the downgrade guard follows POSTGRES_SCHEMA_VERSION.
+ */
+function coreInformationLabelInternStatements(q: string): string[] {
+  const c = clean(q);
+  return [`DO $scce_core_information_labels$
+  DECLARE
+    core_table text;
+    has_label boolean;
+    has_label_id boolean;
+    unresolved bigint;
+  BEGIN
+    LOCK TABLE ${q}.source_versions,${q}.evidence_spans IN ACCESS EXCLUSIVE MODE;
+    FOREACH core_table IN ARRAY ARRAY['source_versions','evidence_spans'] LOOP
+      SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=('${q}.'||core_table)::regclass AND attname='information_label' AND NOT attisdropped),
+             EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=('${q}.'||core_table)::regclass AND attname='information_label_id' AND NOT attisdropped)
+        INTO has_label,has_label_id;
+      IF has_label AND has_label_id THEN
+        -- The label policy migration above unconditionally re-adds the JSONB
+        -- column (with its public default) on every migrate, so on an
+        -- already-interned brain both columns exist and the JSONB one is a
+        -- re-added artifact no writer has touched since interning (writers
+        -- write ids only). Interning is transactional, so both-present can
+        -- only be that artifact: drop it and proceed. The id column is NOT
+        -- NULL with an FK, so every row's label survives in the dictionary.
+        EXECUTE format('ALTER TABLE ${q}.%I DROP COLUMN information_label',core_table);
+        has_label := false;
+      END IF;
+      IF has_label THEN
+        EXECUTE format('INSERT INTO ${q}.graph_information_labels(information_label) SELECT DISTINCT information_label FROM ${q}.%I ON CONFLICT(information_label) DO NOTHING',core_table);
+        EXECUTE format('ALTER TABLE ${q}.%I ADD COLUMN information_label_id BIGINT',core_table);
+        EXECUTE format('UPDATE ${q}.%I core_row SET information_label_id=label.id FROM ${q}.graph_information_labels label WHERE label.information_label=core_row.information_label',core_table);
+        EXECUTE format('SELECT COUNT(*) FROM ${q}.%I WHERE information_label_id IS NULL',core_table) INTO unresolved;
+        IF unresolved > 0 THEN
+          RAISE EXCEPTION 'Core information label interning left % unresolved rows on %',unresolved,core_table;
+        END IF;
+        EXECUTE format('ALTER TABLE ${q}.%I DROP COLUMN information_label',core_table);
+      ELSIF NOT has_label_id THEN
+        INSERT INTO ${q}.graph_information_labels(information_label)
+          VALUES('{"tenantId":"migration.unassigned","principals":["migration.explicit-backfill-required"],"compartments":["legacy.unlabeled"],"exportClass":"restricted","mergePolicy":"isolated"}'::jsonb)
+          ON CONFLICT(information_label) DO NOTHING;
+        EXECUTE format('ALTER TABLE ${q}.%I ADD COLUMN information_label_id BIGINT',core_table);
+        EXECUTE format('UPDATE ${q}.%I SET information_label_id=(SELECT id FROM ${q}.graph_information_labels WHERE information_label=''{"tenantId":"migration.unassigned","principals":["migration.explicit-backfill-required"],"compartments":["legacy.unlabeled"],"exportClass":"restricted","mergePolicy":"isolated"}''::jsonb)',core_table);
+      END IF;
+      EXECUTE format('ALTER TABLE ${q}.%I ALTER COLUMN information_label_id SET NOT NULL',core_table);
+      IF NOT EXISTS(SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=('${q}.'||core_table)::regclass AND conname='scce_'||core_table||'_information_label_fk') THEN
+        EXECUTE format('ALTER TABLE ${q}.%I ADD CONSTRAINT %I FOREIGN KEY(information_label_id) REFERENCES ${q}.graph_information_labels(id) ON DELETE RESTRICT',core_table,'scce_'||core_table||'_information_label_fk');
+      END IF;
+    END LOOP;
+  END
+  $scce_core_information_labels$`];
 }
 
 function informationLabelMigrationStatements(
@@ -158,9 +510,6 @@ function informationLabelMigrationStatements(
   const tables = [
     "source_versions",
     "evidence_spans",
-    "graph_nodes",
-    "graph_edges",
-    "graph_hyperedges",
     "language_profiles",
     "ngram_observations",
     "ngram_models",
@@ -281,19 +630,46 @@ function informationLabelMigrationStatements(
      WHERE h.provenance_refs && b.evidence_ids
         OR CARDINALITY(h.provenance_refs)=0
         OR h.member_node_ids && COALESCE((SELECT ARRAY_AGG(id) FROM bad_nodes),'{}'::text[])`,
-    `WITH ${badEvidence}, ${badSets}, bad_nodes AS MATERIALIZED (
-       SELECT n.id
-       FROM ${q}.graph_nodes n
-       CROSS JOIN bad_sets b
-       WHERE n.evidence_ids && b.evidence_ids
-          OR n.representation_json->>'sourceVersionId'=ANY(b.source_version_ids)
-          OR (CARDINALITY(n.evidence_ids)=0 AND NOT (n.representation_json ? 'sourceVersionId'))
-     )
-     DELETE FROM ${q}.graph_edges g
-     USING bad_sets b
-     WHERE g.evidence_ids && b.evidence_ids
-        OR g.source_node_id=ANY(COALESCE((SELECT ARRAY_AGG(id) FROM bad_nodes),'{}'::text[]))
-        OR g.target_node_id=ANY(COALESCE((SELECT ARRAY_AGG(id) FROM bad_nodes),'{}'::text[]))`,
+    // Schema 46 interned edge endpoints to surrogate keys; this legacy
+    // cleanup runs before that migration on a populated schema and against
+    // the fresh shape on a new one, so it dispatches on the column present.
+    `DO $scce_legacy_edge_delete$
+     BEGIN
+       IF EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid='${q}.graph_edges'::regclass AND attname='source_key' AND NOT attisdropped) THEN
+         EXECUTE $legacy_delete$
+           WITH ${badEvidence}, ${badSets}, bad_nodes AS MATERIALIZED (
+             SELECT n.surrogate_key
+             FROM ${q}.graph_nodes n
+             CROSS JOIN bad_sets b
+             WHERE n.evidence_ids && b.evidence_ids
+                OR n.representation_json->>'sourceVersionId'=ANY(b.source_version_ids)
+                OR (CARDINALITY(n.evidence_ids)=0 AND NOT (n.representation_json ? 'sourceVersionId'))
+           )
+           DELETE FROM ${q}.graph_edges g
+           USING bad_sets b
+           WHERE g.evidence_ids && b.evidence_ids
+              OR g.source_key=ANY(COALESCE((SELECT ARRAY_AGG(surrogate_key) FROM bad_nodes),'{}'::bigint[]))
+              OR g.target_key=ANY(COALESCE((SELECT ARRAY_AGG(surrogate_key) FROM bad_nodes),'{}'::bigint[]))
+         $legacy_delete$;
+       ELSE
+         EXECUTE $legacy_delete$
+           WITH ${badEvidence}, ${badSets}, bad_nodes AS MATERIALIZED (
+             SELECT n.id
+             FROM ${q}.graph_nodes n
+             CROSS JOIN bad_sets b
+             WHERE n.evidence_ids && b.evidence_ids
+                OR n.representation_json->>'sourceVersionId'=ANY(b.source_version_ids)
+                OR (CARDINALITY(n.evidence_ids)=0 AND NOT (n.representation_json ? 'sourceVersionId'))
+           )
+           DELETE FROM ${q}.graph_edges g
+           USING bad_sets b
+           WHERE g.evidence_ids && b.evidence_ids
+              OR g.source_node_id=ANY(COALESCE((SELECT ARRAY_AGG(id) FROM bad_nodes),'{}'::text[]))
+              OR g.target_node_id=ANY(COALESCE((SELECT ARRAY_AGG(id) FROM bad_nodes),'{}'::text[]))
+         $legacy_delete$;
+       END IF;
+     END
+     $scce_legacy_edge_delete$`,
     `WITH ${badEvidence}, ${badSets}
      DELETE FROM ${q}.graph_nodes n
      USING bad_sets b
@@ -335,24 +711,47 @@ function informationLabelMigrationStatements(
 }
 
 /**
- * listNgramModels ranks by `trainedMass DESC, updated_at DESC, id ASC` under
- * either a sourceSystem or a profileIds filter; these two indexes carry that
- * whole ordering so neither scoping has to sort the table.
- *
- * They are created ONLY on a schema this migration just created. Both index
- * expressions read inside `model_json`, which forces a detoast of every row
- * (ngram_models is 784kB of heap against 1680MB of TOAST on the live
- * schema), and `migrate()` runs its statements inside one transaction, so
- * CREATE INDEX CONCURRENTLY is not available to it. Building these against a
- * populated ngram_models would therefore hold a write lock on a running
- * server for as long as it takes to read 1.6GB. On an existing schema they
- * are an operator action, run CONCURRENTLY out of band.
+ * Fresh-schema-only index hook. Its former contents (ngram_model *_ranked
+ * expression indexes) were retired in the 2026-12-19 dedupe: they duplicated
+ * the stored-column *_trained_rank indexes key-for-key. See the retirement
+ * note on the function body.
  */
 export function freshSchemaIndexStatements(q: string): string[] {
-  return [
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_ranked ON ${q}.ngram_models((model_json->>'sourceSystem'), (COALESCE((model_json->'model'->>'totalUnigramCount')::numeric, 0)) DESC, updated_at DESC, id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_ranked ON ${q}.ngram_models((model_json->>'profileId'), (COALESCE((model_json->'model'->>'totalUnigramCount')::numeric, 0)) DESC, updated_at DESC, id)`
-  ];
+  // Retired 2026-12-19: the two ngram_model *_ranked expression indexes this
+  // returned duplicated the stored-column *_trained_rank indexes key-for-key
+  // (profile_id = model_json->>'profileId', trained_mass = the same
+  // totalUnigramCount expression, as generated columns). Fresh schemas now
+  // get only the column indexes from schemaStatements, and schemaStatements
+  // drops the expression pair on existing schemas. Kept as an empty list so
+  // the migrate() fresh-schema hook stays a stable extension point.
+  void q;
+  return [];
+}
+
+/**
+ * Schema 44 slim graph indexes. The owner-order index carried entity_kind
+ * and the 62-char evidence_id in every entry (13MB per 62k associations);
+ * owner lookups filter kind on the heap row they already fetch for
+ * evidence_id, so (entity_id, association_order) serves the same queries.
+ * Edge/node rank indexes carried the 53-char id as a tie-breaker; the
+ * per-seed candidate sets are small enough to sort ties in memory.
+ * CREATE INDEX IF NOT EXISTS cannot redefine an existing index, so a
+ * populated schema drops and rebuilds only when the definition differs.
+ */
+function slimGraphIndexStatement(q: string, suffix: string, table: string, columns: string): string {
+  const indexName = `idx_${clean(q)}_${suffix}`;
+  return `DO $scce_slim_graph_index$
+  BEGIN
+    IF EXISTS (
+      SELECT 1 FROM pg_catalog.pg_indexes
+      WHERE schemaname='${clean(q)}' AND indexname='${indexName}'
+        AND indexdef NOT LIKE '%(${columns})%'
+    ) THEN
+      DROP INDEX ${q}.${indexName};
+    END IF;
+    CREATE INDEX IF NOT EXISTS ${indexName} ON ${q}.${table}(${columns});
+  END
+  $scce_slim_graph_index$`;
 }
 
 export function schemaStatements(q: string, informationAccess?: InformationAccessContext): string[] {
@@ -391,7 +790,7 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `ALTER TABLE ${q}.source_versions ADD COLUMN IF NOT EXISTS trust_vector JSONB NOT NULL DEFAULT '{"identity":0.5,"integrity":0.9,"parserReliability":0.5,"directness":0.4,"authority":0.4,"freshness":0.3,"independenceGroup":"legacy:migrated","accessScope":"unknown","licenseStatus":"unknown"}'::jsonb`,
     `ALTER TABLE ${q}.source_versions ALTER COLUMN trust_vector DROP DEFAULT`,
     `ALTER TABLE ${q}.source_versions DROP COLUMN IF EXISTS trust`,
-    `CREATE TABLE IF NOT EXISTS ${q}.evidence_spans (id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES ${q}.sources(id), source_version_id TEXT NOT NULL REFERENCES ${q}.source_versions(id), chunk_id TEXT NOT NULL, content_hash TEXT NOT NULL REFERENCES ${q}.blobs(content_hash), media_type TEXT NOT NULL, byte_start BIGINT NOT NULL, byte_end BIGINT NOT NULL, char_start BIGINT NOT NULL, char_end BIGINT NOT NULL, text_preview TEXT NOT NULL, language_hints JSONB NOT NULL, script_hints JSONB NOT NULL, trust_vector JSONB NOT NULL, provenance_json JSONB NOT NULL, features TEXT[] NOT NULL, status TEXT NOT NULL, alpha DOUBLE PRECISION NOT NULL, observed_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS ${q}.evidence_spans (id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES ${q}.sources(id), source_version_id TEXT NOT NULL REFERENCES ${q}.source_versions(id), chunk_id TEXT NOT NULL, content_hash TEXT NOT NULL REFERENCES ${q}.blobs(content_hash), media_type TEXT NOT NULL, byte_start BIGINT NOT NULL, byte_end BIGINT NOT NULL, char_start BIGINT NOT NULL, char_end BIGINT NOT NULL, text_preview TEXT NOT NULL, language_hints JSONB NOT NULL, script_hints JSONB NOT NULL, trust_vector JSONB NOT NULL, provenance_json JSONB NOT NULL, features TEXT[] NOT NULL, status TEXT NOT NULL, alpha DOUBLE PRECISION NOT NULL, observed_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL, surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY)`,
     ...evidenceTextReferenceSchemaStatements(q),
     // Anchor features are a deterministic prefix projection of evidence_spans.features.  The former helper
     // table stored that subset a second time and maintained a second GIN over the same postings.  Existing
@@ -405,12 +804,14 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `ALTER TABLE ${q}.evidence_spans ADD COLUMN IF NOT EXISTS source_title TEXT GENERATED ALWAYS AS (lower(COALESCE(provenance_json->>'title', provenance_json->'metadata'->>'title', ''))) STORED, ADD COLUMN IF NOT EXISTS source_name TEXT GENERATED ALWAYS AS (btrim(lower(COALESCE(provenance_json->>'title', '') || ' ' || COALESCE(provenance_json->'metadata'->>'title', '') || ' ' || COALESCE(provenance_json->>'identity', '') || ' ' || COALESCE(provenance_json->'metadata'->>'identity', '')))) STORED`,
     // Source kind is a scalar identity residue read on every ranked candidate; stored narrow, it no longer detoasts 58KB of provenance per row.
     `ALTER TABLE ${q}.evidence_spans ADD COLUMN IF NOT EXISTS source_kind TEXT GENERATED ALWAYS AS (COALESCE(provenance_json->>'sourceKind', provenance_json->'metadata'->>'sourceKind', '')) STORED`,
-    `CREATE TABLE IF NOT EXISTS ${q}.graph_nodes (id TEXT PRIMARY KEY, type_id TEXT NOT NULL, representation_json JSONB NOT NULL, alpha DOUBLE PRECISION NOT NULL, evidence_ids TEXT[] NOT NULL, features TEXT[] NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, metadata_json JSONB NOT NULL, information_label JSONB NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS ${q}.graph_edges (id TEXT PRIMARY KEY, source_node_id TEXT NOT NULL, target_node_id TEXT NOT NULL, relation_id TEXT NOT NULL, alpha DOUBLE PRECISION NOT NULL, weight DOUBLE PRECISION NOT NULL, temporal_scope JSONB NOT NULL, evidence_ids TEXT[] NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, metadata_json JSONB NOT NULL, information_label JSONB NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS ${q}.graph_hyperedges (id TEXT PRIMARY KEY, schema_id TEXT NOT NULL, relation_id TEXT NOT NULL, participant_ports JSONB NOT NULL, member_node_ids TEXT[] NOT NULL, qualifiers_json JSONB NOT NULL, modality_json JSONB NOT NULL, evidence_ids TEXT[] NOT NULL, weight_vector JSONB NOT NULL, temporal_scope JSONB NOT NULL, provenance_refs TEXT[] NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL)`,
-    `CREATE TABLE IF NOT EXISTS ${q}.graph_evidence_associations (association_order BIGINT GENERATED ALWAYS AS IDENTITY,entity_kind TEXT NOT NULL CHECK(entity_kind IN ('node','edge','hyperedge')),entity_id TEXT NOT NULL,evidence_id TEXT NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(evidence_id,entity_kind,entity_id),UNIQUE(association_order))`,
-    graphEvidenceMembershipIndexStatement(q),
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_graph_evidence_owner_order ON ${q}.graph_evidence_associations(entity_kind,entity_id,association_order,evidence_id)`,
+    `CREATE TABLE IF NOT EXISTS ${q}.graph_information_labels (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,information_label JSONB NOT NULL,UNIQUE(information_label))`,
+    `CREATE TABLE IF NOT EXISTS ${q}.graph_terms (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,term TEXT NOT NULL UNIQUE)`,
+    `CREATE TABLE IF NOT EXISTS ${q}.graph_nodes (id TEXT PRIMARY KEY, type_key BIGINT NOT NULL, representation_json JSONB NOT NULL, alpha DOUBLE PRECISION NOT NULL, evidence_ids TEXT[] NOT NULL, features TEXT[] NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, metadata_json JSONB NOT NULL, information_label_id BIGINT NOT NULL, surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY)`,
+    `CREATE TABLE IF NOT EXISTS ${q}.graph_edges (id TEXT PRIMARY KEY, source_key BIGINT NOT NULL, target_key BIGINT NOT NULL, relation_key BIGINT NOT NULL, alpha DOUBLE PRECISION NOT NULL, weight DOUBLE PRECISION NOT NULL, temporal_scope JSONB NOT NULL, evidence_ids TEXT[] NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, metadata_json JSONB NOT NULL, information_label_id BIGINT NOT NULL, surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY)`,
+    `CREATE TABLE IF NOT EXISTS ${q}.graph_hyperedges (id TEXT PRIMARY KEY, schema_id TEXT NOT NULL, relation_id TEXT NOT NULL, participant_ports JSONB NOT NULL, member_node_ids TEXT[] NOT NULL, qualifiers_json JSONB NOT NULL, modality_json JSONB NOT NULL, evidence_ids TEXT[] NOT NULL, weight_vector JSONB NOT NULL, temporal_scope JSONB NOT NULL, provenance_refs TEXT[] NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, information_label_id BIGINT NOT NULL, surrogate_key BIGINT GENERATED ALWAYS AS IDENTITY)`,
+    `CREATE TABLE IF NOT EXISTS ${q}.graph_evidence_associations (association_order BIGINT GENERATED ALWAYS AS IDENTITY,entity_key BIGINT NOT NULL,evidence_key BIGINT NOT NULL,entity_kind SMALLINT NOT NULL CHECK(entity_kind IN (1,2,3)),PRIMARY KEY(evidence_key,entity_kind,entity_key),UNIQUE(association_order))`,
+    // association created_at was written by default and read nowhere.
+    `ALTER TABLE ${q}.graph_evidence_associations DROP COLUMN IF EXISTS created_at`,
     `ALTER TABLE ${q}.graph_hyperedges ADD COLUMN IF NOT EXISTS schema_id TEXT NOT NULL DEFAULT 'scce.hyperedge.v2'`,
     `ALTER TABLE ${q}.graph_hyperedges ADD COLUMN IF NOT EXISTS participant_ports JSONB NOT NULL DEFAULT '[]'::jsonb`,
     `ALTER TABLE ${q}.graph_hyperedges ADD COLUMN IF NOT EXISTS qualifiers_json JSONB NOT NULL DEFAULT '{}'::jsonb`,
@@ -509,8 +910,17 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     languagePatternSelectionHeaderStatement(q),
     `CREATE TABLE IF NOT EXISTS ${q}.semantic_frames (id TEXT PRIMARY KEY, frame_json JSONB NOT NULL, embedding VECTOR(64) NOT NULL, evidence_ids TEXT[] NOT NULL, alpha DOUBLE PRECISION NOT NULL, created_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL)`,
     `ALTER TABLE ${q}.semantic_frames ADD COLUMN IF NOT EXISTS normalized_surface_hash TEXT`,
+    // Frame scope keys as stored generated columns (2026-12-19 dedupe, same
+    // migration as language_patterns/ngram_models): every frame scope filter
+    // now reads the columns; the expression rank indexes are retired below.
+    `ALTER TABLE ${q}.semantic_frames ADD COLUMN IF NOT EXISTS profile_id TEXT GENERATED ALWAYS AS (frame_json->>'profileId') STORED, ADD COLUMN IF NOT EXISTS source_system TEXT GENERATED ALWAYS AS (frame_json->>'sourceSystem') STORED`,
     `CREATE TABLE IF NOT EXISTS ${q}.translation_alignments (id TEXT PRIMARY KEY, source_frame_id TEXT NOT NULL, target_frame_id TEXT NOT NULL, source_language TEXT NOT NULL, target_language TEXT NOT NULL, force TEXT NOT NULL, loss_vector JSONB NOT NULL, alignment_json JSONB NOT NULL, evidence_ids TEXT[] NOT NULL, updated_at TIMESTAMPTZ NOT NULL, information_label JSONB NOT NULL)`,
     ...informationLabelMigrationStatements(q, informationAccess),
+    ...graphEvidenceInternStatements(q),
+    ...graphEdgeInternStatements(q),
+    ...propositionMetadataDietStatements(q),
+    ...evidenceAnchorOnlyFeatureStatements(q),
+    ...coreInformationLabelInternStatements(q),
     ngramModelContinuationBackfillStatement(q),
     ...canonicalLanguageUnitSchemaStatements(q),
     `CREATE TABLE IF NOT EXISTS ${q}.scce2_import_ledger (id TEXT PRIMARY KEY, import_run_id TEXT NOT NULL, brain_version TEXT NOT NULL, root_path TEXT NOT NULL, section_id TEXT NOT NULL, section_kind TEXT NOT NULL, force_class TEXT NOT NULL, source_path TEXT, file_hash TEXT, shard_hash TEXT, source_version_id TEXT, evidence_ids TEXT[] NOT NULL, node_ids TEXT[] NOT NULL, row_counts_json JSONB NOT NULL, warnings TEXT[] NOT NULL, metadata_json JSONB NOT NULL, imported_at TIMESTAMPTZ NOT NULL, UNIQUE(import_run_id, section_id))`,
@@ -653,22 +1063,28 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_events_type_t ON ${q}.events(type_id,t DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_conversation_session_turn ON ${q}.conversation_turns(session_id, turn_index DESC, id DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ingestion_root_status ON ${q}.ingestion_checkpoints(root_uri,status,updated_at)`,
+    // Schema 43 drops prefix-redundant and dead indexes (measured on a
+    // 166-article SimpleWiki slice): evidence_source_version/status and
+    // edges_source/target are strict prefixes of the *_rank composites,
+    // and graph evidence_ids columns are written empty since evidence
+    // associations became canonical, so their GIN indexes index nothing.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_evidence_source_version`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_evidence_status`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_nodes_evidence`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_edges_source`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_edges_target`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_edges_evidence`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_features ON ${q}.evidence_spans USING GIN(features)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_source ON ${q}.evidence_spans(source_id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_source_version ON ${q}.evidence_spans(source_version_id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_exact_source_range ON ${q}.evidence_spans(source_version_id,byte_start,byte_end,content_hash)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_source_kind ON ${q}.evidence_spans(source_kind)`,
     // The title match is LIKE '%unit%' over source_name; only a trigram index serves an unanchored LIKE.
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_source_name_trgm ON ${q}.evidence_spans USING gin(source_name gin_trgm_ops)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_status ON ${q}.evidence_spans(status)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_status_rank ON ${q}.evidence_spans(status, alpha DESC, observed_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_nodes_features ON ${q}.graph_nodes USING GIN(features)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_nodes_evidence ON ${q}.graph_nodes USING GIN(evidence_ids)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_nodes_updated ON ${q}.graph_nodes(updated_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_nodes_alpha_rank ON ${q}.graph_nodes(alpha DESC,updated_at DESC,id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_edges_source ON ${q}.graph_edges(source_node_id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_edges_target ON ${q}.graph_edges(target_node_id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_edges_relation ON ${q}.graph_edges(relation_id)`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_nodes_updated`,
+    slimGraphIndexStatement(q, "nodes_alpha_rank", "graph_nodes", "alpha DESC, updated_at DESC"),
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_edges_relation`,
     // Version 12 repairs pre-index duplicate ACTIVE rows deterministically. A
     // valid marker is selected; otherwise the most recently updated run is selected. The
     // partial unique index then makes the single-ACTIVE invariant durable.
@@ -708,11 +1124,13 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_${clean(q)}_brain_lifecycle_single_active ON ${q}.brain_import_lifecycle(state) WHERE state='ACTIVE'`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_brain_lifecycle_state_updated ON ${q}.brain_import_lifecycle(state,updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_source_versions_history ON ${q}.source_versions(source_id,observed_at DESC,id DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_edges_source_rank ON ${q}.graph_edges(source_node_id, alpha DESC, updated_at DESC, id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_edges_target_rank ON ${q}.graph_edges(target_node_id, alpha DESC, updated_at DESC, id)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_edges_evidence ON ${q}.graph_edges USING GIN(evidence_ids)`,
+    slimGraphIndexStatement(q, "edges_source_rank", "graph_edges", "source_key, alpha DESC, updated_at DESC"),
+    slimGraphIndexStatement(q, "edges_target_rank", "graph_edges", "target_key, alpha DESC, updated_at DESC"),
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_hyperedges_members ON ${q}.graph_hyperedges USING GIN(member_node_ids)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_hyperedges_provenance ON ${q}.graph_hyperedges USING GIN(provenance_refs)`,
+    // provenance_refs duplicates the kind-3 evidence associations and no
+    // query overlaps it (readers use the returned column in memory), so
+    // its GIN indexed a duplicate. Drop, do not recreate.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_hyperedges_provenance`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_proofs_evidence ON ${q}.semantic_proofs USING GIN(evidence_ids)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_quarantine_decision ON ${q}.quarantine_sources(decision,fetched_at)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_relation_observations_seed ON ${q}.relation_observations(relation_seed_id,channel)`,
@@ -727,12 +1145,25 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     // Unscoped listNgramObservations ordering; without this the 7.6M-row
     // table is fully sorted per call (measured live: 6+ minutes).
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_global_rank ON ${q}.ngram_observations(count DESC, observed_at DESC, id ASC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_version_updated ON ${q}.ngram_models((model_json->>'sourceVersionId'),updated_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_updated ON ${q}.ngram_models((model_json->>'profileId'),updated_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_updated ON ${q}.ngram_models((model_json->>'sourceSystem'), updated_at DESC)`,
-    // Models load best-trained first (learned unigram mass), not newest first.
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_trained ON ${q}.ngram_models((model_json->>'sourceSystem'), (COALESCE((model_json->'model'->>'totalUnigramCount')::numeric, 0)) DESC, updated_at DESC)`,
-    // Same ranking, on the stored narrow columns: cheap enough to build on a populated table, unlike the JSONB-expression indexes above (fresh-schema only, see freshSchemaIndexStatements).
+    // ngram_models expression indexes, retired (2026-12-19 dedupe): every
+    // scope/ranking query now reads the stored generated columns
+    // (profile_id, source_system, trained_mass), which carry exactly the
+    // expressions these indexes indexed. source_version_updated had no
+    // query at all; source_system_trained duplicated the (source_system,
+    // trained_mass DESC, updated_at DESC) ordering of the column rank
+    // index below; profile/source_system _updated are replaced by column
+    // indexes of the same shape right here.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_version_updated`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_profile_updated`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_system_updated`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_system_trained`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_profile_ranked`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_ngram_model_source_system_ranked`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_id_updated ON ${q}.ngram_models(profile_id, updated_at DESC, id)`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_updated ON ${q}.ngram_models(source_system, updated_at DESC, id)`,
+    // Models load best-trained first (learned unigram mass), not newest first:
+    // the ranking on the stored narrow columns, cheap enough to build on a
+    // populated table, unlike the JSONB-expression indexes retired above.
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_profile_id_trained_rank ON ${q}.ngram_models(profile_id, trained_mass DESC, updated_at DESC, id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_ngram_model_source_system_trained_rank ON ${q}.ngram_models(source_system, trained_mass DESC, updated_at DESC, id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_profiles_created ON ${q}.language_profiles(created_at DESC,id ASC)`,
@@ -743,7 +1174,12 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_units_profile ON ${q}.language_units(profile_id,alpha DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_profile_signature_source_version ON ${q}.language_profile_signatures(source_version_id)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_units_source_system_rank ON ${q}.language_units((metadata_json->>'sourceSystem'), alpha DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_patterns_source_system_rank ON ${q}.language_patterns((pattern_json->>'sourceSystem'), support DESC, updated_at DESC)`,
+    // The stored-column rank index below supersedes the JSON-expression one:
+    // source_system is a generated column carrying exactly
+    // pattern_json->>'sourceSystem', every scope filter now reads the column
+    // (languagePatternSourceSystemExpression), so the expression index is a
+    // second index on the same values in the same order -- pure duplication.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_language_patterns_source_system_rank`,
     // Same shape on the stored column: a sequential scan otherwise detoasts the whole table (5.4GB) to evaluate the WHERE (measured 18.9s->1.9s forcing the JSONB index; this one the planner can choose on its own).
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_patterns_source_system_stored_rank ON ${q}.language_patterns(source_system, support DESC, updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_language_patterns_profile_rank ON ${q}.language_patterns(profile_id,support DESC,updated_at DESC)`,
@@ -755,13 +1191,32 @@ export function schemaStatements(q: string, informationAccess?: InformationAcces
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_lexical_units_lookup ON ${q}.language_patterns USING GIN ((pattern_json->'lexicalUnits')) WHERE pattern_schema='${LEXICAL_SENSE_SCHEMA}'`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_lexical_grammar_units_lookup ON ${q}.language_patterns USING GIN ((pattern_json->'lexicalUnits')) WHERE pattern_schema='${LEXICAL_GRAMMAR_SCHEMA}'`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_source_question_frame_lookup ON ${q}.language_patterns USING GIN ((pattern_json->'lexicalUnits')) WHERE pattern_schema='${SOURCE_QUESTION_FRAME_SCHEMA}'`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_source_system_rank ON ${q}.semantic_frames((frame_json->>'sourceSystem'), alpha DESC, created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_profile_rank ON ${q}.semantic_frames((frame_json->>'profileId'),alpha DESC,created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_source_version_rank ON ${q}.semantic_frames((frame_json->>'sourceVersionId'),alpha DESC,created_at DESC)`,
+    // Retired expression rank indexes (2026-12-19 dedupe): source_system and
+    // profile ranks move to the stored columns above in the same shape;
+    // source_version_rank had no query at all (listSemanticFrames has no
+    // sourceVersionId filter) and is dropped with no replacement.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_source_system_rank`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_profile_rank`,
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_source_version_rank`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_source_system_rank ON ${q}.semantic_frames(source_system, alpha DESC, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_profile_rank ON ${q}.semantic_frames(profile_id,alpha DESC,created_at DESC)`,
     `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_surface_rank`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_normalized_surface_hash_rank ON ${q}.semantic_frames(normalized_surface_hash,alpha DESC,created_at DESC,id ASC)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_semantic_frames_embedding ON ${q}.semantic_frames USING ivfflat (embedding vector_cosine_ops) WITH (lists = 64)`,
-    `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_evidence_visual_embedding ON ${q}.evidence_spans USING ivfflat (visual_embedding vector_cosine_ops) WITH (lists = 32)`,
+    // Same ruling as evidence_visual_embedding below: frame embeddings are
+    // read as text and compared in-process (rowToSemanticFrame/parseVectorText);
+    // no SQL query orders or filters by frame-embedding distance, so this
+    // ivfflat index indexed a pointer nothing dereferences. Columns and the
+    // in-process comparison stay; the index goes until a SQL-side frame
+    // similarity search exists to use it.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_semantic_frames_embedding`,
+    // Visual search is wired (config-gated CLIP embedder writes
+    // visual_embedding/visual_regions, runtime retrieval searches them),
+    // but the ivfflat index is not: it preallocates its lists (352KB on a
+    // slice with zero non-null embeddings) and only pays once a brain
+    // holds enough embedded spans for approximate search to beat an exact
+    // scan -- which also has better recall. Columns and search stay; the
+    // index goes until a populated visual corpus justifies it.
+    `DROP INDEX IF EXISTS ${q}.idx_${clean(q)}_evidence_visual_embedding`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_translation_pair ON ${q}.translation_alignments(source_language,target_language,updated_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_scce2_import_run ON ${q}.scce2_import_ledger(import_run_id,imported_at DESC)`,
     `CREATE INDEX IF NOT EXISTS idx_${clean(q)}_scce2_import_force ON ${q}.scce2_import_ledger(force_class,imported_at DESC)`,
@@ -811,12 +1266,14 @@ export function requiredHydrationColumns(): Record<string, string[]> {
     conversation_turns: ["id", "session_id", "episode_id", "turn_index", "role_id", "text", "evidence_ids", "metadata_json"],
     blobs: ["content_hash", "media_type", "byte_length", "content", "range_parent_hash", "range_start", "range_end", "archive_reference"],
     sources: ["id", "namespace", "canonical_uri"],
-    source_versions: ["id", "source_id", "content_hash", "media_type", "observed_at", "byte_length", "trust_vector", "metadata_json", "information_label"],
-    evidence_spans: ["id", "source_id", "source_version_id", "content_hash", "byte_start", "byte_end", "char_start", "char_end", "text_preview", "trust_vector", "provenance_json", "features", "status", "alpha", "information_label"],
-    graph_nodes: ["id", "type_id", "representation_json", "alpha", "evidence_ids", "features", "metadata_json", "information_label"],
-    graph_edges: ["id", "source_node_id", "target_node_id", "relation_id", "alpha", "weight", "evidence_ids", "metadata_json", "information_label"],
-    graph_hyperedges: ["id", "schema_id", "relation_id", "participant_ports", "member_node_ids", "qualifiers_json", "modality_json", "evidence_ids", "weight_vector", "provenance_refs", "information_label"],
-    graph_evidence_associations: ["association_order", "entity_kind", "entity_id", "evidence_id"],
+    source_versions: ["id", "source_id", "content_hash", "media_type", "observed_at", "byte_length", "trust_vector", "metadata_json", "information_label_id"],
+    evidence_spans: ["id", "source_id", "source_version_id", "content_hash", "byte_start", "byte_end", "char_start", "char_end", "text_preview", "trust_vector", "provenance_json", "features", "status", "alpha", "information_label_id", "surrogate_key"],
+    graph_nodes: ["id", "type_key", "representation_json", "alpha", "evidence_ids", "features", "metadata_json", "information_label_id", "surrogate_key"],
+    graph_edges: ["id", "source_key", "target_key", "relation_key", "alpha", "weight", "evidence_ids", "metadata_json", "information_label_id", "surrogate_key"],
+    graph_terms: ["id", "term"],
+    graph_hyperedges: ["id", "schema_id", "relation_id", "participant_ports", "member_node_ids", "qualifiers_json", "modality_json", "evidence_ids", "weight_vector", "provenance_refs", "information_label_id", "surrogate_key"],
+    graph_information_labels: ["id", "information_label"],
+    graph_evidence_associations: ["association_order", "entity_key", "evidence_key", "entity_kind"],
     semantic_proofs: ["id", "claim_id", "verdict", "proof_graph_json", "evidence_ids", "scores_json"],
     construct_graphs: ["id", "episode_id", "force_vector", "graph_json"],
     validation_graphs: ["id", "construct_id", "graph_json", "passed"],

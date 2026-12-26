@@ -2,6 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { Worker } from "node:worker_threads";
 import { getHeapStatistics } from "node:v8";
+import { workerReservationBytes } from "./memory-admission.js";
 
 export interface WorkerExecutionResources {
   workers: number;
@@ -20,9 +21,16 @@ export interface WorkerExecutionRecord {
 export function validateWorkerExecutionResources<T extends WorkerExecutionResources>(value: T, coordinatorHeapLimitBytes?: number): Readonly<T> {
   if (!value || [value.workers, value.workerHeapMb, value.maxNodeRssBytes, value.abortGraceMs]
     .some(number => !Number.isSafeInteger(number) || number < 1)) throw Error("Invalid worker execution resource declaration");
-  if (coordinatorHeapLimitBytes !== undefined && (!Number.isSafeInteger(coordinatorHeapLimitBytes) || coordinatorHeapLimitBytes < 1
-    || value.maxNodeRssBytes < coordinatorHeapLimitBytes + value.workers * (value.workerHeapMb * 1024 * 1024 + 64 * 1024 * 1024))) {
-    throw Error("Worker memory declaration cannot reserve coordinator heap, worker heaps and page budgets");
+  if (coordinatorHeapLimitBytes !== undefined) {
+    const required = Number.isSafeInteger(coordinatorHeapLimitBytes) && coordinatorHeapLimitBytes >= 1
+      ? workerReservationBytes({ coordinatorHeapBytes: coordinatorHeapLimitBytes, workers: value.workers, workerHeapMb: value.workerHeapMb })
+      : Number.POSITIVE_INFINITY;
+    if (value.maxNodeRssBytes < required) {
+      throw Error(`Worker memory declaration cannot reserve coordinator heap, worker heaps and page budgets: `
+        + `declared maxNodeRssBytes=${value.maxNodeRssBytes}, required=${required} `
+        + `(coordinatorHeapLimitBytes=${coordinatorHeapLimitBytes}, workers=${value.workers}, workerHeapMb=${value.workerHeapMb}); `
+        + `raise --max-node-rss-bytes to at least ${required} or reduce workers/heap`);
+    }
   }
   return Object.freeze({ ...value });
 }
@@ -52,7 +60,11 @@ export function createWorkerExecutionLifecycle(input: {
   const aborted = () => fail(input.signal?.reason ?? Error("Worker execution cancelled"));
   const sample = () => {
     if (disposed) return;
-    const rss = (input.rss ?? (() => Math.max(process.memoryUsage().rss, process.resourceUsage().maxRSS * 1024)))();
+    // Budget is aggregate RSS during worker execution. Historical maxRSS is
+    // monotonic and may predate the workers (e.g. lane training before
+    // retained-QA finalization); charging it retroactively makes a cap the
+    // process already exceeded unpassable no matter what workers do.
+    const rss = (input.rss ?? (() => process.memoryUsage().rss))();
     if (!Number.isSafeInteger(rss) || rss < 1) { fail(Error("Worker RSS measurement unavailable")); return; }
     peakRss = Math.max(peakRss, rss);
     if (rss > declaration.maxNodeRssBytes) fail(Error("Worker aggregate Node RSS budget exceeded"));

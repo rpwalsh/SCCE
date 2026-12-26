@@ -6,6 +6,7 @@ import { createHasher } from "../primitives.js";
 import type { CandidateField, CandidateSurface } from "../candidate-contract.js";
 import { admitCandidatesForAuthority } from "../request-authority.js";
 import { createJudge } from "../judge.js";
+import { deriveTurnRequirementField } from "../turn-requirements.js";
 import { DEFAULT_POLICY } from "../safety.js";
 
 describe("runtimeMotionCandidateField (plan item: kernel-training sessionBound investigation)", () => {
@@ -76,7 +77,7 @@ describe("runtimeMotionCandidateField (plan item: kernel-training sessionBound i
     const continuation = result.candidates.find(candidate => candidate.id.startsWith("runtime-motion:"))!;
     expect(result.authorityAdmission?.compatibleCandidateIds).toEqual([realAnswer.id, continuation.id]);
     expect(result.authorityAdmission?.admittedCandidateIds).toContain(continuation.id);
-    const decision = createJudge().select({ field: result, policy: DEFAULT_POLICY, requestedAuthority: "factual", deterministicReplay: true });
+    const decision = createJudge().select({ field: result, policy: DEFAULT_POLICY, requestedAuthority: "factual", deterministicReplay: true, requirementField: deriveTurnRequirementField({ requestText: "The release codename is Aster" }) });
     expect(decision.scores.find(row => row.candidateId === continuation.id)?.reasons).not.toContain("hard-failure:authority_selection_mismatch");
     expect(decision.rejected.find(row => row.candidate.id === unrelated.id)?.reasons).toContain("hard-failure:authority_selection_mismatch");
   });

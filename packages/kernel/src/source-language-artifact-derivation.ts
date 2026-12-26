@@ -331,15 +331,31 @@ function compileLanguageUnits(input: {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 96)
     .map(([text, occurrences]) => unit(input, "symbol", text, featureSet(text, 64), clamp01(input.alpha * Math.log2(occurrences + 1) / 8)));
+  // Grapheme and syntax inventories are aggregated into one unit each.
+  // Published per grapheme/signature they were 56 of the ~185 units per
+  // article on a measured SimpleWiki slice, with only 88 distinct grapheme
+  // texts and 466 distinct syntax signatures across 166 articles -- the
+  // same inventory re-published under every article's profile. No reader
+  // consumes them individually (suggest/vocabulary use symbol+phrase;
+  // a single-character unit text matches every surface in prior scoring),
+  // so the inventory travels as features on one aggregate unit per kind.
   const graphemeCounts = count(input.graphemes);
-  const graphemeUnits = [...graphemeCounts.entries()]
+  const topGraphemes = [...graphemeCounts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 32)
-    .map(([text, occurrences]) => unit(input, "grapheme", text, [`grapheme:${text}`, `shape:${shapeOf(text)}`], clamp01(input.alpha * Math.log2(occurrences + 1) / 8)));
+    .slice(0, 32);
+  const graphemeUnits = topGraphemes.length
+    ? [unit(input, "grapheme", topGraphemes.map(([text]) => text).join(""),
+      topGraphemes.flatMap(([text]) => [`grapheme:${text}`, `shape:${shapeOf(text)}`]),
+      clamp01(input.alpha * Math.log2(topGraphemes[0]![1] + 1) / 8))]
+    : [];
   const phraseUnits = phraseCandidates(input.symbols).slice(0, 48)
     .map(phrase => unit(input, "phrase", phrase.text, featureSet(phrase.text, 96), clamp01(input.alpha * phrase.score)));
-  const syntaxUnits = syntaxSignatures(input.symbols).slice(0, 24)
-    .map(signature => unit(input, "syntax_pattern", signature.text, [`syntax:${signature.text}`], clamp01(input.alpha * signature.score)));
+  const topSyntax = syntaxSignatures(input.symbols).slice(0, 24);
+  const syntaxUnits = topSyntax.length
+    ? [unit(input, "syntax_pattern", topSyntax[0]!.text,
+      topSyntax.map(signature => `syntax:${signature.text}`),
+      clamp01(input.alpha * topSyntax[0]!.score))]
+    : [];
   return [...symbolUnits, ...graphemeUnits, ...phraseUnits, ...syntaxUnits];
 }
 

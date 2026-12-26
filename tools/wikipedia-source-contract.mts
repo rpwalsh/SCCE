@@ -13,7 +13,7 @@ import {
 } from "@scce/kernel";
 import { createPostgresStorageAdapter, type PostgresStorageAdapter } from "../packages/adapters-node/src/postgres.js";
 import { readScceRuntimeConfig } from "../packages/adapters-node/src/config.js";
-import { createWikipediaV3Ingestor } from "../packages/adapters-node/src/wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor } from "../packages/adapters-node/src/wikipedia-ingestor.js";
 import { resolveWikipediaCorpusTarget, streamWikipediaMultistream } from "../packages/adapters-node/src/wikipedia.js";
 import { prepareLanguageCorpusTraining, commitLanguageCorpusTraining } from "../packages/adapters-node/src/language-corpus-trainer.js";
 
@@ -88,7 +88,7 @@ try {
   check("fixture.compressed-page", page !== undefined, "real bzip2 fixture yielded a Wikipedia page");
   if (!page) throw new Error("compressed fixture yielded no admissible page");
 
-  const ingestor = createWikipediaV3Ingestor({ storage, config: corpusConfig, clock: createClock({ fixedTime: 1_700_000_000_000 }) });
+  const ingestor = createWikipediaIngestor({ storage, config: corpusConfig, clock: createClock({ fixedTime: 1_700_000_000_000 }) });
   const privateIngestPage = (ingestor as unknown as {
     ingestPage(file: IngestedSourceFile, checkpoint: IngestionCheckpoint, episodeId: string): Promise<unknown>;
   }).ingestPage.bind(ingestor);

@@ -125,12 +125,12 @@
       ]
     },
     {
-      "conditionId": "deterministic_mouth",
+      "conditionId": "no_learned_mouth",
       "disabledComponents": [
         "learned-mouth"
       ],
       "environment": {
-        "SCCE_EVAL_CONDITION": "deterministic_mouth"
+        "SCCE_EVAL_CONDITION": "no_learned_mouth"
       },
       "cacheNamespace": "eval-template-mouth",
       "requiredTraceAssertions": [

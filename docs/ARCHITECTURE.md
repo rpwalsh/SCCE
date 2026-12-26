@@ -1,5 +1,7 @@
 # SCCE Architecture Map
 
+> As of 2026-12-16, revision `5fb7b3e`. Where this document and the code disagree, the code at the named revision wins.
+
 Status: implemented, benchmarked, and operational local cognitive runtime.
 This document maps the current source tree and production runtime.
 
@@ -269,16 +271,16 @@ The terminal creative policy is not a fabrication fallback. Empty connector, gra
 ```text
 packages/cli/src/index.ts
 -> packages/adapters-node/src/scce2/*
--> packages/adapters-node/src/scce2/scce2-to-v3-importer.ts
+-> packages/adapters-node/src/scce2/scce2-importer.ts
 -> PostgreSQL brain_import_lifecycle
 ```
 
 The SCCE2 bridge inspects loose shard directories and `.brain` bundles, records
 bounded hashes and checkpoints, distinguishes learned priors from direct evidence,
-and writes through the v3 storage contract. Learned priors can affect activation and
+and writes through the current storage contract. Learned priors can affect activation and
 language but cannot certify a factual answer.
 
-PostgreSQL schema version 35 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`).
+PostgreSQL schema version 47 is current (`POSTGRES_SCHEMA_VERSION`, `packages/kernel/src/storage.ts`). Do not hand-update this number: `node tools/repo-facts.mjs --write` regenerates [REPO_FACTS.md](REPO_FACTS.md) from the code and `pnpm facts:check` fails if this line drifts.
 Brain lifecycle states are `CREATED`,
 `IMPORTING`, `VALIDATING`, `READY`, `ACTIVE`, `STOPPED`, `FAILED`, `QUARANTINED`, and
 `INCOMPATIBLE`. Activation is transactional and READY-only. A partial unique index
@@ -447,7 +449,7 @@ Calibration, measured outcomes, and stated boundaries are in
 
 - `packages/cli`: local CLI.
 - `packages/server`: HTTP API and workbench server.
-- `packages/ui`: workbench model and surface code.
+- `packages/workbench`: browser workbench (served at `/workbench/`).
 - `packages/vscode`: local-loopback VS Code extension for readiness, ingest, questions,
   project/status workflows, reviewed patch application, and receipt verification.
 - `tools/scce-dev-mcp`: bounded local repository and trace inspection tools.

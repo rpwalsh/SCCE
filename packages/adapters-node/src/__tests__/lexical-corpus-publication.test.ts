@@ -81,7 +81,7 @@ it.each(["ud", "wordnet"])("publishes %s artifacts through the production metada
     logical: unknown[] = [], physical: Array<{ value: unknown; profileId?: string; sourceVersionId?: string; informationLabel: InformationLabel }> = [];
   const codec = () => createSourceArtifactMetadataCodec({ table: name => `"codec"."${name}"`,
     requireWritableInformationLabel: value => { if (!value) throw Error("fixture requires an explicit information label"); return value; },
-    informationAccessPredicate: () => ({ sql: "TRUE", params: [] }),
+    informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), internedInformationAccessPredicate: () => ({ sql: "TRUE", params: [] }),
     query: async <T>(_sql: string, params: unknown[] = []): Promise<T[]> => [...f.state().patterns.values()].flatMap(row => {
       const root = row.patternJson as Record<string, unknown>, compilation = root.compilation as Record<string, string> | undefined;
       const profile = f.state().profiles.get(row.profileId), owner = compilation?.sourceVersionId ? f.state().sources.get(compilation.sourceVersionId) : undefined;

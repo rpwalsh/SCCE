@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { InformationLabel } from "./types.js";
-import type { SegmentationModel } from "./unicode-segmentation-v2.js";
+import type { SegmentationModel } from "./segmentation-model.js";
 
 /**
  * Part B step 2: the key a durable per-language-cluster aggregate is scoped
@@ -11,7 +11,7 @@ import type { SegmentationModel } from "./unicode-segmentation-v2.js";
  * information-label isolation, corpus role, and the active brain/import
  * version a document was ingested under (so retiring or replacing an
  * import doesn't leave stale aggregate mass mixed with current data).
- * `languageCluster` is the script id `unicode-segmentation-v2.ts` already
+ * `languageCluster` is the script id `segmentation-model.ts` already
  * derives (`dominantScriptId`) -- the honest unit of clustering available
  * today; a real cross-script language-identification model is separate,
  * later work, not fabricated here.

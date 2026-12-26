@@ -153,7 +153,7 @@ it("looks up only normalized exact request frames, preserving evidence-only and 
   f.setFrames([row, { ...row, id: "generic", frameJson: { preview: "large unrelated source" } }]);
   expect(await f.runtime.requestSemanticFrames("  αλφα βήτα ")).toEqual([row]);
   expect(f.calls.frames).toEqual([{ requestSurface: "αλφα βήτα", limit: 128 }]);
-  expect(await f.runtime.requestSemanticFrames("αλφα βήτα", { residentOnly: true })).toEqual([row]);
+  expect(await f.runtime.requestSemanticFrames("αλφα βήτα")).toEqual([row]);
   expect(f.calls.frames).toHaveLength(1);
   expect(await f.runtime.requestSemanticFrames("αλφα\u2003βήτα")).toEqual([]);
 });

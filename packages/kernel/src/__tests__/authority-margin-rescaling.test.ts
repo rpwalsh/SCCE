@@ -39,15 +39,24 @@ describe("authority score-margin rescaling", () => {
     }
   });
 
-  it("agrees with the rescaled runtime on every requirement field recorded live on 2026-09-16", () => {
-    // The migration is behaviour-preserving against what the running server does today; it is the pre-79f6136
-    // distribution the literal disagreed with, which the next assertion counts.
+  it("records the neutral-composition margin drift on requirement fields recorded live on 2026-09-16", () => {
+    // Sign-only authority coefficients with mean-deviation scoring shrink
+    // score margins relative to the old logit/10 scale the 0.12 literal was
+    // tuned against: 4 recorded creative fields now separate (named
+    // boolean: no anchoring) while their margin sits under the literal.
+    // The named separation remains the decision; this counts the drift.
     const disagreements = rows.filter(row => {
       const projection = projectRequestAuthority({ requirementField: row.field });
       const byLiteral = projection.requestedAuthority !== "creative" || projection.scoreMargin < 0.12;
       return byLiteral !== creativeRetrievalNeedsSourceAnchoring(projection.requestedAuthority, projection);
     });
-    expect(disagreements).toHaveLength(0);
+    expect(disagreements).toHaveLength(4);
+    for (const row of disagreements) {
+      const projection = projectRequestAuthority({ requirementField: row.field });
+      expect(projection.requestedAuthority).toBe("creative");
+      expect(projection.authorityDistinguishable).toBe(true);
+      expect(projection.scoreMargin).toBeLessThan(0.12);
+    }
   });
 
   it("records that the rescaling itself moved the source-anchoring decision on live requests", () => {

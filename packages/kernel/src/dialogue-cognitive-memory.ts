@@ -1,44 +1,44 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import {
-  deriveDialogueCognitiveStateIdV2,
-  isDiscourseProvenanceBindingForReferentV2,
-  isDiscourseInterpretationAdjustmentV2,
-  type DiscourseProvenanceBindingV2,
-  type DialogueCognitiveStateV2,
-  type DiscourseBindingComponentsV2,
-  type DiscourseBindingV2,
-  type DiscourseReferentV2,
-  type DiscourseSlotBindingV2,
-  type DiscourseTemporalIntervalV2,
-  type DiscourseTopicV2
+  deriveDialogueCognitiveStateId,
+  isDiscourseProvenanceBindingForReferent,
+  isDiscourseInterpretationAdjustment,
+  type DiscourseProvenanceBinding,
+  type DialogueCognitiveState,
+  type DiscourseBindingComponents,
+  type DiscourseBinding,
+  type DiscourseReferent,
+  type DiscourseSlotBinding,
+  type DiscourseTemporalInterval,
+  type DiscourseTopic
 } from "./discourse-state.js";
 import { canonicalStringify, toJsonValue } from "./primitives.js";
 import type { DialogueMemoryStore, InteractionStateCompareAndSetResult, InteractionStateRecord } from "./storage.js";
 import type { Hasher } from "./types.js";
 
-export interface DialogueCognitiveMemoryV2 {
+export interface DialogueCognitiveMemory {
   persist(
-    state: DialogueCognitiveStateV2,
+    state: DialogueCognitiveState,
     createdAt: number,
-    expectedPreviousState: DialogueCognitiveStateV2 | null
+    expectedPreviousState: DialogueCognitiveState | null
   ): Promise<{ record: InteractionStateRecord; result: InteractionStateCompareAndSetResult }>;
-  latest(conversationId: string): Promise<DialogueCognitiveStateV2 | undefined>;
+  latest(conversationId: string): Promise<DialogueCognitiveState | undefined>;
 }
 
 /** Select the strongest validated state available to a live turn. Request metadata is a transport snapshot and
  * can be stale or caller-authored; it is only a cold-start fallback when neither durable nor resident state exists. */
-export function preferDialogueCognitiveStateV2(input: {
+export function preferDialogueCognitiveState(input: {
   conversationId: string;
-  metadataState?: DialogueCognitiveStateV2;
+  metadataState?: DialogueCognitiveState;
   /** The state read from the durable interaction-state head for this turn. */
-  durableState?: DialogueCognitiveStateV2;
-  residentState?: DialogueCognitiveStateV2;
+  durableState?: DialogueCognitiveState;
+  residentState?: DialogueCognitiveState;
   hasher: Hasher;
-}): DialogueCognitiveStateV2 | undefined {
-  const valid = (state: DialogueCognitiveStateV2 | undefined): state is DialogueCognitiveStateV2 => state !== undefined
+}): DialogueCognitiveState | undefined {
+  const valid = (state: DialogueCognitiveState | undefined): state is DialogueCognitiveState => state !== undefined
     && state.conversationId === input.conversationId
-    && isDialogueCognitiveStateV2(state, input.hasher);
+    && isDialogueCognitiveState(state, input.hasher);
   // Durable state is the authority for cognitive continuity. The resident
   // copy was itself admitted from that store or by a successful compare-and-
   // set in this process. A transport snapshot has no authority to outrank
@@ -48,13 +48,13 @@ export function preferDialogueCognitiveStateV2(input: {
   return valid(input.metadataState) ? input.metadataState : undefined;
 }
 
-const DIALOGUE_STATE_SCHEMA_V2 = "scce.dialogue_cognitive_state.v2";
+const DIALOGUE_STATE_SCHEMA = "scce.dialogue_cognitive_state.v2";
 
-export function createDialogueCognitiveMemoryV2(input: {
+export function createDialogueCognitiveMemory(input: {
   store: Pick<DialogueMemoryStore, "compareAndPutInteractionState" | "listInteractionStates">;
   hasher: Hasher;
   readLimit?: number;
-}): DialogueCognitiveMemoryV2 {
+}): DialogueCognitiveMemory {
   const readLimit = Math.max(1, Math.min(256, Math.floor(input.readLimit ?? 256)));
   return {
     async persist(state, createdAt, expectedPreviousState) {
@@ -62,9 +62,9 @@ export function createDialogueCognitiveMemoryV2(input: {
         expectedPreviousState.conversationId !== state.conversationId
         || expectedPreviousState.turnIndex >= state.turnIndex
       )) throw new Error("dialogue cognitive state predecessor is not monotonic");
-      const record = dialogueCognitiveStateInteractionRecordV2({ state, createdAt, hasher: input.hasher });
+      const record = dialogueCognitiveStateInteractionRecord({ state, createdAt, hasher: input.hasher });
       const result = await input.store.compareAndPutInteractionState(record, {
-        stateSchema: DIALOGUE_STATE_SCHEMA_V2,
+        stateSchema: DIALOGUE_STATE_SCHEMA,
         expectedStateId: expectedPreviousState?.id ?? null,
         expectedTurnIndex: expectedPreviousState?.turnIndex ?? null,
         nextStateId: state.id,
@@ -75,33 +75,33 @@ export function createDialogueCognitiveMemoryV2(input: {
     async latest(conversationId) {
       if (!nonemptyId(conversationId)) return undefined;
       // The head the compare-and-set keeps, read alone first: validating the newest 256 states moved 294 MB per turn.
-      return newestValidState(await input.store.listInteractionStates({ conversationId, headSchema: DIALOGUE_STATE_SCHEMA_V2, limit: 1 }), conversationId, input.hasher)
+      return newestValidState(await input.store.listInteractionStates({ conversationId, headSchema: DIALOGUE_STATE_SCHEMA, limit: 1 }), conversationId, input.hasher)
         ?? newestValidState(await input.store.listInteractionStates({ conversationId, limit: readLimit }), conversationId, input.hasher);
     }
   };
 }
 
 /** The valid state with the highest turn index, then the newest, then the greatest id. Pure. */
-function newestValidState(records: readonly InteractionStateRecord[], conversationId: string, hasher: Hasher): DialogueCognitiveStateV2 | undefined {
+function newestValidState(records: readonly InteractionStateRecord[], conversationId: string, hasher: Hasher): DialogueCognitiveState | undefined {
   return records
-    .map(record => ({ record, state: dialogueCognitiveStateFromInteractionRecordV2(record, hasher) }))
-    .filter((row): row is { record: InteractionStateRecord; state: DialogueCognitiveStateV2 } => (
+    .map(record => ({ record, state: dialogueCognitiveStateFromInteractionRecord(record, hasher) }))
+    .filter((row): row is { record: InteractionStateRecord; state: DialogueCognitiveState } => (
       row.state?.conversationId === conversationId
     ))
     .sort((left, right) => (
       right.state.turnIndex - left.state.turnIndex
       || right.record.createdAt - left.record.createdAt
-      || compareCodePoints(right.record.id, left.record.id)
+      || compareCodeUnits(right.record.id, left.record.id)
     ))[0]?.state;
 }
 
-export function dialogueCognitiveStateInteractionRecordV2(input: {
-  state: DialogueCognitiveStateV2;
+export function dialogueCognitiveStateInteractionRecord(input: {
+  state: DialogueCognitiveState;
   createdAt: number;
   hasher: Hasher;
 }): InteractionStateRecord {
-  if (!isDialogueCognitiveStateV2(input.state, input.hasher)) {
-    throw new Error("invalid dialogue cognitive state v2");
+  if (!isDialogueCognitiveState(input.state, input.hasher)) {
+    throw new Error("invalid dialogue cognitive state");
   }
   if (!Number.isFinite(input.createdAt) || input.createdAt < 0) {
     throw new Error("invalid dialogue cognitive state timestamp");
@@ -120,12 +120,12 @@ export function dialogueCognitiveStateInteractionRecordV2(input: {
   };
 }
 
-export function dialogueCognitiveStateFromInteractionRecordV2(
+export function dialogueCognitiveStateFromInteractionRecord(
   record: InteractionStateRecord,
   hasher: Hasher
-): DialogueCognitiveStateV2 | undefined {
+): DialogueCognitiveState | undefined {
   if (!Number.isFinite(record.createdAt) || record.createdAt < 0) return undefined;
-  if (!isDialogueCognitiveStateV2(record.stateJson, hasher)) return undefined;
+  if (!isDialogueCognitiveState(record.stateJson, hasher)) return undefined;
   const state = record.stateJson;
   if (record.conversationId !== state.conversationId || record.turnId !== state.turnId) return undefined;
   if (record.id !== interactionRecordId(state, hasher)) return undefined;
@@ -134,7 +134,7 @@ export function dialogueCognitiveStateFromInteractionRecordV2(
   return state;
 }
 
-export function isDialogueCognitiveStateV2(value: unknown, hasher?: Hasher): value is DialogueCognitiveStateV2 {
+export function isDialogueCognitiveState(value: unknown, hasher?: Hasher): value is DialogueCognitiveState {
   const state = objectRecord(value);
   if (!state
     || state.schema !== "scce.dialogue_cognitive_state.v2"
@@ -152,20 +152,20 @@ export function isDialogueCognitiveStateV2(value: unknown, hasher?: Hasher): val
     || !stringIdArray(state.correctionIds)
     || !stringIdArray(state.historyDigestIds)
     || !Array.isArray(state.referents)
-    || !state.referents.every(isDiscourseReferentV2)
+    || !state.referents.every(isDiscourseReferent)
     || !Array.isArray(state.topics)
-    || !state.topics.every(isDiscourseTopicV2)
+    || !state.topics.every(isDiscourseTopic)
     || !Array.isArray(state.bindings)
-    || !state.bindings.every(isDiscourseBindingV2)
+    || !state.bindings.every(isDiscourseBinding)
     || state.interpretationAdjustments !== undefined
       && (!Array.isArray(state.interpretationAdjustments)
-        || !state.interpretationAdjustments.every(adjustment => isDiscourseInterpretationAdjustmentV2(adjustment)))) return false;
+        || !state.interpretationAdjustments.every(adjustment => isDiscourseInterpretationAdjustment(adjustment)))) return false;
 
-  const referents = state.referents as unknown as DiscourseReferentV2[];
-  const topics = state.topics as unknown as DiscourseTopicV2[];
-  const bindings = state.bindings as unknown as DiscourseBindingV2[];
+  const referents = state.referents as unknown as DiscourseReferent[];
+  const topics = state.topics as unknown as DiscourseTopic[];
+  const bindings = state.bindings as unknown as DiscourseBinding[];
   if (!uniqueIds(referents) || !uniqueIds(topics) || !uniqueIds(bindings)) return false;
-  if (String(state.id) !== deriveDialogueCognitiveStateIdV2(state as unknown as DialogueCognitiveStateV2, hasher)) return false;
+  if (String(state.id) !== deriveDialogueCognitiveStateId(state as unknown as DialogueCognitiveState, hasher)) return false;
   const referentIds = new Set(referents.map(item => item.id));
   const topicIds = new Set(topics.map(item => item.id));
   const referentById = new Map(referents.map(item => [item.id, item]));
@@ -194,7 +194,7 @@ export function isDialogueCognitiveStateV2(value: unknown, hasher?: Hasher): val
         provenance.observationId !== state.observationId
         || provenance.mentionId !== binding.mentionId
         || provenance.referentId !== binding.referentId
-        || !isDiscourseProvenanceBindingForReferentV2(provenance, referent, hasher)
+        || !isDiscourseProvenanceBindingForReferent(provenance, referent, hasher)
       ))
       || binding.admitted && (!binding.provenanceBindings.length
         || binding.components.graphRouteCoherence <= 0
@@ -213,7 +213,7 @@ export function isDialogueCognitiveStateV2(value: unknown, hasher?: Hasher): val
   return true;
 }
 
-function isDiscourseReferentV2(value: unknown): value is DiscourseReferentV2 {
+function isDiscourseReferent(value: unknown): value is DiscourseReferent {
   const item = objectRecord(value);
   return Boolean(item
     && item.schema === "scce.discourse_referent.v2"
@@ -240,7 +240,7 @@ function isDiscourseReferentV2(value: unknown): value is DiscourseReferentV2 {
     && nonemptyId(item.authorityClassId));
 }
 
-function isDiscourseTopicV2(value: unknown): value is DiscourseTopicV2 {
+function isDiscourseTopic(value: unknown): value is DiscourseTopic {
   const item = objectRecord(value);
   return Boolean(item
     && item.schema === "scce.discourse_topic.v2"
@@ -256,7 +256,7 @@ function isDiscourseTopicV2(value: unknown): value is DiscourseTopicV2 {
     && nonnegativeInteger(item.lastTurnIndex));
 }
 
-function isDiscourseBindingV2(value: unknown): value is DiscourseBindingV2 {
+function isDiscourseBinding(value: unknown): value is DiscourseBinding {
   const item = objectRecord(value);
   return Boolean(item
     && item.schema === "scce.discourse_binding.v2"
@@ -286,7 +286,7 @@ function isDiscourseBindingV2(value: unknown): value is DiscourseBindingV2 {
     }));
 }
 
-function isProvenanceBinding(value: unknown): value is DiscourseProvenanceBindingV2 {
+function isProvenanceBinding(value: unknown): value is DiscourseProvenanceBinding {
   const item = objectRecord(value);
   return Boolean(item
     && item.schema === "scce.discourse_provenance_binding.v2"
@@ -302,7 +302,7 @@ function isProvenanceBinding(value: unknown): value is DiscourseProvenanceBindin
     && stringIdArray(item.contradictionIds));
 }
 
-function isBindingComponents(value: unknown): value is DiscourseBindingComponentsV2 {
+function isBindingComponents(value: unknown): value is DiscourseBindingComponents {
   const item = objectRecord(value);
   return Boolean(item && [
     "recency",
@@ -320,7 +320,7 @@ function isBindingComponents(value: unknown): value is DiscourseBindingComponent
   ].every(key => unitMass(item[key])));
 }
 
-function isSlotBinding(value: unknown): value is DiscourseSlotBindingV2 {
+function isSlotBinding(value: unknown): value is DiscourseSlotBinding {
   const item = objectRecord(value);
   return Boolean(item
     && nonemptyId(item.slotId)
@@ -329,7 +329,7 @@ function isSlotBinding(value: unknown): value is DiscourseSlotBindingV2 {
     && stringIdArray(item.evidenceIds));
 }
 
-function isTemporalInterval(value: unknown): value is DiscourseTemporalIntervalV2 {
+function isTemporalInterval(value: unknown): value is DiscourseTemporalInterval {
   const item = objectRecord(value);
   return Boolean(item
     && finiteNumber(item.validFrom)
@@ -337,11 +337,11 @@ function isTemporalInterval(value: unknown): value is DiscourseTemporalIntervalV
     && (item.validTo === undefined || Number(item.validTo) >= Number(item.validFrom)));
 }
 
-function interactionRecordId(state: DialogueCognitiveStateV2, hasher: Hasher): string {
+function interactionRecordId(state: DialogueCognitiveState, hasher: Hasher): string {
   return `interaction.discourse.v2.${hasher.digestHex(canonicalStringify(state)).slice(0, 40)}`;
 }
 
-function dialogueStateFeatureRefs(state: DialogueCognitiveStateV2): string[] {
+function dialogueStateFeatureRefs(state: DialogueCognitiveState): string[] {
   return canonicalIds([
     ...state.activeTopicIds,
     ...state.openSlotIds,
@@ -355,7 +355,7 @@ function dialogueStateFeatureRefs(state: DialogueCognitiveStateV2): string[] {
   ]);
 }
 
-function dialogueStateSignalRefs(state: DialogueCognitiveStateV2): string[] {
+function dialogueStateSignalRefs(state: DialogueCognitiveState): string[] {
   return canonicalIds([
     ...state.bindings.map(item => item.id),
     ...state.bindings.flatMap(item => item.provenanceBindings.flatMap(binding => [
@@ -390,7 +390,7 @@ function unitMass(value: unknown): value is number {
   return finiteNumber(value) && value >= 0 && value <= 1;
 }
 
-function contradictionCoherent(referent: DiscourseReferentV2): boolean {
+function contradictionCoherent(referent: DiscourseReferent): boolean {
   return referent.contradictionIds.length === 0
     ? referent.contradictionMass === 0
     : referent.contradictionMass > 0;
@@ -401,10 +401,10 @@ function nonnegativeInteger(value: unknown): value is number {
 }
 
 function canonicalIds(values: readonly string[]): string[] {
-  return [...new Set(values.filter(nonemptyId))].sort(compareCodePoints);
+  return [...new Set(values.filter(nonemptyId))].sort(compareCodeUnits);
 }
 
-function compareCodePoints(left: string, right: string): number {
+function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 

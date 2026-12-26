@@ -11,11 +11,11 @@ import {
 /**
  * The turn requirement model calibrates itself from its own turns instead of shipping empty forever.
  *
- * `DEFAULT_TURN_REQUIREMENT_MODEL` is an uncalibrated bootstrap whose `activationWeights` are `{}`, and nothing ever
- * supplied a learned one. With no learned frame activating, every dimension of every request resolved to its -1.4
- * intercept -- sigmoid(-1.4) = 0.198 -- which sits below every gate the cognitive draft producers use (0.5, 0.55).
- * The consequence was not a poor estimate but a dead subsystem: no request in the system's history could reach a
- * reasoning lane, and no amount of ingestion or training would ever change that, because nothing was learning here.
+ * `DEFAULT_TURN_REQUIREMENT_MODEL` ships with empty `activationWeights`, and nothing ever supplied a learned one.
+ * Its intercept is now neutral (0, reading 0.5); the previous hand-set -1.4 intercept (reading sigmoid(-1.4) =
+ * 0.19782) sat below every gate the cognitive draft producers use (0.5, 0.55), so no request without a learned
+ * frame could reach a reasoning lane and no amount of ingestion would ever change that, because nothing was
+ * learning here.
  *
  * The supervision is structural and already computed. A request's distinct corpus subjects, its explicit
  * requirements and its code signal say what the turn demanded, independently of any learned activation. Those are
@@ -26,7 +26,9 @@ import {
  * Deliberately online and per-activation rather than a batch fit: there is no offline corpus of labelled requests to
  * fit against, the labels arrive one turn at a time, and a turn may not spend a database round trip on training
  * (the runtime's own latency contract). Weights are bounded and decay toward zero so a rare activation cannot
- * dominate, and the intercepts are never touched -- they are the prior this corrects against, not a parameter.
+ * dominate, and the intercepts are never touched -- they are the neutral prior this corrects against, not a
+ * parameter. For the same reason the stored-state loader below drops persisted intercepts: they were never
+ * fitted, so a stored -1.4 is bootstrap residue, not learned state.
  */
 
 export const TURN_REQUIREMENT_CALIBRATION = {
@@ -115,20 +117,55 @@ export function calibrateTurnRequirementModel(
   };
 }
 
-/** The model a runtime should start from: the stored one when it exists, the bootstrap when it does not. Pure. */
+/**
+ * The model a runtime should start from: the stored one when it exists and
+ * is sane, the bootstrap when it does not. Pure.
+ *
+ * Stored state is untrusted input on the shipping path: a corrupt or
+ * hand-edited model row with NaN/huge weights would poison every turn's
+ * routing. Weights are kept only when finite, clamped to the same ceiling
+ * learning enforces, capped per dimension, and reliability is derived from
+ * whether any weight survived -- a stored "calibrated" label with no
+ * weights is a bootstrap wearing a badge.
+ */
 export function turnRequirementModelFromState(stored: unknown): TurnRequirementCoefficientModel {
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) return DEFAULT_TURN_REQUIREMENT_MODEL;
   const candidate = stored as Partial<TurnRequirementCoefficientModel>;
   if (candidate.schema !== DEFAULT_TURN_REQUIREMENT_MODEL.schema) return DEFAULT_TURN_REQUIREMENT_MODEL;
   if (!candidate.intercepts || typeof candidate.intercepts !== "object") return DEFAULT_TURN_REQUIREMENT_MODEL;
+  // Persisted intercepts are dropped, not merged: online calibration never
+  // updates them, so any stored value is the old hand-set bootstrap prior.
+  const intercepts: TurnRequirementCoefficientModel["intercepts"] = { ...DEFAULT_TURN_REQUIREMENT_MODEL.intercepts };
+  const activationWeights: Record<string, Record<string, number>> = {};
+  const storedWeights = candidate.activationWeights && typeof candidate.activationWeights === "object"
+    ? candidate.activationWeights
+    : {};
+  for (const dimension of TURN_REQUIREMENT_DIMENSIONS) {
+    const row = storedWeights[dimension];
+    if (!row || typeof row !== "object") continue;
+    const kept: Record<string, number> = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (Object.keys(kept).length >= 4096) break;
+      if (typeof value !== "number" || !Number.isFinite(value)) continue;
+      const bounded = clampWeight(value);
+      if (Math.abs(bounded) >= TURN_REQUIREMENT_CALIBRATION.minimumRetainedWeight) kept[key] = bounded;
+    }
+    if (Object.keys(kept).length) activationWeights[dimension] = kept;
+  }
+  const weightCount = Object.values(activationWeights).reduce((sum, row) => sum + Object.keys(row).length, 0);
   return {
-    ...DEFAULT_TURN_REQUIREMENT_MODEL,
-    ...candidate,
-    intercepts: { ...DEFAULT_TURN_REQUIREMENT_MODEL.intercepts, ...candidate.intercepts },
-    activationWeights: candidate.activationWeights && typeof candidate.activationWeights === "object"
-      ? candidate.activationWeights
-      : {}
-  } as TurnRequirementCoefficientModel;
+    schema: DEFAULT_TURN_REQUIREMENT_MODEL.schema,
+    id: typeof candidate.id === "string" && candidate.id ? candidate.id : DEFAULT_TURN_REQUIREMENT_MODEL.id,
+    version: Number.isSafeInteger(candidate.version) && (candidate.version ?? 0) > 0
+      ? candidate.version!
+      : DEFAULT_TURN_REQUIREMENT_MODEL.version,
+    reliability: weightCount > 0 ? "calibrated" : "uncalibrated_bootstrap",
+    intercepts,
+    activationWeights,
+    ...(typeof candidate.minimumFeatureContribution === "number" && Number.isFinite(candidate.minimumFeatureContribution)
+      ? { minimumFeatureContribution: Math.max(0, Math.min(1, candidate.minimumFeatureContribution)) }
+      : {})
+  };
 }
 
 /** How many weights the model carries, for reporting whether calibration is actually happening. Pure. */

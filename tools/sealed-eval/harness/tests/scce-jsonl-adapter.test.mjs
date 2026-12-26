@@ -87,10 +87,10 @@ test("question mapping passes conversation identity but never gold or protected 
   assert.equal(owner.metadata.turnIndex, 2);
   assert.equal("gold" in owner.metadata, false);
   assert.equal("protectedMetadata" in owner.metadata, false);
-  assert.equal(owner.metadata.runtime.deadline.budgetMs, 10_000);
+  assert.equal("deadline" in owner.metadata.runtime, false);
 });
 
-test("question turn budget is bounded and gold remains outside the owner input", () => {
+test("question time limit is validated as harness data and gold remains outside the owner input", () => {
   const question = {
     schemaVersion: "1.0",
     questionId: "q-30s",
@@ -102,7 +102,7 @@ test("question turn budget is bounded and gold remains outside the owner input",
   const context = { runId: "run-1", condition: { conditionId: "full", configHash: "hash", cacheNamespace: "namespace" } };
   const owner = ownerInputForEvaluationQuestion(question, context);
 
-  assert.equal(owner.metadata.runtime.deadline.budgetMs, 30_000);
+  assert.equal("deadline" in owner.metadata.runtime, false);
   assert.equal("gold" in owner.metadata, false);
   assert.throws(() => ownerInputForEvaluationQuestion({ ...question, timeLimitMs: 0 }, context), /timeLimitMs must be an integer/u);
   assert.throws(() => ownerInputForEvaluationQuestion({ ...question, timeLimitMs: 30_001 }, context), /timeLimitMs must be an integer/u);

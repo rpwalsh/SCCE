@@ -79,20 +79,21 @@ export function createProofCalculus(options: { hasher: Hasher }) {
         supporting: supportCandidates,
         contradictions: contradictionCandidates
       });
-      const weightedSupport = clamp01(semiring.evidenceMass.belief * 0.7 + input.field.alphaTrace.surfaces.pressure * 0.18 + mean(input.field.causalMass.slice(0, 8).map(item => item.mass)) * 0.12);
-      const preliminarySupport = clamp01(Math.max(weightedSupport, semiring.netAdmissibility * 0.9));
-      const weightedContradiction = clamp01(semiring.evidenceMass.contradictionRatio + input.field.alphaTrace.contradictionMass * 0.45 + input.field.alphaTrace.surfaces.risk * 0.1);
-      const preliminaryContradiction = clamp01(Math.max(weightedContradiction, semiring.maxMinContradiction));
+      // Neutral composition: support is the source-dependent evidence
+      // belief and contradiction the larger of the contradiction ratio and
+      // max-min contradiction. The previous blends (0.7*belief +
+      // 0.18*alphaPressure + 0.12*causalMass, contradiction + 0.45*alpha
+      // contradictionMass + 0.1*risk, then 0.84/0.16 max-flow and
+      // 0.42*Potts / 0.18*Kirchhoff floors below) were hand-set and never
+      // fitted; the operators remain reported in scores.proofOperators.
+      const preliminarySupport = clamp01(semiring.evidenceMass.belief);
+      const preliminaryContradiction = clamp01(Math.max(semiring.evidenceMass.contradictionRatio, semiring.maxMinContradiction));
       const faithfulnessLcb = hoeffdingLcb(supporting.map(item => item.faithfulness), 0.05);
       const cover = causalMinimumCoverCoding({ claimFeatures: input.claim.features, evidence: supporting.map(item => item.span), maxEvidence: 8 });
       const preliminaryGraph = graph(input.claim, supporting, contradictions, input.field, []);
       const proofOperators = proofOperatorSummary(preliminaryGraph, String(input.claim.id));
-      const support = clamp01(preliminarySupport * 0.84 + proofOperators.flow.normalizedFlowRatio * 0.16);
-      const contradiction = clamp01(Math.max(
-        preliminaryContradiction,
-        proofOperators.consistency.contradictionPressure * 0.42,
-        proofOperators.kirchhoff.totalImbalance * 0.18
-      ));
+      const support = preliminarySupport;
+      const contradiction = preliminaryContradiction;
       const supportAssessment = assessStabilityAdjustedSupport({
         supportSamples: supporting.map(item => item.faithfulness),
         projectedSupport: support,
@@ -219,7 +220,9 @@ function witness(claim: Claim, span: EvidenceSpan, nodes: GraphNode[], nodeMass:
   const contradiction = clamp01(polarityContradiction);
   const provenance = provenanceScore(span);
   const transformScore = mean(transforms.map(transform => transform.confidence));
-  const support = clamp01(calibrated("calculus.witness_coverage_weight") * coverage + calibrated("calculus.witness_vector_weight") * vector + calibrated("calculus.witness_field_mass_weight") * field + calibrated("calculus.witness_faithfulness_weight") * faithfulness + calibrated("calculus.witness_provenance_weight") * provenance + calibrated("calculus.witness_transform_weight") * transformScore - calibrated("calculus.witness_contradiction_penalty") * contradiction);
+  // Equal-weight witness support (was calculus.witness_* weights
+  // 0.22/0.15/0.18/0.20/0.15/0.10 - 0.40*contradiction, never fitted).
+  const support = clamp01(mean([coverage, vector, field, faithfulness, provenance, transformScore]) - contradiction);
   const radius = Math.sqrt(Math.log(20) / (2 * Math.max(1, transforms.length + supportNodes.length + 1)));
   return {
     span,
@@ -418,7 +421,12 @@ function forceFrom(support: number, contradiction: number, lcb: number, independ
   if (support >= calibrated("calculus.force_observed_support_floor") && lcb >= calibrated("calculus.force_observed_lcb_floor")) return "observed";
   if (support >= calibrated("calculus.force_inferred_support_floor")) return "inferred";
   if (support >= calibrated("calculus.force_conjectured_support_floor")) return "conjectured";
-  return "invented";
+  // Bottom rung: the claim was CHECKED against evidence and support came
+  // back near zero. That is "unknown", not "invented" -- "invented" is
+  // reserved for claims whose basis is actual invention (candidate claim
+  // bases, invention-planner constructs). A certified proof pipeline must
+  // never label its own checked result "invented".
+  return "unknown";
 }
 
 function boundaryReasons(input: {
@@ -442,7 +450,6 @@ function boundaryReasons(input: {
   if (!input.supportAssessmentAccepted) out.push("stability-adjusted-support-rejected");
   if (input.cover < 0.5) out.push("causal-minimum-cover-incomplete");
   if (input.contradiction > calibrated("calculus.contradiction_pressure_floor")) out.push("contradiction-pressure");
-  if (input.force === "invented") out.push("creative-or-structural-invention-not-proof");
   if (input.support < 0.12) out.push("low-causal-mass");
   if (input.leakage > 0.5) out.push("bonded-leakage");
   return out;

@@ -22,8 +22,6 @@ import { bindSourceRequestEditResponse, learnedSourceRequestEditForText } from "
 import { candidateIsVerifiedBoundValue, candidateSurvivesRealizationContract, compileRealizationContract, resolveRequestValueBinding, semanticAnswerConstructFacts } from "./semantic-answer-construct.js";
 import { inspectLearnedRequestOmittedSlot, sourceConstructionRequestPropositionMatches, sourceConstructionRequestValueResolver } from "./source-construction-request-binding.js";
 import { learnedEntitySurfacesFromLanguageMemory, namedSubjectAnchors } from "./kernel-answer-primitives.js";
-import { createPfaceEstimator } from "./causal-estimation.js";
-import { createCcrEngine } from "./ccr.js";
 import { cognitiveProposalComparisonReceipt, planCognitiveProposals, type CognitiveActionPlan } from "./cognitive-planner.js";
 import { createConnectorGovernance } from "./connector-governance.js";
 import { createConstructSubstratePlanner } from "./construct-substrate.js";
@@ -45,7 +43,6 @@ import {
   type TranslationCorrectionPrior
 } from "./translation-correction-engine.js";
 import { compileCreativeRequestFrameFromCompatibilityModels, creativeRequestSourcePrerequisites, type CreativeRequestFrame } from "./creative-event-compatibility.js";
-import { createCounterfactualCognition } from "./counterfactual-cognition.js";
 import { compileCounterclaimSearchIntent, realizeCounterclaimSearchIntent } from "./counterclaim-search.js";
 import { traceEvent } from "./debug/trace.js";
 import { DEFAULT_USER_STYLE_PROFILE, dialogueTargetProfileId, updateDialogueState } from "./dialogue-pragmatics.js";
@@ -60,20 +57,17 @@ import {
 } from "./request-communicative-act.js";
 import { dialogueInterpretationAdjustmentsForConversation, styleProfileFromTargetProfilePatterns } from "./dialogue-learning.js";
 import {
-  createDiscoursePlanningHandoffV2,
-  resolveDiscourseStateV2,
+  createDiscoursePlanningHandoff,
   discourseObjectStateFromMetadata
 } from "./discourse-state.js";
-import { createDialogueCognitiveMemoryV2, isDialogueCognitiveStateV2, preferDialogueCognitiveStateV2 } from "./dialogue-cognitive-memory.js";
+import { createDialogueCognitiveMemory, isDialogueCognitiveState, preferDialogueCognitiveState } from "./dialogue-cognitive-memory.js";
 import { createConversationPlanMemory } from "./conversation-plan-memory.js";
-import { projectProofBearingDialogueTurnV2 } from "./dialogue-cognitive-shadow.js";
 import { createSemanticEntailmentEngine } from "./entailment.js";
 import { consolidateEpisode } from "./episodic-memory-consolidation.js";
 import { EVALUATION_COMPONENT_IDS, disabledComponentsForCondition, type EvaluationComponentId } from "./evaluation-flags.js";
 import {
   createAblatedSupportEntailment,
   disabledLearnedSemanticRetrieval,
-  emptyCcrResult,
   emptyPowerWalkResult,
   emptySemanticProofResult,
   emptySurfaceLanguageMemory,
@@ -115,6 +109,7 @@ import { calibrated } from "./calibrations/prod-calibrations.js";
 import {
   mergeCorrectionRules,
   pcaForceForMouthSurface,
+  proofPostureFromMetadata,
   registerIdFromMetadata,
   repoFilesFromMetadata,
   requiresExplicitApproval,
@@ -140,6 +135,8 @@ import {
   assistantForceFromLocalEvidenceAudit,
   evidenceBatchFromSlice,
   bindSelectedEvidenceToEntailment,
+  compareEvidenceCoverageShape,
+  evidenceCoverageShape,
   evidenceForRequest,
   evidenceWithGraphPreviewWindows,
   graphFilteredToEvidence,
@@ -155,6 +152,7 @@ import {
   evidenceTitledForRequestSubject,
   isUnparsedMarkupText,
   learnedRequestScaffoldingUnits,
+  sourceBodyAnswersRequest,
   spanContainsRequestNearDuplicateSentence,
   temporalCounterexampleExpected,
   temporalConceptTitledEvidence
@@ -162,11 +160,12 @@ import {
 import { localeFromMetadata } from "./localization.js";
 import {
   DEFAULT_FACTUAL_SURFACE_EXTENT,
-  createDeterministicMouth,
   createMouth,
+  unavailableSpokenOutput,
   surfaceCarriesInternalFeatureKeys,
   withSurfaceContract,
   selectedConversationPlanForOutput,
+  type ProofPosture,
   type SpeakInput,
   type SpokenOutput
 } from "./mouth.js";
@@ -182,6 +181,7 @@ import { collapseSurfaceWhitespace, splitSurfaceSentences, surfaceUnits, tidySur
 import { createEmissionEngine, createProgramGraphBuilder, createValidationGraphBuilder } from "./program.js";
 import { createProofCarryingAnswer } from "./proof-carrying-answer.js";
 import { repoCognitionForTurn } from "./repo-cognition.js";
+import { RepoMapCache } from "./repo-map-cache.js";
 import { deriveClosedClassWords, requestClosedClassWords as requestClosedClassWordsFor } from "./closed-class-words.js";
 import { primeFreeFormLexicon } from "./free-form-lexicon.js";
 import { primeLearnedAnswerUnitForms } from "./learned-answer-unit-forms.js";
@@ -221,7 +221,7 @@ import {
 import { hybridRecall } from "./retrieval.js";
 import { captureResourceUsageSnapshot, measureResourceUsageDelta } from "./resource-usage-accounting.js";
 import { createRuntimeAcquisition } from "./runtime-acquisition.js";
-import { admissionTierDiagnostics, answerCoversRequest, localEvidenceAnswerIsQuotationRecall, preferredLocalEvidenceAnswer, requestContentEvidenceUnits, sourceEvidenceAnchorsForRequest } from "./local-evidence-runtime.js";
+import { answerCoversRequest, localEvidenceAnswerIsQuotationRecall, preferredLocalEvidenceAnswer, requestContentEvidenceUnits, sourceEvidenceAnchorsForRequest } from "./local-evidence-runtime.js";
 import { normalizePriorKey, splitPriorUnits } from "./kernel-answer-primitives.js";
 import { codeLanguageForRequirementState, codeRequestObservedRequirements, codeRequestRequirements, codeRequestSignal, typedProgramBehaviorFromMetadata } from "./code-request.js";
 import {programValidationApprovalInput} from "./program-validation-approval.js";
@@ -229,8 +229,6 @@ import {readWorkspaceOwnedProgramContracts} from "./workspace-code-contracts.js"
 import { codeIntentFromDocumentation, sourceOwnedProgramBehaviorFromDocumentation, projectSourceOwnedProgramBehavior } from "./code-intent.js";
 import { runGraphRefinement } from "./graph-refinement.js";
 import { decideRuntimeCoherence } from "./runtime-coherence.js";
-import { executableRuntimeDeadlineFromMetadata, type RuntimeDeadlineDecision } from "./runtime-deadline.js";
-import { estimateAlignmentCostMs, estimateKneserNeyGenerationCostMs, estimateRetrievalCostMs } from "./runtime-cost-estimate.js";
 import { expandAdmissibleCommunity } from "./admissible-community-expansion.js";
 import { assessClaimSupport } from "./support-assessment.js";
 import { proofPathSemiring } from "./equation-operators.js";
@@ -241,13 +239,12 @@ import { subjectTemporalComparison } from "./temporal-subject-comparison.js";
 import type { EvidenceId, GraphEdge, GraphNode, NodeId, RequestedAuthority } from "./types.js";
 import { createRuntimeGraphRetrieval, discourseEvidenceAdmissionForRequest, isControlCorpusSpan } from "./runtime-graph-retrieval.js";
 import { isCodeEvidenceSpan, retrievalBinding, retrievalBindingSupports } from "./retrieval-binding.js";
-import { updateFtrlFromTurnOutcome } from "./sparse-ranking-outcome.js";
 import { createRuntimeMemoryControl } from "./runtime-memory-control.js";
 import type { RuntimeReplanMotion } from "./runtime-motion.js";
 import {
   RUNTIME_TERMINAL_INVENTION_POLICY_ID,
   explicitRuntimeDiagnosticRequest,
-  fastRuntimeBudgetRequested,
+  insufficientSupportSpeechRefused,
   metadataWithRuntimeReplanMotion,
   previousDialogueStateFromMetadata,
   priorRejectedHypothesesFromCandidates,
@@ -345,18 +342,20 @@ import type {
 } from "./types.js";
 import { invokeRuntimeCapability } from "./capability-runtime.js";
 import { executeBoundCapability } from "./bound-capability-runtime.js";
+import { executePlannedCapabilityCalls } from "./capability-plan-executor.js";
 import { programTaskArtifactsBound } from "./program-runtime.js";
 import { capabilityBindingForRequest } from "./capability-construction.js";
 import { assembleTurnConstruct } from "./turn-construct-assembly.js";
 import { runExactComputationTurn } from "./turn-exact-computation.js";
 import {
-  applyDialogueInterpretationAdjustmentsV2,
+  applyDialogueInterpretationAdjustments,
   conversationTurnSurfacesFromMetadata,
   dialogueInterpretationAdjustmentsFromMetadata,
   preferredDialogueEvidenceForAdjustments,
-  preselectionReferentProofEvidenceIdsV2,
-  typedDialoguePreselectionV2,
-  typedDialogueTurnContextV2
+  preselectionReferentProofEvidenceIds,
+  resolveTurnDiscourseState,
+  typedDialoguePreselection,
+  typedDialogueTurnContext
 } from "./turn-dialogue-preselection.js";
 import {
   learnedSurfaceRealizesNothing,
@@ -365,12 +364,13 @@ import {
 } from "./turn-realization-contract.js";
 
 export {
-  applyDialogueInterpretationAdjustmentsV2,
+  applyDialogueInterpretationAdjustments,
   conversationTurnSurfacesFromMetadata,
   dialogueInterpretationAdjustmentsFromMetadata,
-  preselectionReferentProofEvidenceIdsV2,
-  typedDialoguePreselectionV2,
-  typedDialogueTurnContextV2
+  preselectionReferentProofEvidenceIds,
+  resolveTurnDiscourseState,
+  typedDialoguePreselection,
+  typedDialogueTurnContext
 } from "./turn-dialogue-preselection.js";
 export {
   learnedSurfaceConsultsSourceBound,
@@ -500,6 +500,8 @@ export function createProductionTurnRuntime(options: {
   policy: PolicyProfile;
   failures: string[];
   turnProofEvidenceLimit: number;
+  /** Deployment-default proof posture; a turn's metadata `proofPosture` overrides it. Absent means generative. */
+  defaultProofPosture?: ProofPosture;
   clock: ReturnType<typeof createClock>;
   hasher: ReturnType<typeof createHasher>;
   idFactory: ReturnType<typeof createIdFactory>;
@@ -520,12 +522,9 @@ export function createProductionTurnRuntime(options: {
     alphaPersistence: ReturnType<typeof createAlphaFieldPersistence>;
     answerRevision: ReturnType<typeof createAnswerRevisionCoordinator>;
     candidates: ReturnType<typeof createCandidateEngine>;
-    ccr: ReturnType<typeof createCcrEngine>;
     connectorGovernance: ReturnType<typeof createConnectorGovernance>;
     constructSubstrate: ReturnType<typeof createConstructSubstratePlanner>;
     correctionMemory: ReturnType<typeof createCorrectionMemory>;
-    counterfactual: ReturnType<typeof createCounterfactualCognition>;
-    deterministicMouth: ReturnType<typeof createDeterministicMouth>;
     emissionEngine: ReturnType<typeof createEmissionEngine>;
     entailment: ReturnType<typeof createSemanticEntailmentEngine>;
     fcs: ReturnType<typeof createFunctionalConsciousnessScore>;
@@ -536,7 +535,6 @@ export function createProductionTurnRuntime(options: {
     mouth: ReturnType<typeof createMouth>;
     multilingual: ReturnType<typeof createMultilingualAcquisitionEngine>;
     pca: ReturnType<typeof createProofCarryingAnswer>;
-    pface: ReturnType<typeof createPfaceEstimator>;
     powerWalk: ReturnType<typeof createTypedTemporalWalkEngine>;
     prediction: ReturnType<typeof createPredictionLayer>;
     programBuilder: ReturnType<typeof createProgramGraphBuilder>;
@@ -566,12 +564,12 @@ export function createProductionTurnRuntime(options: {
   const dialogueCognitiveMemory = dialogueMemoryStore
     && typeof dialogueMemoryStore.compareAndPutInteractionState === "function"
     && typeof dialogueMemoryStore.listInteractionStates === "function"
-    ? createDialogueCognitiveMemoryV2({
+    ? createDialogueCognitiveMemory({
       store: dialogueMemoryStore as Pick<DialogueMemoryStore, "compareAndPutInteractionState" | "listInteractionStates">,
       hasher
     })
     : undefined;
-  const residentDialogueCognitiveStates = new Map<string, import("./discourse-state.js").DialogueCognitiveStateV2>();
+  const residentDialogueCognitiveStates = new Map<string, import("./discourse-state.js").DialogueCognitiveState>();
   const conversationPlanMemory = dialogueCognitiveMemory
     ? createConversationPlanMemory({ store: dialogueMemoryStore as Pick<DialogueMemoryStore, "compareAndPutInteractionState" | "listInteractionStates">, hasher }) : undefined;
   const dialogueCognitiveStateLoads = new Map<string, Promise<void>>();
@@ -593,7 +591,7 @@ export function createProductionTurnRuntime(options: {
   };
   const residentDialogueCognitiveState = (conversationId: string) => {
     const state = residentDialogueCognitiveStates.get(conversationId);
-    return state?.conversationId === conversationId && isDialogueCognitiveStateV2(state, hasher)
+    return state?.conversationId === conversationId && isDialogueCognitiveState(state, hasher)
       ? state
       : undefined;
   };
@@ -734,6 +732,10 @@ export function createProductionTurnRuntime(options: {
   let turnRequirementModel: TurnRequirementCoefficientModel | undefined;
   let turnRequirementModelDirtySteps = 0;
   let turnRequirementModelFlush: Promise<void> | undefined;
+  let turnRequirementModelLastFlushAt = 0;
+  // Incremental repo map for the runtime's lifetime: unchanged files are
+  // not re-extracted turn after turn (repo-map-cache.ts).
+  const repoMapCache = new RepoMapCache();
 
   /**
    * The routing patterns that carry the requirement coefficients, held for the process.
@@ -800,7 +802,10 @@ export function createProductionTurnRuntime(options: {
         counts: { weights: turnRequirementModelWeightCount(after), pendingSteps: turnRequirementModelDirtySteps },
         support: { reliability: after.reliability, version: after.version }
       });
-      if (turnRequirementModelDirtySteps < TURN_REQUIREMENT_FLUSH_STEPS || turnRequirementModelFlush) return;
+      const flushDue = turnRequirementModelDirtySteps >= TURN_REQUIREMENT_FLUSH_STEPS
+        || Date.now() - turnRequirementModelLastFlushAt >= TURN_REQUIREMENT_FLUSH_MS;
+      if (!flushDue || turnRequirementModelFlush) return;
+      turnRequirementModelLastFlushAt = Date.now();
       const flushing = after;
       turnRequirementModelDirtySteps = 0;
       turnRequirementModelFlush = (async () => {
@@ -820,38 +825,21 @@ export function createProductionTurnRuntime(options: {
     currentOwnerSessionEvidence, evidenceFromTurnMetadata, evidenceOnlyForIds, evidenceOnlyForText,
     graphForEvidenceIds, graphForEvidenceIdsUnrouted, graphForText, graphForTextUncached,
     graphRetrievalFeatures, mergeEvidenceSpans, retrievalTextForTurn, runtimeEvidenceIdsFromMetadata,
-    sessionEvidenceFromMetadata, ftrlShadowRankingForFeatures
+    sessionEvidenceFromMetadata
   } = graphRetrieval;
   const {
-    evidenceOwnedLanguageClusterCached, hydrateSurfaceLanguageMemoryCached, requestSemanticFrames, warmSurfaceLanguageMemory,
+    evidenceOwnedLanguageClusterCached, hydrateSurfaceLanguageMemoryCached, requestSemanticFrames,
     sourceOwnedConstructionsForEvidence, requestConstructionBundles, conversationalConstructionBundles, constructionBundlesForScope,
     sourceOwnedLanguageClusterForAlias, sourceOwnedLanguageProfilesCached, surfaceLanguageClusterCached,
-    surfaceLanguageProfilesCached, targetProfilePatternsCached, warmTargetProfilePatterns, uniqueRecordsById
+    surfaceLanguageProfilesCached, targetProfilePatternsCached, uniqueRecordsById
   } = surfaceLanguageRuntime;
-  // A resident-only hydration miss must never crash the turn: an ordinary
-  // question whose language cluster had never been touched before (a
-  // request-evidence cluster, a translation target -- anything beyond
-  // SCCE_STARTUP_LANGUAGE_LIMIT's bounded warm set) failed the whole turn
-  // with the raw "was not warmed" error surfaced to the caller
-  // (live-verified on "tell me about mmorpgs"/"tell me about einstein").
-  // The resident-only attempt still runs first, so the common warm-
-  // cluster case keeps its fast path; only a genuine miss pays a real
-  // durable hydration -- once, since the cache holds it resident after.
-  const hydrateSurfaceLanguageMemoryResidentOrDurable: typeof hydrateSurfaceLanguageMemoryCached = async (limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, hydrationOptions) => {
-    try {
-      return await hydrateSurfaceLanguageMemoryCached(limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, hydrationOptions);
-    } catch (error) {
-      if (!hydrationOptions?.residentOnly || !isResidentRuntimeNotWarmError(error)) throw error;
-      return hydrateSurfaceLanguageMemoryCached(limit, cluster, unscopedReason, preferredCorpusRoleId, preferredSurface, { ...hydrationOptions, residentOnly: false });
-    }
-  };
   const { activeBrainMarker, calibrationModelsCached, correctionRulesCached } = runtimeMemory;
-  const { learnHydrateReplan, runtimeMotionDeferredByDeadline, searchConsentGranted } = runtimeAcquisition;
+  const { learnHydrateReplan } = runtimeAcquisition;
   const {
-    actionGraphBuilder, alphaPersistence, answerRevision, candidates, ccr, connectorGovernance,
-    constructSubstrate, correctionMemory, counterfactual, deterministicMouth, emissionEngine,
+    actionGraphBuilder, alphaPersistence, answerRevision, candidates, connectorGovernance,
+    constructSubstrate, correctionMemory, emissionEngine,
     entailment, fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual,
-    pca, pface, powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
+    pca, powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
     semanticProofSystem, ssd, toolCognition, trainingOrchestrator, translationEngine, validationBuilder
   } = engines;
 
@@ -951,13 +939,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         timingStageStarted = now;
       };
       const buildTiming = (persistenceMode: "foreground" | "deferred"): NonNullable<TurnResult["timing"]> => {
-        const budgetsMs = { graphSlice: 100, proof: 150, mouth: 300, total: 2500 };
         const totalMs = Date.now() - turnStarted;
-        const budgetExceeded: string[] = [];
-        if ((timingParts.graphSliceMs ?? 0) > budgetsMs.graphSlice) budgetExceeded.push("graphSlice");
-        if ((timingParts.proofMs ?? 0) > budgetsMs.proof) budgetExceeded.push("proof");
-        if ((timingParts.mouthMs ?? 0) > budgetsMs.mouth) budgetExceeded.push("mouth");
-        if (totalMs > budgetsMs.total) budgetExceeded.push("total");
         return {
           schema: "scce.turn_timing.v1",
           totalMs,
@@ -971,14 +953,18 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           forecastMs: timingParts.forecastMs,
           maintenanceMs: timingParts.maintenanceMs,
           persistenceMode,
-          budgetsMs,
-          budgetExceeded,
           ...(measuredTurnResourceUsage(resourceStart) ?? {})
         };
       };
       const turnContract = (args: Omit<Parameters<typeof launchContractForTurn>[0], "now">) =>
         launchContractForTurn({ ...args, now: clock.now() });
       const episodeId = idFactory.episodeId();
+      // One posture resolution for the whole turn: the entailment
+      // composition, the meaning verifier, and the mouth all read the
+      // same value, so a turn can never be generative at one layer and
+      // grounded at another. Caller metadata wins; the deployment
+      // default (SCCE_PROOF_POSTURE) is next; generative is the floor.
+      const turnProofPosture: ProofPosture = proofPostureFromMetadata(input.metadata) ?? options.defaultProofPosture ?? "generative";
       const evaluationTrace = deps.evaluationCondition
         ? createEvaluationTrace(deps.evaluationCondition, {
           traceId: idFactory.semanticId("evaluation_trace", { configHash: deps.evaluationCondition.configHash, episodeId }),
@@ -1050,41 +1036,18 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       kernelTrace({ stage: "runtime.start", label: "kernel.turn", counts: { textChars: input.text.length } });
       const repoFiles = repoFilesFromMetadata(input.metadata);
       const documentGenerationRequest = documentGenerationRequestFromMetadata(input.metadata);
-      const fastRuntimeBudget = fastRuntimeBudgetRequested(input.metadata);
-      const runtimeDeadline = executableRuntimeDeadlineFromMetadata(input.metadata);
-      // First-visibility measurements do not cancel execution in either transport.
-      const initialResponseAlreadyVisible = Boolean(input.runtimeControl?.onProgress);
-      const deadlineCheckpoint = (phase: string, requiredMs: number): RuntimeDeadlineDecision | undefined => {
+      // A phase boundary reports progress and honors request cancellation.
+      // It admits nothing and refuses nothing: there is no turn deadline,
+      // invented or fitted, for work to be gated on. Timing is measured
+      // (durationMs traces, TurnTiming) and never budgeted.
+      const phaseCheckpoint = (phase: string): void => {
         input.runtimeControl?.onProgress?.({
           phase,
           observedAtMonotonicMs: performance.now()
         });
         throwIfRuntimeAborted(requestSignal, phase);
-        const measuredDecision = runtimeDeadline?.checkpoint(phase, requiredMs);
-        const initialResponseDeadline = runtimeDeadline?.purpose === "initial_response";
-        const decision = measuredDecision && initialResponseDeadline
-          ? { ...measuredDecision, allowed: true }
-          : measuredDecision;
-        const deadlineMetadata = runtimeDeadline?.metadata;
-        if (measuredDecision && deadlineMetadata) {
-          kernelTrace({
-            stage: "runtime.deadline.check",
-            label: phase,
-            durationMs: measuredDecision.observedAtMonotonicMs - deadlineMetadata.startedMonotonicMs,
-            // remainingMs is unreadable without the window it counts down from.
-            support: {
-              ...measuredDecision,
-              budgetMs: deadlineMetadata.budgetMs,
-              initialResponseAlreadyVisible,
-              cognitionContinues: initialResponseDeadline,
-              deadlinePurpose: runtimeDeadline.purpose
-            },
-            ...(decision?.allowed ? {} : { warnings: [`deadline guard did not admit ${phase}`] })
-          });
-        }
-        return decision;
       };
-      deadlineCheckpoint("kernel.turn.start", 0);
+      phaseCheckpoint("kernel.turn.start");
       const locale = localeFromMetadata(input.metadata, input.text);
       const translationTarget = translationTargetFromMetadata(input.metadata);
       const sourceLanguageAlias = sourceLanguageAliasFromMetadata(input.metadata);
@@ -1108,7 +1071,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         requestText: input.text, models: observedSourceSpeech.state.creativeEventCompatibilityModels, hasher
       }) : undefined;
       if (!deps.evaluationCondition?.flags.disableLanguageMemory && !languageIdentityRuntime.identities().length) {
-        deadlineCheckpoint("runtime.seed.language_identity.load", 0);
+        phaseCheckpoint("runtime.seed.language_identity.load");
         lazyLanguageIdentityLoad ??= languageIdentityRuntime.ensure()
           .then(() => undefined)
           .catch(error => {
@@ -1141,20 +1104,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         : requestProgramCluster ?? (sourceLanguageAlias
           ? await sourceOwnedLanguageClusterForAlias(
             sourceLanguageAlias,
-            input.text,
-            { residentOnly: fastRuntimeBudget }
+            input.text
           )
-          : await surfaceLanguageClusterCached(input.text, fastRuntimeBudget));
-      // Same rule as the durable evidence escalation: a fast budget may skip the durable scan when the resident set
-      // already answers, but it may not turn an unsearched memory into an empty one. The server sets
-      // `fastLocalEvidenceAnswer` on every API turn, so the durable profile scan was permanently off and the turn saw
-      // zero language profiles against 22,482 stored -- which starves requirement activation, and through it every
-      // reasoning gate, on every request.
-      if (!deps.evaluationCondition?.flags.disableLanguageMemory
-        && !selectedSurfaceCluster && fastRuntimeBudget && !sourceLanguageAlias
-        && deadlineCheckpoint("kernel.turn.language_cluster_escalation", LANGUAGE_CLUSTER_ESCALATION_MS)?.allowed !== false) {
-        selectedSurfaceCluster = await surfaceLanguageClusterCached(input.text, false).catch(() => undefined);
-      }
+          : await surfaceLanguageClusterCached(input.text));
       // The cluster's member that actually matches this request's surface, chosen deterministically rather than by array order.
       const selectedSurfaceProfile = selectedSurfaceCluster
         ? selectLanguageProfileForSurface(selectedSurfaceCluster.members, input.text) ?? selectedSurfaceCluster.members[0]
@@ -1165,7 +1117,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         durationMs: Date.now() - surfaceClusterStarted,
         counts: { profiles: selectedSurfaceCluster?.profileIds.length ?? 0 },
         support: {
-          residentOnly: fastRuntimeBudget,
           durableProfileScanAllowed: !deps.evaluationCondition?.flags.disableLanguageMemory,
           sourceLanguageAlias: sourceLanguageAlias ?? null,
           sourceLanguageAliasResolved: sourceLanguageAlias ? Boolean(selectedSurfaceCluster) : null,
@@ -1173,18 +1124,16 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           selectedProfileHint: selectedSurfaceProfile ? languageHintFromProfile(selectedSurfaceProfile) : null
         }
       });
-      deadlineCheckpoint("runtime.seed.surface_cluster.complete", 0);
+      phaseCheckpoint("runtime.seed.surface_cluster.complete");
       const authorityLanguageStarted = Date.now();
-      // The durable hydration is a full scan. Before a visible response exists it
-      // is budgeted; on the streamed path it may continue behind progress frames.
-      //
-      // The resident language cache is keyed by surface cluster and startup warms the clusters it saw, so the first
-      // request landing on a different cluster misses it and escalates to the durable scan. Measured cold, in three
-      // requests: turn one 2.1s, turn two 30.8s of which 30.3s was this hydration, turn three 1.4s once the durable
-      // result was cached. Every deadline checkpoint after it reported the budget already exceeded -- the runtime
-      // knew, and had no way to say so, because the escalation was inside a single stage. It is a stage boundary now:
-      // when the remaining budget cannot afford the scan the turn proceeds on resident memory alone, which is the
-      // degraded path the deadline contract calls for rather than a turn that silently runs three times over.
+      // The durable hydration is a full scan, and it runs: there is no turn
+      // budget for it to be refused by. The resident language cache is keyed
+      // by surface cluster and startup warms the clusters it saw, so the first
+      // request landing on a different cluster misses it and escalates to the
+      // durable scan. Measured cold, in three requests: turn one 2.1s, turn
+      // two 30.8s of which 30.3s was this hydration, turn three 1.4s once the
+      // durable result was cached. Speed comes from the cache, not from
+      // skipping the scan and answering on resident memory alone.
       const unscopedLanguageReason = requestProgramCluster ? "verified-request-program-source-owners"
         : selectedSurfaceCluster ? "source-cluster-selected" : "source-surface-ambiguous-or-no-signal";
       // The request's language identity, when the brain has learned identities: hydration and scoping follow it,
@@ -1201,13 +1150,13 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           surfaceLanguageId: surfaceRequestLanguage?.identity.id ?? null, requestProgramProfileIds: requestProgramOwnerIds,
           script: requestLanguage?.identity.script ?? null, closedClass: requestLanguage?.identity.closedClass.slice(0, 6).map(row => row.word) ?? [] }
       });
-      const hydrateAuthorityLanguage = () => hydrateSurfaceLanguageMemoryResidentOrDurable(
+      const hydrateAuthorityLanguage = () => hydrateSurfaceLanguageMemoryCached(
         12,
         selectedSurfaceCluster,
         unscopedLanguageReason,
         undefined,
         "",
-        { residentOnly: fastRuntimeBudget, languageId: requestLanguageId, purpose: "request_seed", sourceOwnedRequest: Boolean(requestProgramCluster) }
+        { languageId: requestLanguageId, purpose: "request_seed", sourceOwnedRequest: Boolean(requestProgramCluster) }
       );
       const baseAuthorityLanguage = await evaluationComponent(
         "language-memory",
@@ -1229,35 +1178,18 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           semanticFrames: baseAuthorityLanguage.semanticFrames.length
         }
       });
-      deadlineCheckpoint("runtime.seed.language.complete", 0);
+      phaseCheckpoint("runtime.seed.language.complete");
       const exactRequestFramesStarted = Date.now();
-      // A resident miss must never fail the turn -- the same rule the language-memory hydration above already
-      // follows. Promoting reviewed material invalidates this cache, so the very next served request found it cold,
-      // and because every served turn runs resident-only it threw "resident semantic-frames was not warmed" and
-      // returned a 500: accepting new knowledge broke the next question asked about it. The resident attempt still
-      // runs first, so a warm cache keeps its fast path; only a genuine miss pays the durable read.
       const exactRequestFrames = deps.evaluationCondition?.flags.disableLanguageMemory
         ? []
-        : await requestSemanticFrames(input.text, { residentOnly: fastRuntimeBudget })
-          .catch(async error => {
-            if (!fastRuntimeBudget || !isResidentRuntimeNotWarmError(error)) throw error;
-            if (deadlineCheckpoint("kernel.turn.request_frames_escalation", REQUEST_SEMANTIC_FRAME_ESCALATION_MS)?.allowed === false) {
-              kernelTrace({
-                stage: "runtime.seed.request_frames.budget_exceeded",
-                label: "kernel.turn",
-                support: { budgetMs: REQUEST_SEMANTIC_FRAME_ESCALATION_MS }
-              });
-              return [];
-            }
-            return requestSemanticFrames(input.text, { residentOnly: false });
-          });
+        : await requestSemanticFrames(input.text);
       kernelTrace({
         stage: "runtime.seed.request_frames",
         label: "kernel.turn",
         durationMs: Date.now() - exactRequestFramesStarted,
         counts: { semanticFrames: exactRequestFrames.length }
       });
-      deadlineCheckpoint("runtime.seed.request_frames.complete", 0);
+      phaseCheckpoint("runtime.seed.request_frames.complete");
       const authorityLanguage = exactRequestFrames.length
         ? {
           ...baseAuthorityLanguage,
@@ -1279,6 +1211,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         ? toJsonValue(repoCognitionForTurn({
           requestText: input.text,
           files: repoFiles,
+          repoMapCache,
           closedClassWords: deriveClosedClassWords({ models: authorityLanguage.state.models ?? [], continuationPopulation: authorityLanguage.state.continuationPopulation })
         }))
         : undefined;
@@ -1306,7 +1239,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       ]);
       const restoredCognitiveState = residentCognitiveState ?? durableCognitiveState;
       if (restoredCognitiveState) residentDialogueCognitiveStates.set(dialogueConversationId, restoredCognitiveState);
-      const previousDialogueCognitiveState = preferDialogueCognitiveStateV2({
+      const previousDialogueCognitiveState = preferDialogueCognitiveState({
         conversationId: dialogueConversationId,
         // Resolver continuity is owned by the durable interaction-state head
         // (or the admitted resident copy). Caller metadata carries only the
@@ -1324,11 +1257,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const durableDialogueProfileId = dialogueTargetProfileId(dialogueConversationId, translationTarget ?? locale);
       const durableDialoguePatterns = deps.evaluationCondition?.flags.disableLanguageMemory === true
         ? []
-        : await targetProfilePatternsCached(durableDialogueProfileId, undefined, true)
+        : await targetProfilePatternsCached(durableDialogueProfileId, undefined)
           .catch(() => []);
-      if (!durableDialoguePatterns.length && deps.evaluationCondition?.flags.disableLanguageMemory !== true) {
-        warmTargetProfilePatterns(durableDialogueProfileId);
-      }
       const durableDialogueStyle = durableDialoguePatterns.length
         ? styleProfileFromTargetProfilePatterns({
           patterns: durableDialoguePatterns,
@@ -1484,7 +1414,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       throwIfRuntimeAborted(requestSignal, "runtime.seed.contextual_qa.read.complete");
       const contextualQaRetrieval = contextualQaConstructions ? await graphForText(input.text, {
         allowSemanticFrameEvidence: true, evidenceFirst: true, sourceAnchoringRequired: true,
-        evidenceAccess: { sourceCodeEvidenceAllowed: false }, residentOnly: fastRuntimeBudget,
+        evidenceAccess: { sourceCodeEvidenceAllowed: false },
         languageModels: authorityLanguage.state.models ?? [], continuationPopulation: authorityLanguage.state.continuationPopulation,
         contextualQa: { constructions: contextualQaConstructions, generation: contextualQaGeneration,
           sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist }
@@ -1891,7 +1821,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               continuationPopulation: authorityLanguage.state.continuationPopulation,
               // The same current source-demand decision governs initial anchoring and durable escalation.
               sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
-              residentOnly: fastRuntimeBudget,
               // So a slice served from cache records which condition owns the entry, which is what the sealed
               // verifier's cache-owner check reads.
               ...(fieldEvaluation ? { evaluation: fieldEvaluation } : {})
@@ -1966,12 +1895,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: { objectId: discourseObject?.objectId ?? null, bound: discourseEvidenceBound, bindingConfidence: discourseObject?.bindingConfidence ?? null }
         });
       }
-      // The resident slice is a latency optimization, not a corpus. The server sets `fastLocalEvidenceAnswer` on
-      // every API turn, so `residentOnly` was permanently on and the durable corpus was unreachable through the
-      // product's own API: asked "Who was Ada Lovelace?" against a brain holding her article, the HTTP path
-      // abstained while the same kernel answered correctly in-process. A fast budget may skip the durable search
-      // when the resident neighbourhood already carries usable evidence; it may not turn an unsearched corpus into
-      // an abstention. When nothing durable survives, and the deadline still allows it, the search actually runs.
+      // The resident slice is a latency optimization, not a corpus. It may serve a request the resident
+      // neighbourhood already answers; it may not turn an unsearched corpus into an abstention. (It once did:
+      // a server-set budget flag made the resident path permanent, the durable corpus was unreachable through
+      // the product's own API, and the HTTP path abstained on "Who was Ada Lovelace?" against a brain holding
+      // her article while the same kernel answered correctly in-process.) When the resident slice does not
+      // answer the subject, the durable search actually runs.
       const durableSliceEvidence = (slice: typeof graphSlice): number => slice.evidence
         .filter(span => !String(span.id).startsWith("evidence_session_") && !isCodeEvidenceSpan(span)).length;
       // "Carries evidence" is not "carries this subject". Asked "Who is Mr Darcy?", the resident neighbourhood
@@ -2001,43 +1930,30 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // 5s here and 6.5s in the semantic retrieval it leads to, reached its build step 19.5s into a 10s budget with
       // the deadline long gone, and answered with prose about the request instead of a built program. What the
       // request depends on is projected, not assumed -- a program request measures a source dependence of ~1e-7.
-      if (!declaredEvidenceIds && fastRuntimeBudget && !discourseEvidenceBound && !residentSliceAnswersSubject && retrievalDemand.durableEscalationAllowed) {
+      if (!declaredEvidenceIds && !discourseEvidenceBound && !residentSliceAnswersSubject && retrievalDemand.durableEscalationAllowed) {
         const escalationStarted = Date.now();
-        const allowed = deadlineCheckpoint("kernel.turn.durable_retrieval_escalation", DURABLE_RETRIEVAL_ESCALATION_MS)?.allowed !== false;
-        if (allowed) {
-          const durableSlice = await graphForText(subjectRetrievalText, {
-            allowSemanticFrameEvidence,
-            evidenceFirst: true,
-            evidenceAccess: evidenceAccessPolicy,
-            requestScaffolding: requestClosedClassWords(),
-            languageModels: authorityLanguage.state.models ?? [],
-            continuationPopulation: authorityLanguage.state.continuationPopulation,
-            sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
-            residentOnly: false
-          }).catch(() => undefined);
-          const adoption = adoptAdmittedDurableGraphSlice({ resident: graphSlice, durable: durableSlice,
-            requestText: input.text, closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
-            sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist });
-          graphSlice = adoption.slice;
-          kernelTrace({
-            stage: "graph.resolve.durable_escalation",
-            label: "kernel.turn.graph_slice",
-            durationMs: Date.now() - escalationStarted,
-            counts: { evidence: graphSlice.evidence.length, resident: adoption.residentCount, residentAdmitted: adoption.residentAdmitted,
-              durable: adoption.durableCount, durableAdmitted: adoption.durableAdmitted },
-            support: { lookupPerformed: true, adopted: adoption.adopted, escalated: adoption.adopted, deadlineAllowed: allowed }
-          });
-        } else {
-          const retained = adoptAdmittedDurableGraphSlice({ resident: graphSlice, requestText: input.text,
-            closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
-            sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist });
-          kernelTrace({
-            stage: "graph.resolve.durable_escalation",
-            label: "kernel.turn.graph_slice",
-            counts: { evidence: graphSlice.evidence.length, resident: retained.residentCount, residentAdmitted: retained.residentAdmitted, durable: 0, durableAdmitted: 0 },
-            support: { lookupPerformed: false, adopted: false, escalated: false, deadlineAllowed: false }
-          });
-        }
+        phaseCheckpoint("kernel.turn.durable_retrieval_escalation");
+        const durableSlice = await graphForText(subjectRetrievalText, {
+          allowSemanticFrameEvidence,
+          evidenceFirst: true,
+          evidenceAccess: evidenceAccessPolicy,
+          requestScaffolding: requestClosedClassWords(),
+          languageModels: authorityLanguage.state.models ?? [],
+          continuationPopulation: authorityLanguage.state.continuationPopulation,
+          sourceAnchoringRequired: retrievalDemand.sourceAnchoringRequired,
+        }).catch(() => undefined);
+        const adoption = adoptAdmittedDurableGraphSlice({ resident: graphSlice, durable: durableSlice,
+          requestText: input.text, closedClassWords: requestClosedClassWords(), evidenceAccessPolicy,
+          sourceVersionAllowlist: input.runtimeControl?.evidenceSourceAllowlist });
+        graphSlice = adoption.slice;
+        kernelTrace({
+          stage: "graph.resolve.durable_escalation",
+          label: "kernel.turn.graph_slice",
+          durationMs: Date.now() - escalationStarted,
+          counts: { evidence: graphSlice.evidence.length, resident: adoption.residentCount, residentAdmitted: adoption.residentAdmitted,
+            durable: adoption.durableCount, durableAdmitted: adoption.durableAdmitted },
+          support: { lookupPerformed: true, adopted: adoption.adopted, escalated: adoption.adopted }
+        });
       }
       // Ingestion already knows which spans it admitted. A bounded retrieval
       // index can legitimately miss those spans immediately after a fetch;
@@ -2103,16 +2019,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         counts: { events: semanticReadback.eventsRead, matched: semanticReadback.matchedObservations,
           recovered: semanticReadback.recoveredObservations, evidence: semanticReadback.evidence.length },
         support: { authoritySource: "current_canonical_graph", proofStatusUpgraded: false } });
-      // Kicked off here (not awaited) so it can resolve concurrently with
-      // the rest of turn processing; only awaited later, right where this
-      // turn's proof/certification outcome becomes known (Part A finding
-      // 9, stage 3). Deliberately recomputed against the resident hot
-      // neighborhood rather than reading anything off graphSlice, which
-      // may be served from a cache shared across turns/queries and must
-      // never carry per-turn learning state.
-      const ftrlShadowRankingPromise = requestedAuthority === "creative" || declaredEvidenceIds
-        ? Promise.resolve(undefined)
-        : ftrlShadowRankingForFeatures(graphRetrievalFeatures(retrievalText)).catch(() => undefined);
       // Discourse-bound evidence is explicitly bound by the turn it continues, the same standing a matched semantic
       // frame gives a span: admission and the answer proposer accept it without a title that matches the request.
       const semanticFrameBoundEvidenceIds = new Set([
@@ -2157,11 +2063,19 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           graphEdges: graph.edges.length
         }
       });
+      // The pool is what retrieval admitted, minus control-corpus spans. It is NOT re-filtered by the access
+      // policy's source-code requirement: that requirement is a retrieval-routing policy (graphForText already
+      // received it as evidenceAccess), and re-applying it here as a code-only gate was a second, stricter
+      // reading of the same policy that disagreed with its upstream — measured live 2026-12-19, a factual turn
+      // whose operator routing had activated workspace_repair erased all 11 prose spans retrieval had admitted
+      // and starved proof, semantic retrieval and the powerwalk. Code admissibility at the assertion boundary
+      // is decided once, by the binding read inside evidenceAdmissibleUnderAccessPolicy: prose is admissible on
+      // any mechanism, code only when allowed or identity-bound (retrieval-binding.ts states this design).
       const unsealedEvidencePool = discourseEvidenceBound
         ? mergeEvidenceSpans([...sessionEvidence, ...metadataEvidence, ...graphSlice.evidence.filter(span => explicitContextEvidenceIds.has(String(span.id)))]).filter(span => !isControlCorpusSpan(span))
         : evidenceAdmissibleUnderAccessPolicy(
           mergeEvidenceSpans([...sessionEvidence, ...metadataEvidence, ...graphSlice.evidence])
-            .filter(span => !isControlCorpusSpan(span) && (!evidenceAccessPolicy.sourceCodeEvidenceRequired || isCodeEvidenceSpan(span))),
+            .filter(span => !isControlCorpusSpan(span)),
           evidenceAccessPolicy,
           input.text
         );
@@ -2210,16 +2124,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: { requestUnits: carriedRequestUnits.slice(0, 8) }
         });
       }
+      // ONE admission pass per turn, and it already happened: the graph resolver ran the source-identity
+      // authority over its search results and admitted the slice this pool was merged from. This audit used to
+      // re-run the same authority over the merged pool — a second admission pass over a differently-shaped
+      // input (preview-windowed spans, session/metadata spans merged in, this turn's primed scaffolding state)
+      // whose verdict could and did discard the first pass's admissions wholesale (traced live 2026-12-19:
+      // retrieval admitted 11 spans for "What is a creator?", this audit admitted 0, and proof, semantic
+      // retrieval and the powerwalk all starved on the empty set). The turn now carries retrieval's admissions
+      // forward: the audit is a report of that carried state, not a re-decision. The `required` flag is the
+      // turn's own source-demand decision, the same one that governed retrieval's anchoring.
       const sourceAnchorAudit = discourseEvidenceBound
         ? carriedPoolCarriesRequest
           ? { required: false, anchors: [] as string[], evidence }
           : { required: true, anchors: carriedRequestUnits, evidence: [] as EvidenceSpan[] }
-        // The single admission authority the answer proposers already use, so the pool the turn keeps is the pool
-        // the answer may draw from. The stricter title-only audit kept the Deep Space Nine article out of
-        // "Who played Sisko?" while the proposers would have admitted it on its binding sentence.
-        : sourceIdentityAdmissibleEvidenceForRequest(requestedAuthority === "creative" ? subjectRetrievalText : input.text, evidence, semanticFrameBoundEvidenceIds, requestClosedClassWords());
-      // The turn's own admission, traced separately from retrieval's: both call the same authority over different
-      // pools, and a turn that admitted nothing here after retrieval admitted plenty was indistinguishable.
+        : { required: retrievalDemand.sourceAnchoringRequired,
+            anchors: sourceEvidenceAnchorsForRequest(requestedAuthority === "creative" ? subjectRetrievalText : input.text),
+            evidence };
       kernelTrace({
         stage: "turn.source_anchor_audit",
         label: "kernel.turn",
@@ -2227,29 +2147,23 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         support: {
           required: sourceAnchorAudit.required,
           anchors: sourceAnchorAudit.anchors.slice(0, 6),
-          tiers: admissionTierDiagnostics,
+          carriedFromRetrieval: !discourseEvidenceBound,
           promotedIn: evidence.filter(span => span.status === "promoted").length,
           promotedAdmitted: sourceAnchorAudit.evidence.filter(span => span.status === "promoted").length
         }
       });
-      // Empty audit over a titleless pool: identity admission can never bind
-      // workspace-file spans, so fall back to the titleless spans the graph
-      // slice already content-admitted; titled corpora keep strict abstention.
-      // Session spans are titleless too, and this fallback is how an earlier question's spans became the pool for
-      // an unrelated later one (Ada Lovelace spans admitted for "Who is Albert Einstein?", live 2026-09-10). A
-      // session span stays only when it carries something the request actually asks about.
+      // Session spans are conversation state, not corpus admissions: an earlier question's spans became the
+      // pool for an unrelated later one before (Ada Lovelace spans admitted for "Who is Albert Einstein?",
+      // live 2026-09-10). A session span stays in the admissible set only when it is frame-bound to this turn
+      // or carries something the request actually asks about.
       const fallbackContentUnits = requestContentEvidenceUnits(input.text).map(unit => unit.toLocaleLowerCase());
       const sessionSpanMentionsRequest = (span: EvidenceSpan): boolean => {
         if (!String(span.id).startsWith("evidence_session_")) return true;
         const spanText = String(span.text ?? span.textPreview ?? "").toLocaleLowerCase();
         return fallbackContentUnits.some(unit => unit.length >= 3 && spanText.includes(unit));
       };
-      const auditFallbackEvidence = sourceAnchorAudit.required && !sourceAnchorAudit.evidence.length
-        ? evidence.filter(span => !evidenceSpanProvenanceTitle(span) && sessionSpanMentionsRequest(span)).slice(0, 24)
-        : [];
-      let admissibleEvidence = sourceAnchorAudit.required
-        ? (sourceAnchorAudit.evidence.length ? sourceAnchorAudit.evidence : auditFallbackEvidence)
-        : evidence;
+      let admissibleEvidence = (sourceAnchorAudit.required ? sourceAnchorAudit.evidence : evidence)
+        .filter(span => sessionSpanMentionsRequest(span) || semanticFrameBoundEvidenceIds.has(String(span.id)));
       // Aboutness decided by the subject's own graph community rather than by counting words in the span.
       //
       // `expandAdmissibleCommunity` grows a community from a seed by confirmed personalized-PageRank mass while
@@ -2278,7 +2192,14 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         admissibleEvidence = uniqueRecordsById([
           ...communityAdmitted,
           ...admissibleEvidence.filter(span => Number(span.charStart ?? -1) === 0
-            && (keptSources.has(String(span.sourceVersionId)) || (evidenceSpanProvenanceTitle(span) !== undefined && keptTitles.has(evidenceSpanProvenanceTitle(span)))))
+            && (keptSources.has(String(span.sourceVersionId)) || (evidenceSpanProvenanceTitle(span) !== undefined && keptTitles.has(evidenceSpanProvenanceTitle(span))))),
+          // The community walk is an aboutness prior, not an answerhood
+          // veto: it dropped the Gold article (whose lead states the
+          // chemical symbol) and kept the Symbol article for gold's symbol
+          // (measured live, 2026-12-17). A span whose own sentence answers
+          // stays, whatever community its nodes sit in.
+          ...admissibleEvidence.filter(span => requestClosedClassWords().size > 0
+            && sourceBodyAnswersRequest(span, input.text, requestClosedClassWords()))
         ], admissibleEvidence.length);
       }
       // A premise attributing a concept to a person needs the concept's own source beside the person's, and neither
@@ -2295,7 +2216,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         counts: {
           pool: evidence.length,
           admitted: admissibleEvidence.length,
-          fallback: auditFallbackEvidence.length,
+          fallback: 0,
           // A session turn reaching the admitted set is a defect, not a detail: it is how an earlier question
           // became the answer to a later one. Counted here so the trace shows it without a rerun.
           sessionAdmitted: admissibleEvidence.filter(span => String(span.id).startsWith("evidence_session_")).length
@@ -2348,8 +2269,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         evidence: admissibleEvidence,
         nodes: graph.nodes
       });
-      // The deadline is asked about retrieval with retrieval's own measured cost, priced for this pool, not a literal.
-      deadlineCheckpoint("retrieval.learned-semantics", estimateRetrievalCostMs(admissibleEvidence.length));
+      phaseCheckpoint("retrieval.learned-semantics");
       const semanticRetrieval = evaluationComponent(
         "learned-semantics",
         "retrieval.learned-semantics",
@@ -2513,7 +2433,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         support: discourseObjectTrace ? { discourseObject: discourseObjectTrace, queryConcatenationUsed: false } : { queryConcatenationUsed: false }
       });
       markTiming("graphSliceMs");
-      deadlineCheckpoint("runtime.graph_slice.complete", 0);
+      phaseCheckpoint("runtime.graph_slice.complete");
       // Always computed regardless of requestedAuthority: a creative-authority
       // turn can still embed a factual claim that needs real evidence and a
       // real proof verdict (Valid(Y) = ∧ᵢ Valid(yᵢ | force(yᵢ))), and a
@@ -2595,14 +2515,30 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const requestBoundValueEvidenceIds = new Set(requestValueBinding?.evidenceIds ?? []);
       const requestBoundEvidence = admissibleEvidence.filter(span => requestBoundValueEvidenceIds.has(String(span.id)))
         .slice(0, turnProofEvidenceLimit);
+      // The titled-opening pin guarantees inclusion, not primacy over a
+      // strictly better-shaped answering span: pinning Planet's lead ahead
+      // of the ranking displaced Jupiter's lead from the two-span proof
+      // window and answered "Saturn is the second largest planet" to the
+      // largest-planet question (live 2026-12-17). When a span inside the
+      // ranked window carries a better carriage shape than the pin and the
+      // pin is not already in the window, the ranking stands and the pin
+      // follows it.
+      const titledPinOrder = (pinned: EvidenceSpan | undefined, ranked: EvidenceSpan[]): EvidenceSpan[] => {
+        if (!pinned) return ranked;
+        const window = ranked.slice(0, turnProofEvidenceLimit);
+        const pinShape = evidenceCoverageShape(input.text, pinned, requestClosedClassWords());
+        const displacesBetterShape = !window.some(span => String(span.id) === String(pinned.id))
+          && window.some(span => compareEvidenceCoverageShape(
+            evidenceCoverageShape(input.text, span, requestClosedClassWords()), pinShape) > 0);
+        return displacesBetterShape
+          ? uniqueRecordsById([...ranked, pinned], Math.max(2, ranked.length + 1))
+          : uniqueRecordsById([pinned, ...ranked], Math.max(2, ranked.length));
+      };
       const supportEvidence = propositionEvidence.length
         ? uniqueRecordsById([...propositionEvidence, ...rankedSupportEvidence], propositionEvidence.length + rankedSupportEvidence.length)
         : requestBoundEvidence.length
-        ? uniqueRecordsById([...requestBoundEvidence, ...(admittedTitledOpeningSpan
-          ? [admittedTitledOpeningSpan, ...rankedSupportEvidence] : rankedSupportEvidence)], Math.max(2, rankedSupportEvidence.length))
-        : admittedTitledOpeningSpan
-        ? uniqueRecordsById([admittedTitledOpeningSpan, ...rankedSupportEvidence], Math.max(2, rankedSupportEvidence.length))
-        : rankedSupportEvidence;
+        ? uniqueRecordsById([...requestBoundEvidence, ...titledPinOrder(admittedTitledOpeningSpan, rankedSupportEvidence)], Math.max(2, rankedSupportEvidence.length))
+        : titledPinOrder(admittedTitledOpeningSpan, rankedSupportEvidence);
       const supportCandidates = runtimeEvidenceWindowsForRequest(input.text, supportEvidence.slice(0, turnProofEvidenceLimit));
       // Between admission and the proof: relevance ranking and windowing each return a list, and a turn that
       // admitted evidence and proved nothing gave no way to tell which of them emptied it.
@@ -2769,8 +2705,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           promoted: [] as EvidenceSpan[],
           entailmentResult: createAblatedSupportEntailment({ requestText: proofClaimText, field, idFactory, createdAt: clock.now() }),
           semanticProof: emptySemanticProofResult(proofClaimText, hasher),
-          ccrResult: emptyCcrResult(proofClaimText),
-          pfaceEstimate: undefined
         });
       const supportBundle = evaluationComponent(
           "support-engine",
@@ -2785,6 +2719,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               semanticNodes: proofNodes,
               field,
               createdAt: clock.now(),
+              proofPosture: turnProofPosture,
               sourceExcerpts: proofSourceExcerpts,
               ...(typedScope.status === "active" ? { typedRelations: typedScope.typedRelations, proofClaims: typedScope.proofClaims } : {}),
               calibrationModels
@@ -2813,55 +2748,15 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               },
               support: { source: "entailment.shared_semantic_proof", includedInEntailmentDuration: true }
             });
-            const ccrStarted = Date.now();
-            const ccrResult = ccr.run({ text: proofClaimText, evidence: proofCandidateEvidence, nodes: proofNodes, edges: proofEdges, field, entailment: entailmentResult });
-            kernelTrace({
-              stage: "proof.ccr",
-              label: "kernel.turn",
-              durationMs: Date.now() - ccrStarted
-            });
             return {
               promoted: proofCandidateEvidence,
               entailmentResult,
               semanticProof,
-              ccrResult,
-              pfaceEstimate: pface.estimate({ nodes: proofNodes, edges: proofEdges, field })
             };
           },
           emptySupportBundle
         );
-      let { promoted, entailmentResult, semanticProof, ccrResult, pfaceEstimate } = supportBundle;
-      {
-        // Fire-and-forget: outcome-based FTRL learning must never affect
-        // or delay this turn's response. proofCandidateEvidence is the
-        // full pool the entailment check chose from -- the candidate
-        // pool a pairwise label is contrasted against (Part A finding 9,
-        // stage 3).
-        const candidatePoolEvidenceIds = proofCandidateEvidence.map(span => span.id);
-        ftrlShadowRankingPromise
-          .then(shadow => shadow
-            ? updateFtrlFromTurnOutcome({
-              store: deps.sparseRankingModels,
-              comparisonLog: deps.sparseRankingComparisons,
-              shadowRanking: shadow.ranking,
-              nodesById: shadow.nodesById,
-              entailment: entailmentResult,
-              candidatePoolEvidenceIds,
-              clock
-            })
-            : undefined)
-          .then(result => {
-            if (!result) return;
-            kernelTrace({
-              stage: "retrieval.ftrl_outcome",
-              label: "kernel.turn",
-              support: { updated: result.updated, reason: result.reason }
-            });
-          })
-          .catch(error => {
-            failures.push(`ftrl outcome update failed: ${error instanceof Error ? error.message : String(error)}`);
-          });
-      }
+      let { promoted, entailmentResult, semanticProof } = supportBundle;
       // The epistemic category of this answer, computed rather than asserted.
       //
       // `assessClaimSupport` carries the ladder this architecture claims to keep distinct -- retrieval support,
@@ -2960,10 +2855,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           semanticVerdict: semanticProof.verdict
         }
       });
-      entailmentResult.proof.scores = { ...(entailmentResult.proof.scores as Record<string, JsonValue>), ccr: ccrResult.audit, semanticProofSystem: semanticProof.replay };
-      if (pfaceEstimate) entailmentResult.proof.scores = { ...(entailmentResult.proof.scores as Record<string, JsonValue>), pface: pfaceEstimate.audit };
+      entailmentResult.proof.scores = { ...(entailmentResult.proof.scores as Record<string, JsonValue>), semanticProofSystem: semanticProof.replay };
       await deps.storage.proofs.putProof(entailmentResult.proof);
-      events.push(await append(eventFactory.create({ episodeId, typeId: "SemanticEntailmentChecked", payload: { proofId: entailmentResult.proof.id, force: entailmentResult.force, assistantForce: entailmentAssistantForceClass, assistantForceTrace: entailmentAssistantForce.audit, support: entailmentResult.support, contradiction: entailmentResult.contradiction, lcb: entailmentResult.faithfulnessLcb, boundaries: entailmentResult.boundaries, ccr: ccrResult.audit, semanticProofSystem: { id: semanticProof.id, verdict: semanticProof.verdict, support: semanticProof.support, contradiction: semanticProof.contradiction, obligations: semanticProof.obligations.length, counterexamples: semanticProof.counterexamples.length }, supportAssessment: toJsonValue({ category: supportAssessment.category, belief: supportAssessment.belief, plausibility: supportAssessment.plausibility, contradictionRatio: supportAssessment.contradictionRatio, limitations: [...supportAssessment.limitations] }), pface: pfaceEstimate?.audit ?? null } })));
+      events.push(await append(eventFactory.create({ episodeId, typeId: "SemanticEntailmentChecked", payload: { proofId: entailmentResult.proof.id, force: entailmentResult.force, assistantForce: entailmentAssistantForceClass, assistantForceTrace: entailmentAssistantForce.audit, support: entailmentResult.support, contradiction: entailmentResult.contradiction, lcb: entailmentResult.faithfulnessLcb, boundaries: entailmentResult.boundaries, semanticProofSystem: { id: semanticProof.id, verdict: semanticProof.verdict, support: semanticProof.support, contradiction: semanticProof.contradiction, obligations: semanticProof.obligations.length, counterexamples: semanticProof.counterexamples.length }, supportAssessment: toJsonValue({ category: supportAssessment.category, belief: supportAssessment.belief, plausibility: supportAssessment.plausibility, contradictionRatio: supportAssessment.contradictionRatio, limitations: [...supportAssessment.limitations] }) } })));
       events.push(await append(eventFactory.create({ episodeId, typeId: "EvidenceLinked", payload: { evidenceIds: entailmentResult.evidenceIds } })));
       kernelTrace({
         stage: "proof.attach",
@@ -2998,9 +2892,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const withRequestedValueOwners = (spans: EvidenceSpan[]) => mergeEvidenceSpans([
         ...requestBoundEvidence, ...spans
       ]);
-      let selectedEvidence = withRequestedValueOwners(runtimeEvidenceWindowsForRequest(input.text, titledOpeningSpan
-        ? uniqueRecordsById([titledOpeningSpan, ...rankedForRequest], Math.max(2, rankedForRequest.length))
-        : rankedForRequest));
+      let selectedEvidence = withRequestedValueOwners(runtimeEvidenceWindowsForRequest(input.text,
+        titledPinOrder(titledOpeningSpan, rankedForRequest)));
       kernelTrace({
         stage: "candidate.selected_evidence",
         label: "kernel.turn",
@@ -3049,7 +2942,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         earlyLearningNeeds = [...earlyLearningNeeds, ...uniqueKernelStrings(relevantPastEpisodes.flatMap(row => row.episode.lessons)).map(lesson => ({ needId: TURN_LEARNING_NEED_IDS.priorLesson, subject: lesson }))];
       }
       markTiming("proofMs");
-      deadlineCheckpoint("runtime.proof.complete", 0);
+      phaseCheckpoint("runtime.proof.complete");
       const semanticProofContradiction = typeof semanticProof.contradiction === "number"
         && Number.isFinite(semanticProof.contradiction)
         ? semanticProof.contradiction
@@ -3073,7 +2966,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       // ranker picked -- the old order resolved the value from the evidence the answer had already chosen, which
       // on the Ada Lovelace lead is the span the wrong sentence dropped. The resolver list is what the turn has;
       // this call knows nothing about what kind of value comes back.
-      const dialoguePreselection = typedDialoguePreselectionV2({
+      const dialoguePreselection = typedDialoguePreselection({
         conversationId: authorityDialogueState.conversationId,
         turnId: String(episodeId),
         turnIndex: (previousDialogueCognitiveState?.turnIndex ?? 0) + 1,
@@ -3098,6 +2991,35 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           observationId: dialoguePreselection.observation.id,
           candidateReferentIds: uniqueKernelStrings(dialoguePreselection.candidates.map(candidate => candidate.referentId)).slice(0, 16),
           adjustmentIds: dialogueInterpretationAdjustments.map(adjustment => adjustment.id).slice(0, 16)
+        }
+      });
+      // The preselection is this turn's discourse resolution input: resolving
+      // it here produces the DialogueCognitiveState the planning handoff
+      // below conditions on and the after-turn writer persists, instead of
+      // the handoff being limited to whatever a previous turn left behind.
+      const dialogueResolution = resolveTurnDiscourseState({
+        observation: dialoguePreselection.observation,
+        candidates: dialoguePreselection.candidates,
+        graph,
+        selectedEvidence,
+        entailment: entailmentResult,
+        previousState: previousDialogueCognitiveState,
+        interpretationAdjustments: dialogueInterpretationAdjustments,
+        hasher
+      });
+      kernelTrace({
+        stage: "dialogue.resolution",
+        label: "kernel.turn",
+        counts: {
+          referents: dialogueResolution.state.referents.length,
+          topics: dialogueResolution.state.topics.length,
+          bindings: dialogueResolution.state.bindings.length,
+          admittedBindings: dialogueResolution.state.bindings.filter(binding => binding.admitted).length
+        },
+        support: {
+          stateId: dialogueResolution.state.id,
+          previousStateId: previousDialogueCognitiveState?.id ?? null,
+          observationId: dialogueResolution.state.observationId
         }
       });
       const preferredDialogueEvidenceIds = preferredDialogueEvidenceForAdjustments(dialoguePreselection.candidates, dialogueInterpretationAdjustments);
@@ -3230,13 +3152,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       const [evidenceSurfaceClusters, evidenceOwnedCluster] = await Promise.all([
         deps.evaluationCondition?.flags.disableLanguageMemory
           ? Promise.resolve([])
-          : surfaceLanguageProfilesCached(fastRuntimeBudget).then(result => result.clusters),
+          : surfaceLanguageProfilesCached().then(result => result.clusters),
         deps.evaluationCondition?.flags.disableLanguageMemory || !evidenceSourceVersionIds.length
           ? Promise.resolve(undefined)
           : evidenceOwnedLanguageClusterCached(
             evidenceSourceVersionIds,
-            input.text,
-            { residentOnly: false }
+            input.text
           )
       ]);
       // Exact source ownership keeps realization out of unrelated profiles in the global window.
@@ -3275,13 +3196,11 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           (bundle.creativeEvents?.length ?? 0) > 0
         )
       );
-      // Explicit execution budgets can defer hydration; cache warmth cannot decide answerability.
-      const candidateHydrateDecision = deadlineCheckpoint("runtime.candidates.language_hydrate", 5_000);
+      phaseCheckpoint("runtime.candidates.language_hydrate");
       // An admitted exact quotation needs no additional generation state.
       const turnSequences = turnSignals.sentenceSequences;
       const nearDuplicateTurn = turnSequences.length > 0
         && selectedEvidence.some(span => spanContainsRequestNearDuplicateSentence(span, turnSequences));
-      const candidateHydrateResidentOnly = (nearDuplicateTurn && Boolean(answerProposal)) || candidateHydrateDecision?.allowed === false;
       const evidenceOutputLanguage = !sourceSpeech && evidenceSurfaceCluster
         && (evidenceSurfaceCluster.id !== selectedSurfaceCluster?.id || authorityLanguage.hydrationPurpose !== "realization"
           || !authorityLanguage.state.models.length)
@@ -3291,12 +3210,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           "evidence-source-cluster-selected",
           undefined,
           "",
-          // Resolve the exact evidence-owned population through the shared cache.
-          candidateHydrateResidentOnly ? { residentOnly: true } : { residentOnly: false }
-        ).catch(error => {
-          if (candidateHydrateResidentOnly && isResidentRuntimeNotWarmError(error)) return undefined;
-          throw error;
-        })
+        )
         : undefined;
       // Realization uses the learned corpus role independently of request authority.
       const roleLanguageCluster = preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.softwareSymbolic
@@ -3309,11 +3223,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         ? await languageIdentityRuntime.resolver(realizationOwnerIds) : undefined;
       const realizationLanguageReady = Boolean(requestLanguageId && realizationCandidates.some(value => value
         && value.state.scope.profileIds.every(profileId => realizationResolver?.profile(profileId) === requestLanguageId)));
-      const roleHydrationOptions = preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.publicDomainProse
-        ? { residentOnly: false, languageId: roleHydrationLanguageIdentityId(preferredSurfaceCorpusRole, requestLanguageId) }
-        : preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.softwareSymbolic
-          ? { residentOnly: false }
-          : { residentOnly: candidateHydrateResidentOnly || realizationLanguageReady, languageId: roleHydrationLanguageIdentityId(preferredSurfaceCorpusRole, requestLanguageId) };
+      const roleHydrationOptions = preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.softwareSymbolic
+        ? {}
+        : { languageId: roleHydrationLanguageIdentityId(preferredSurfaceCorpusRole, requestLanguageId) };
       const roleOutputLanguage = preferredSurfaceCorpusRole && !exactCreativeAuthorityReady && !sourceSpeech
         ? await hydrateSurfaceLanguageMemoryCached(
           12,
@@ -3322,35 +3234,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           preferredSurfaceCorpusRole,
           input.text,
           roleHydrationOptions
-        ).catch(error => {
-          if (roleHydrationOptions.residentOnly !== true || !isResidentRuntimeNotWarmError(error)) throw error;
-          // Factual encyclopedic realization already has the request/authority
-          // language resident and deliberately falls back to it below. Warming
-          // that optional role population during the same turn is not
-          // background work: on r004 it overlapped validation for 14.3s and
-          // made the emission write take 5s. Keep conversational displacement
-          // warming intact, but leave this factual evidence miss side-effect
-          // free.
-          const optionalEncyclopedicMiss = requestedAuthority === "factual"
-            && preferredSurfaceCorpusRole === CORPUS_ROLE_IDS.encyclopedic;
-          if (!optionalEncyclopedicMiss && !realizationLanguageReady) {
-            warmSurfaceLanguageMemory(
-              12,
-              roleLanguageCluster,
-              "role-output-language-unresolved",
-              preferredSurfaceCorpusRole,
-              input.text,
-              { residentOnly: false, languageId: requestLanguageId }
-            );
-            kernelTrace({
-              stage: "runtime.candidates.language_role.deferred",
-              label: "kernel.turn",
-              durationMs: 0,
-              support: { role: preferredSurfaceCorpusRole ?? null, cluster: selectedSurfaceCluster?.id ?? null }
-            });
-          }
-          return undefined;
-        })
+)
         : undefined;
       throwIfRuntimeAborted(requestSignal, "runtime.candidates.language_role.complete");
       // The role corpus speaks when it has learned this language; an empty role falls back to what the evidence owns.
@@ -3393,8 +3277,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       }
       const productionTranslationProfiles = translationTarget
         ? (await sourceOwnedLanguageProfilesCached(
-          [translationTarget],
-          { residentOnly: fastRuntimeBudget }
+          [translationTarget]
         )).profiles
         : [];
       let productionTranslationPlan: TranslationPlan | undefined;
@@ -3468,21 +3351,19 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         }));
         if (deps.evaluationCondition?.flags.disableLanguageMemory !== true) {
           surfaceLanguage = productionTranslationPlan.targetCluster
-            ? await hydrateSurfaceLanguageMemoryResidentOrDurable(
+            ? await hydrateSurfaceLanguageMemoryCached(
               12,
               productionTranslationPlan.targetCluster,
               "translation-target-cluster-selected",
               undefined,
-              "",
-              { residentOnly: fastRuntimeBudget }
+              ""
             )
-            : await hydrateSurfaceLanguageMemoryResidentOrDurable(
+            : await hydrateSurfaceLanguageMemoryCached(
               12,
               undefined,
               "translation-target-ambiguous-or-unknown",
               undefined,
-              "",
-              { residentOnly: fastRuntimeBudget }
+              ""
             );
         }
       }
@@ -3506,12 +3387,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         };
       // What this turn may treat as form: the learned closed class of its language, read for the corpus role it
       // speaks in. The role's own families first, the identity's own class otherwise; never a union of families.
-      const surfaceClosedClass = requestLanguage
+      const identityClosedClass = requestLanguage
         ? closedClassForFamilies(
           requestLanguage.identity,
           preferredSurfaceCorpusRole ? corpusFamiliesForRole(surfaceLanguageRuntime.corpusRegistry, preferredSurfaceCorpusRole) : []
         )
         : [];
+      // One-document brains have no identity closed class (document share
+      // cannot separate form from content in a single document); derive it
+      // from the resident models/population instead of judging every
+      // function word an unlicensed commitment.
+      const surfaceClosedClass = identityClosedClass.length
+        ? identityClosedClass
+        : [...deriveClosedClassWords({
+          models: scopedSurfaceLanguageMemory.models ?? [],
+          continuationPopulation: scopedSurfaceLanguageMemory.continuationPopulation
+        })];
       const surfaceLanguageMemory = surfaceClosedClass.length
         ? { ...scopedSurfaceLanguageMemory, closedClass: surfaceClosedClass }
         : scopedSurfaceLanguageMemory;
@@ -3609,7 +3500,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             fakeEvidenceForbidden: true
           })
         }
-        : composeEvidenceGroundedAnswer({ requestText: input.text, entailment: answerEntailmentSeed, evidence: selectedEvidence, field, ccr: ccrResult, languageModels: surfaceLanguageModels, languageMemory: surfaceLanguageMemory, entitySurfaces: corpusNamedIdentities(input.text), locale });
+        : composeEvidenceGroundedAnswer({ requestText: input.text, entailment: answerEntailmentSeed, evidence: selectedEvidence, field, languageModels: surfaceLanguageModels, languageMemory: surfaceLanguageMemory, entitySurfaces: corpusNamedIdentities(input.text), locale });
       // Real bug, confirmed live: for "when did Ada Lovelace die?", the
       // longPathBasisAnswer branch above (bypasses composeEvidenceGroundedAnswer
       // entirely) picked a sentence that merely scored well lexically --
@@ -3748,22 +3639,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           requiredRelationUnits: realizationContract?.requiredRelationUnits ?? []
         }
       });
-      const counterfactualWorld = counterfactual.simulate({
-        graph,
-        query: {
-          targetFeatures: featureSet(input.text, 512),
-          interventions: field.seeds.slice(0, 3).map((seed, index) => ({
-            id: `field_seed_${index}`,
-            nodeId: seed.nodeId,
-            value: Math.max(0, Math.min(1, seed.weight)),
-            operator: "increase" as const,
-            confidence: Math.max(0, Math.min(1, seed.weight)),
-            reason: seed.feature
-          })),
-          horizon: 4,
-          maxPaths: 32
-        }
-      });
       const capabilityPlanPreview = toolCognition.previewPlans({
         request: input.text,
         capabilities: [...(deps.capabilities?.catalog() ?? [])],
@@ -3849,7 +3724,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         // real storage, real durable event -- just after this turn's
         // response, not blocking it. A later turn's persistedPersonaEvents
         // read genuinely sees it, same as if it had run synchronously here.
-        // CRITICAL fix, v2: an in-process concurrency counter alone only
+        // CRITICAL fix: an in-process concurrency counter alone only
         // bounds *how many* of these run at once -- it does not stop any
         // single one from holding a real, potentially large `graph` in the
         // *main process's own heap* for its whole real 30-45s runtime, on a
@@ -4004,6 +3879,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       }
       const candidateApprovalPolicyPatch = deps.approvals?.policyPatch?.() ?? {};
       let boundCapabilityExecution: Awaited<ReturnType<typeof executeBoundCapability>> | undefined;
+      // Plans this turn executes inline under a different executive identity
+      // (the bound-capability dispatch below, the build/test dispatch further
+      // down) are recorded here so the executor sweep at the end of the turn
+      // never re-dispatches them: their ledger rows can still read "planned"
+      // while their effects already ran, and re-dispatch would double-run.
+      const inlineExecutedCapabilityPlanIds = new Set<string>();
       const workspaceActionScope = jsonRecord(jsonRecord(jsonRecord(input.metadata).runtime).workspaceActionScope);
       // Program authority still requires a verified program artifact. Its source-bound prerequisite
       // effects additionally require the existing registered workspace policy, concrete approvals and
@@ -4035,6 +3916,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           capabilities: deps.capabilities, approvals: deps.approvals, audit: deps.storage.capabilities,
           idFactory, hasher, now: () => clock.now() });
         for (const plan of boundCapabilityExecution.plans) {
+          inlineExecutedCapabilityPlanIds.add(String(plan.id));
           events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityObserved", payload: toJsonValue({
             planId: plan.id, capabilityId: plan.capabilityId,
             executiveEpisodeId: boundCapabilityExecution.executiveEpisodeId, result: plan.result }) })));
@@ -4226,7 +4108,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         field,
         construct: candidateConstructSeed,
         inventions: inventionCandidates,
-        counterfactualWorlds: [counterfactualWorld],
         translationPlans: productionTranslationPlan ? [productionTranslationPlan] : [],
         programGraphs: candidateConstructSeed.program ? [candidateConstructSeed.program] : [],
         workspacePlans: workspacePlanContext.plans,
@@ -4343,7 +4224,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         entailment: answerEntailmentSeed,
         evidence: requestedValueDemandUnbound ? [] : selectedEvidence,
         field,
-        ccr: ccrResult,
         proofAnswer,
         ownerSessionEvidenceIds: currentOwnerEvidenceIds,
         learningNeeds: earlyLearningNeeds,
@@ -4357,10 +4237,10 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         creativeContinuationCandidates,
         // Per-referent candidates only matter to a typed adjustment, so uncorrected turns keep their field.
         ...(dialogueInterpretationAdjustments.length
-          ? { referentProofEvidenceIds: preselectionReferentProofEvidenceIdsV2(dialoguePreselection.candidates) }
+          ? { referentProofEvidenceIds: preselectionReferentProofEvidenceIds(dialoguePreselection.candidates) }
           : {})
       });
-      const candidateField = applyDialogueInterpretationAdjustmentsV2({
+      const candidateField = applyDialogueInterpretationAdjustments({
         field: generatedCandidateField,
         candidates: dialoguePreselection.candidates,
         adjustments: dialogueInterpretationAdjustments
@@ -4413,10 +4293,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         const trigger = candidateMotionTrigger ?? inheritedRuntimeMotion?.trigger ?? "coherence_support_failure";
         let motion = inheritedRuntimeMotion;
         if (!motion) {
-          const recoveryDecision = deadlineCheckpoint("runtime.replan.acquire", 5_000);
-          // An unsatisfied claim still needs acquisition when its retrieved spans are irrelevant.
-          const consentStanding = searchConsentGranted(input.text);
-          if (recoveryDecision?.allowed !== false || consentStanding) {
+          phaseCheckpoint("runtime.replan.acquire");
+          {
             motion = await learnHydrateReplan({
               ownerInput: input,
               onProgress: input.runtimeControl?.onProgress,
@@ -4435,25 +4313,12 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               }, motion);
             }
           }
-          // Only when the acquisition never ran. This overwrote the real motion unconditionally, so an attempt that
-          // searched and simply found nothing was recorded as "unavailable / deadline_guard:not_started" -- the
-          // report said the turn never tried, when it had tried and come back empty. Two different facts, and the
-          // one that reached the log was the false one.
-          motion = performedRuntimeMotion ?? await runtimeMotionDeferredByDeadline({
-            episodeId,
-            requestedAuthority,
-            trigger,
-            requestText: input.text,
-            connectorConfigured: Boolean(deps.connectors),
-            decision: recoveryDecision
-          });
           events.push(await append(eventFactory.create({
             episodeId,
             typeId: "ActionPrepared",
             payload: toJsonValue({
               runtimeMotion: motion,
-              deadlineDecision: recoveryDecision,
-              acquisitionStarted: false
+              acquisitionStarted: true
             })
           })));
         }
@@ -4576,7 +4441,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         requirementField,
         deterministicReplay: deps.deterministicReplay,
         functionalGate,
-        calibrationModelSet: calibrationModels
+        calibrationModelSet: calibrationModels,
+        calibrationTaskClass
       });
       // The judge's rejected candidates are NOT deleted from working
       // memory: they stay as provisional, unpromoted entries (with their
@@ -4703,7 +4569,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         }
       });
       markTiming("candidateMs");
-      deadlineCheckpoint("runtime.candidates.complete", 0);
+      phaseCheckpoint("runtime.candidates.complete");
       const answerEntailment = selectedCandidateEntailment(answerEntailmentSeed, judged.selected);
       // The contradiction that gates the spoken answer is the selected candidate's own.
       //
@@ -4823,6 +4689,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           // ever run, and the turn answered with prose about the request instead of the program it had planned.
           // For a program request the built, tested program is the answer, so it runs.
           if (permission.allowed && !permission.dryRun) {
+            inlineExecutedCapabilityPlanIds.add(String(plan.id));
             events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityInvoked", payload: { capabilityId: capability.id, planId: plan.id } })));
             const buildTestMetadata = jsonRecord(jsonRecord(input.metadata).buildTest);
             const buildFaultInjection = typeof buildTestMetadata.faultInjection === "string" ? buildTestMetadata.faultInjection : undefined;
@@ -4832,7 +4699,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             })));
             let executiveDispatch: Awaited<ReturnType<typeof dispatchBuildTestThroughExecutive>> | undefined;
             const executeValidatedProgram = async (run: { episodeId: EpisodeId; construct: ConstructGraph }): Promise<BuildTestResult> => {
-              executiveDispatch = await dispatchBuildTestThroughExecutive({ deps, ...run, capabilityId: capability.id,
+              executiveDispatch = await dispatchBuildTestThroughExecutive({ deps, ...run, capabilityId: capability.id, approved,
                 planId: String(plan.id), conversationId: dialogueConversationId, operatorIds: activeOperatorIds,
                 hasher, clock, faultInjection: buildFaultInjection, signal: requestSignal });
               return executiveDispatch.buildTest;
@@ -4897,8 +4764,9 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
               events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityPlanned", payload: retryPlan })));
               const retryPermission = retryPlan.permission as { allowed?: boolean; dryRun?: boolean };
               if (!retryPermission.allowed || retryPermission.dryRun) return undefined;
+              inlineExecutedCapabilityPlanIds.add(String(retryPlan.id));
               events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityInvoked", payload: { capabilityId: retryCapability.id, planId: String(retryPlan.id) } })));
-              return (await dispatchBuildTestThroughExecutive({ deps, episodeId, construct: candidate, capabilityId: retryCapability.id,
+              return (await dispatchBuildTestThroughExecutive({ deps, episodeId, construct: candidate, capabilityId: retryCapability.id, approved: retryApproved,
                 planId: String(retryPlan.id), conversationId: dialogueConversationId, operatorIds: activeOperatorIds, hasher, clock, signal: requestSignal })).buildTest;
             };
             if (ownerProgramFailedToBuild) {
@@ -5149,12 +5017,11 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       });
       events.push(await append(eventFactory.create({ episodeId, typeId: "ConstructGraphBuilt", payload: construct })));
       events.push(await append(eventFactory.create({ episodeId, typeId: "ConstructGraphBuilt", payload: { substrate: assembly.audit, constructGraphId: spokenConstructGraph.id } })));
-      events.push(await append(eventFactory.create({ episodeId, typeId: "CounterfactualSimulated", payload: { counterfactual: counterfactualWorld.audit } })));
       events.push(await append(eventFactory.create({ episodeId, typeId: "ActionPrepared", payload: { safety: safetyWithPlans.audit, toolPlan: toolPlan.policyAudit } })));
       if (construct.program) events.push(await append(eventFactory.create({ episodeId, typeId: "ProgramGraphBuilt", payload: construct.program })));
       if (construct.artifacts.length) events.push(await append(eventFactory.create({ episodeId, typeId: "FileGraphBuilt", payload: { files: construct.artifacts.map(file => ({ path: file.path, contentHash: file.contentHash, role: file.role })) } })));
       markTiming("planningMs");
-      deadlineCheckpoint("runtime.planning.complete", 0);
+      phaseCheckpoint("runtime.planning.complete");
       const mouthStarted = Date.now();
       // Faithfulness is judged the same way the turn judges its own claim: put the wording back through
       // entailment against this turn's evidence. That is what lets the mouth say it in its own words instead
@@ -5167,6 +5034,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             nodes: graph.nodes,
             field,
             createdAt: clock.now(),
+            proofPosture: turnProofPosture,
             calibrationModels
           });
           return { support: verdict.support, contradiction: verdict.contradiction };
@@ -5177,6 +5045,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
 
       const speakInput = {
         requestText: input.text,
+        proofPosture: turnProofPosture,
         requestControlPatterns: turnRequestControlPatterns,
         requestClosedClassWords: new Set(requestClosedClassWords()),
         // Corroborated code shape, not a bare language name. "Java", "Ruby", "Swift" and "Python" are ordinary
@@ -5227,8 +5096,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         requestTurnId: String(episodeId),
         previousConversationPlan,
         requestCommunicativeAct: requestAct,
-        dialoguePlanningHandoff: createDiscoursePlanningHandoffV2({
-          state: previousDialogueCognitiveState,
+        dialoguePlanningHandoff: createDiscoursePlanningHandoff({
+          state: dialogueResolution.state,
           dialogueDependence: requirementField.dialogueDependence,
           inferentialDepth: requirementField.inferentialDepth,
           detailDemand: requirementField.brevityDetailBalance
@@ -5251,22 +5120,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             authority: requestedAuthority
           })
       };
-      const learnedMouthDecision = deadlineCheckpoint("mouth.realize.learned", estimateKneserNeyGenerationCostMs(64));
+      phaseCheckpoint("mouth.realize.learned");
       kernelTrace({
         stage: "mouth.realize.decision",
         label: "kernel.turn",
         support: {
-          learnedMouthAllowed: learnedMouthDecision?.allowed !== false,
-          deadlinePurpose: runtimeDeadline?.purpose ?? null,
-          decision: toJsonValue(learnedMouthDecision ?? null),
           hasSemanticConstruct: Boolean(semanticAnswerConstructFacts(spokenConstructGraph))
         }
       });
+      // One realizer. The learned mouth speaks, however long realization
+      // takes; the only bypass is the evaluation ablation, which speaks
+      // nothing rather than falling back to a second realizer.
       const realizeOnce = (realizationInput: SpeakInput) => evaluationComponent(
         "learned-mouth",
         "mouth.realize",
         () => mouth.speak(realizationInput),
-        () => deterministicMouth.speak(realizationInput)
+        () => Promise.resolve(unavailableSpokenOutput(realizationInput, text => hasher.digestHex(text), "learned_mouth_disabled"))
       );
       // Plan items 221-228, live routing: a turn whose own learned
       // requirement field demands extended generation must not collapse
@@ -5409,17 +5278,10 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           castSubjectIds: creativeCastSubjectIds,
           contentTerms: creativeContentTerms
         });
-        // A creative turn reaches generation only after retrieval and a cold role hydration, by which time the
-        // initial-response budget is spent and every section was refused ("empty realization", live 2026-09-10).
-        // The visible response has already been streamed; the story itself gets its own bounded allowance.
-        const extendedGenerationStarted = Date.now();
         extendedGenerationRun = await runExtendedGeneration({
           session: extendedSession,
           realizeSection: async (section, _index, priorSectionTexts, conditioning) => {
-            const sectionDecision = deadlineCheckpoint("runtime.mouth.extended_section", 1_000);
-            const creativeAllowance = requestedAuthority === "creative" && runtimeDeadline?.purpose !== "execution"
-              && Date.now() - extendedGenerationStarted < CREATIVE_GENERATION_ALLOWANCE_MS;
-            if (sectionDecision?.allowed === false && !creativeAllowance) return { text: "" };
+            phaseCheckpoint("runtime.mouth.extended_section");
             // The real established-facts conditioning (narrative-state.ts)
             // tells this section which cast members already appeared --
             // still-unintroduced members are boosted harder so the whole
@@ -5518,40 +5380,37 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       let spoken = extendedGenerationRun?.answer
         ? withSurfaceContract(speakInput, { ...primarySpoken, text: extendedGenerationRun.answer }, SURFACE_REALIZATION_STRATEGY_IDS.extendedGeneration)
         : primarySpoken;
-      deadlineCheckpoint("runtime.mouth.primary.complete", 0);
+      phaseCheckpoint("runtime.mouth.primary.complete");
       // A stub ("It", "The", an echoed request unit) recovers like an empty surface; brevity alone does not.
       const emptyAuthoritySurface = learnedSurfaceRealizesNothing({ learnedSurface: spoken.text, requestText: input.text, closedClassWords: corpusFunctionSymbols() })
         && (requestedAuthority === "factual" || requestedAuthority === "reasoned")
         && !runtimeDiagnosticRequested;
       if (emptyAuthoritySurface && !inheritedRuntimeMotion && !performedRuntimeMotion) {
-        const recoveryDecision = deadlineCheckpoint("runtime.replan.empty_mouth", 5_000);
-        if (recoveryDecision?.allowed !== false) {
-          const motion = await learnHydrateReplan({
-            ownerInput: input,
-            onProgress: input.runtimeControl?.onProgress,
-            adversarialSearch: counterclaimSearchForAcquisition(),
-            episodeId,
-            requestedAuthority,
-            trigger: "coherence_support_failure",
-            events,
-            priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
-          });
-          performedRuntimeMotion = motion;
-          if (runtimeMotionAddedEvidence(motion)) {
-            runtimeState.lastField = undefined;
-            return turn({
-              ...input,
-              metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
-            }, motion);
-          }
+        phaseCheckpoint("runtime.replan.empty_mouth");
+        const motion = await learnHydrateReplan({
+          ownerInput: input,
+          onProgress: input.runtimeControl?.onProgress,
+          adversarialSearch: counterclaimSearchForAcquisition(),
+          episodeId,
+          requestedAuthority,
+          trigger: "coherence_support_failure",
+          events,
+          priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
+        });
+        performedRuntimeMotion = motion;
+        if (runtimeMotionAddedEvidence(motion)) {
+          runtimeState.lastField = undefined;
+          return turn({
+            ...input,
+            metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
+          }, motion);
         }
         events.push(await append(eventFactory.create({
           episodeId,
           typeId: "ActionPrepared",
           payload: toJsonValue({
-            runtimeMotion: "not_started",
-            reason: "runtime-deadline-reserve",
-            deadlineDecision: recoveryDecision
+            runtimeMotion: performedRuntimeMotion,
+            reason: "runtime-motion-added-no-evidence"
           })
         })));
       }
@@ -5602,6 +5461,22 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         });
         answer = "";
       }
+      // When this turn's own force resolution is insufficient_support, the decline is the only speakable
+      // output. A terminal runtime-motion candidate asserts nothing and is composed from the request's own
+      // anchors, so the lane-level echo guards exempt it by design and the shape check above needs a fuller
+      // overlap than a fragment has — measured live 2026-12-19, a turn that had already resolved
+      // insufficient_support for "What is a creator?" spoke the one-word fragment "What" back as its answer.
+      // The gate is on the force, not the surface shape: an evidence-free dialogue-continuation selected under
+      // insufficient_support is withheld here, and the withheld-surface record renders the decline.
+      if (answer.trim() && insufficientSupportSpeechRefused(judged.selected, selectedAssistantForce.force)) {
+        kernelTrace({
+          stage: "turn.output.insufficient_support_motion_refused",
+          label: "kernel.turn",
+          counts: { answerChars: answer.length },
+          support: { selectedCandidateId: judged.selected.id, kind: judged.selected.kind, assistantForce: selectedAssistantForce.force }
+        });
+        answer = "";
+      }
       // A citation names where the answer came from; it asserts nothing of its own, so it is attached to the
       // release text and never to the text proof-carrying certification reads. Attached before, it became one more
       // sentence for releaseText to certify against evidence, was rejected, and took the whole citation out of the
@@ -5646,6 +5521,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
             requirement: judged.requirementSnapshot.requirement,
             qualityPositive: judged.requirementSnapshot.quality,
             outcome: turnOutcome,
+            taskClass: calibrationTaskClass,
             sourceRecordId: judged.selected.id,
             createdAt: clock.now()
           }));
@@ -5687,8 +5563,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           semanticPlanId: spoken.realizationTrace.selected.semanticPlanId ?? null,
           surfaceRealizationId: spoken.realizationTrace.selected.surfaceRealizationId ?? spoken.realizationTrace.selected.id,
           force: spoken.force,
-          assistantForce: mouthAssistantForce.force,
-          learnedMouthAdmitted: learnedMouthDecision?.allowed ?? true
+          assistantForce: mouthAssistantForce.force
         }
       });
       timingParts.mouthMs = Date.now() - mouthStarted;
@@ -5729,10 +5604,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         && !deps.evaluationCondition
         && !sourceStructuralCreativeSurface
       );
-      const answerRevisionDecision = answerRevisionEligible
-        ? deadlineCheckpoint("answer.revision", 900)
-        : undefined;
-      if (selectedProposal && answerRevisionEligible && answerRevisionDecision?.allowed !== false) {
+      if (answerRevisionEligible) phaseCheckpoint("answer.revision");
+      if (selectedProposal && answerRevisionEligible) {
         const revisionArtifacts = new Map<string, { spoken: SpokenOutput; validation: TurnResult["validationGraph"]; pca: ReturnType<typeof pca.certify> }>();
         const baselineVersion = revisionAnswerVersion({
           id: "revision:" + String(episodeId) + ":baseline",
@@ -5837,7 +5710,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         reportsSourceConflict: semanticProof.mutualSourceContradiction,
         unresolvedObligations: unresolvedObligationCount(answerEntailment.boundaries ?? entailmentResult.boundaries)
       });
-      const runtimeReadinessForEmission = runtimeOrchestrator.readiness({ dag: runtimeDag, safety: safetyWithPlans, retrieval, field, alphaRecord, entailment: answerEntailment, construct: spokenConstructGraph, assembly, toolPlan, capabilityPlans, counterfactual: counterfactualWorld, validation, emission: rawEmission });
+      const runtimeReadinessForEmission = runtimeOrchestrator.readiness({ dag: runtimeDag, safety: safetyWithPlans, retrieval, field, alphaRecord, entailment: answerEntailment, construct: spokenConstructGraph, assembly, toolPlan, capabilityPlans, validation, emission: rawEmission });
       const runtimeCoherence = decideRuntimeCoherence({
         requestText: input.text,
         answerText: answer,
@@ -5846,7 +5719,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         assistantForce: longPathBasisAnswer
           ? assistantForceFromLocalEvidenceAudit(longPathBasisAnswer.audit, emissionAssistantForce.force)
           : emissionAssistantForce.force,
-        counterfactual: judged.selected.kind === "counterfactual-response" ? counterfactualWorld : undefined,
         readiness: runtimeReadinessForEmission,
         discourseObject: discourseObjectTrace,
         mouthAudit: toJsonValue({ surfacePlan: spoken.surfacePlan, trace: spoken.realizationTrace, inspectRefs: spoken.inspectRefs, uncertainty: spoken.uncertainty }),
@@ -5886,48 +5758,35 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         && !inheritedRuntimeMotion
         && !performedRuntimeMotion
       ) {
-        const recoveryDecision = deadlineCheckpoint("runtime.replan.coherence", 5_000);
-        if (recoveryDecision?.allowed !== false) {
-          const motion = await learnHydrateReplan({
-            ownerInput: input,
-            onProgress: input.runtimeControl?.onProgress,
-            adversarialSearch: counterclaimSearchForAcquisition(),
-            episodeId,
-            requestedAuthority,
-            trigger: "coherence_support_failure",
-            events,
-            priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
-          });
-          performedRuntimeMotion = motion;
-          if (runtimeMotionAddedEvidence(motion)) {
-            runtimeState.lastField = undefined;
-            return turn({
-              ...input,
-              metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
-            }, motion);
-          }
-          events.push(await append(eventFactory.create({
-            episodeId,
-            typeId: "ActionPrepared",
-            payload: toJsonValue({
-              runtimeMotion: motion,
-              reason: "runtime-motion-added-no-evidence",
-              replanSkipped: true,
-              coherence: runtimeCoherenceTrace
-            })
-          })));
-        } else {
-          events.push(await append(eventFactory.create({
-            episodeId,
-            typeId: "ActionPrepared",
-            payload: toJsonValue({
-              runtimeMotion: "not_started",
-              reason: "runtime-deadline-reserve",
-              deadlineDecision: recoveryDecision,
-              coherence: runtimeCoherenceTrace
-            })
-          })));
+        phaseCheckpoint("runtime.replan.coherence");
+        const motion = await learnHydrateReplan({
+          ownerInput: input,
+          onProgress: input.runtimeControl?.onProgress,
+          adversarialSearch: counterclaimSearchForAcquisition(),
+          episodeId,
+          requestedAuthority,
+          trigger: "coherence_support_failure",
+          events,
+          priorRejectedHypotheses: priorRejectedHypothesesFromCandidates(judged.rejected, hasher)
+        });
+        performedRuntimeMotion = motion;
+        if (runtimeMotionAddedEvidence(motion)) {
+          runtimeState.lastField = undefined;
+          return turn({
+            ...input,
+            metadata: metadataWithRuntimeReplanMotion(input.metadata, motion)
+          }, motion);
         }
+        events.push(await append(eventFactory.create({
+          episodeId,
+          typeId: "ActionPrepared",
+          payload: toJsonValue({
+            runtimeMotion: motion,
+            reason: "runtime-motion-added-no-evidence",
+            replanSkipped: true,
+            coherence: runtimeCoherenceTrace
+          })
+        })));
       }
       markValidationWindow("replan");
       await deps.storage.constructs.putValidation(validation);
@@ -6045,79 +5904,34 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: { stateId: persisted.state.id, previousStateId: previousConversationPlan?.id ?? null,
             authority: selectedConversationPlan.authority, externallyFactual: false, persistence: persisted.result } });
       }
-      // The response is visible before this durable cognitive transition
-      // begins. The projection itself only admits proof-selected graph
-      // identities, so a fluent surface can never become a dialogue fact.
-      const dialogueProjection = projectProofBearingDialogueTurnV2({
-        conversationId: authorityDialogueState.conversationId,
-        turnId: String(episodeId),
-        turnIndex: (previousDialogueCognitiveState?.turnIndex ?? 0) + 1,
-        roleId: "session.role.owner",
-        surfaceHash: hasher.digestHex(input.text),
-        result: {
-          entailment: answerEntailment,
-          field,
-          evidence: selectedEvidence,
-          requirementField: toJsonValue(requirementField),
-          selectedCandidate: toJsonValue(judged.selected),
-          proofCarryingAnswer: pcaReport.audit
-        },
-        graph,
-        previousState: previousDialogueCognitiveState,
-        hasher
-      });
-      if (dialogueProjection.status === "observed") {
-        const dialogueResolution = resolveDiscourseStateV2({
-          observation: dialogueProjection.observation,
-          previousState: previousDialogueCognitiveState,
-          referents: dialogueProjection.referents,
-          topics: dialogueProjection.topics,
-          routeSignals: dialogueProjection.routeSignals,
-          provenanceBindings: dialogueProjection.provenanceBindings,
-          interpretationAdjustments: dialogueInterpretationAdjustments,
-          ...(dialogueInterpretationAdjustments.length
-            ? { interpretationContext: typedDialogueTurnContextV2(dialoguePreselection.candidates) }
-            : {}),
-          hasher
-        });
-        const persistedDialogueState = dialogueCognitiveMemory
-          ? await dialogueCognitiveMemory.persist(
+      // After-turn writer for the dialogue cognitive state resolved above.
+      // The reader at the top of the turn (durable head, then resident copy)
+      // only ever had a writer in tests; persisting here — after the answer
+      // is settled, alongside the conversation-plan persist — is what makes
+      // the next turn's previousDialogueCognitiveState real. A failed or
+      // conflicted compare-and-set leaves the prior head untouched and never
+      // retracts a settled answer, the same convention as the
+      // construction-cycle persist above.
+      if (dialogueCognitiveMemory) {
+        try {
+          const persistedDialogueState = await dialogueCognitiveMemory.persist(
             dialogueResolution.state,
             clock.now(),
             previousDialogueCognitiveState ?? null
-          )
-          : undefined;
-        if (!persistedDialogueState || persistedDialogueState.result.stored) {
-          residentDialogueCognitiveStates.set(dialogueConversationId, dialogueResolution.state);
-        } else {
-          // A concurrent turn advanced the head. Remove this predecessor
-          // before warming; otherwise the resident fast path would keep
-          // returning the rejected state forever.
-          residentDialogueCognitiveStates.delete(dialogueConversationId);
-          warmDialogueCognitiveState(dialogueConversationId);
-        }
-        kernelTrace({
-          stage: "dialogue.cognitive_state",
-          label: "kernel.turn",
-          counts: {
-            bindings: dialogueResolution.state.bindings.length,
-            admittedBindings: dialogueResolution.context.admittedBindings.length,
-            stored: persistedDialogueState?.result.stored ? 1 : 0
-          },
-          support: {
-            stateId: dialogueResolution.state.id,
-            previousStateId: previousDialogueCognitiveState?.id ?? null,
-            persistence: persistedDialogueState?.result ?? null,
-            projection: dialogueProjection.audit
+          );
+          if (persistedDialogueState.result.stored) {
+            residentDialogueCognitiveStates.set(dialogueConversationId, dialogueResolution.state);
           }
-        });
+          kernelTrace({ stage: "dialogue.cognitive_state", label: "kernel.turn", counts: { stored: persistedDialogueState.result.stored ? 1 : 0,
+            bindings: dialogueResolution.state.bindings.length, referents: dialogueResolution.state.referents.length },
+            support: { stateId: dialogueResolution.state.id, previousStateId: previousDialogueCognitiveState?.id ?? null,
+              persistence: persistedDialogueState.result } });
+        } catch {
+          // Durable continuity improves later turns; it is never a reason to
+          // fail a turn whose answer is already settled.
+        }
       } else {
-        kernelTrace({
-          stage: "dialogue.cognitive_state",
-          label: "kernel.turn",
-          counts: { stored: 0 },
-          support: { status: dialogueProjection.status, reasonId: dialogueProjection.reasonId, projection: dialogueProjection.audit }
-        });
+        residentDialogueCognitiveStates.set(dialogueConversationId, dialogueResolution.state);
       }
       await deps.storage.constructs.putEmission(emission);
       markValidationWindow("putEmission");
@@ -6127,7 +5941,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
       markValidationWindow("appendEmission");
       kernelTrace({ stage: "runtime.validation.window", label: "kernel.turn", durationMs: Date.now() - validationWindowStarted, counts: validationWindow });
       markTiming("validationMs");
-      deadlineCheckpoint("runtime.validation.complete", 0);
+      phaseCheckpoint("runtime.validation.complete");
       const actionGraph = actionGraphBuilder.build({ episodeId, plans: capabilityPlans, emission, policy });
       const afterTurnMaintenance = afterTurnMaintenanceDecision({ translationTarget, construct, capabilityPlans, assistantForce: emission.assistantForce });
       const incrementalLearningDisabled = deps.evaluationCondition?.flags.disableIncrementalLearning === true;
@@ -6161,7 +5975,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           support: {
             episodeId: String(episodeId),
             timing,
-            budgetExceeded: timing.budgetExceeded,
             capabilities: turnCapabilityManifest({ field: runtimeState.lastField, hydratedModels: surfaceLanguageMemory.models?.length ?? 0 })
           }
         });
@@ -6179,6 +5992,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           epistemicForce: emission.epistemicForce,
           assistantForce: emission.assistantForce,
           realizationAvailability: toJsonValue(spoken.realizationAvailability),
+          proofProvenance: spoken.proofProvenance ? toJsonValue(spoken.proofProvenance) : undefined,
           evidence: selectedEvidence,
           field,
           entailment: answerEntailment,
@@ -6208,9 +6022,8 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
           temporalConflicts: toJsonValue(temporalConflicts.map(([left, right]) => ({ leftEdgeId: String(left.id), rightEdgeId: String(right.id) }))),
           repoCognition,
           documentGeneration,
-          actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, counterfactual: counterfactualWorld.audit, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenanceDeferred: true, maintenance: afterTurnMaintenance.audit }),
+          actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenanceDeferred: true, maintenance: afterTurnMaintenance.audit }),
           proofCarryingAnswer: pcaReport.audit,
-          pface: pfaceEstimate?.audit,
           languageAcquisition: toJsonValue({ maintenanceDeferred: true, maintenance: afterTurnMaintenance.audit }),
           mouth: toJsonValue({ surfacePlan: spoken.surfacePlan, trace: spoken.realizationTrace, inspectRefs: spoken.inspectRefs, uncertainty: spoken.uncertainty }),
           runtimeCoherence: runtimeCoherenceTrace,
@@ -6271,16 +6084,46 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         connectorsConfigured: Boolean(deps.connectors),
         idFactory,
         now: clock.now()
-      }).filter(plan =>
-        functionalGate.gov
-        && functionalGate.fc
-        && (plan.phase === "read" || functionalGate.efc && Boolean(functionalGate.selectedGoalId))
-      );
+      });
       for (const plan of learningCapabilityPlans) {
         await deps.storage.capabilities.putPlan(plan);
         capabilityPlans.push(plan);
         if (requiresExplicitApproval(plan)) await deps.approvals?.observePending(plan);
         events.push(await append(eventFactory.create({ episodeId, typeId: "CapabilityPlanned", payload: plan })));
+      }
+      // The plan ledger's executor sweep (capability-plan-executor.ts): every
+      // plan this episode's writers persisted -- tool cognition, the learning
+      // acquisition lane directly above, the consent gate -- is drained here,
+      // once, after all of them have written, so no row is left sitting in
+      // "planned" for want of a reader. Plans the turn already executed
+      // inline under different executive identities are excluded by id. A
+      // sweep failure is recorded on the episode ledger, never surfaced as a
+      // turn failure: the answer above is already settled.
+      let plannedCapabilityOutcome: Awaited<ReturnType<typeof executePlannedCapabilityCalls>> | undefined;
+      try {
+        plannedCapabilityOutcome = await executeTurnPlannedCapabilities({
+          deps, episodeId, policy, hasher, now: () => clock.now(),
+          excludePlanIds: inlineExecutedCapabilityPlanIds,
+          ...(requestSignal ? { signal: requestSignal } : {})
+        });
+      } catch (error) {
+        events.push(await append(eventFactory.create({ episodeId, typeId: "FailureObserved", payload: toJsonValue({
+          stage: "capability.plan_executor", error: error instanceof Error ? error.message : String(error) }) })));
+      }
+      if (plannedCapabilityOutcome) {
+        const updatedPlansById = new Map(plannedCapabilityOutcome.plans.map(plan => [String(plan.id), plan]));
+        for (let index = 0; index < capabilityPlans.length; index++) {
+          const updated = updatedPlansById.get(String(capabilityPlans[index]!.id));
+          if (updated) capabilityPlans[index] = updated;
+        }
+        for (const execution of plannedCapabilityOutcome.executions) {
+          if (!execution.executed) continue;
+          events.push(await append(eventFactory.create({ episodeId,
+            typeId: execution.disposition === "succeeded" ? "CapabilitySucceeded" : "CapabilityFailed",
+            payload: toJsonValue({ capabilityId: execution.capabilityId, planId: execution.planId,
+              disposition: execution.disposition, executor: "capability-plan-executor",
+              ...(execution.receiptId ? { receiptId: execution.receiptId } : {}) }) })));
+        }
       }
       const mvpTrainingPlan = trainingOrchestrator.plan({
         train: { config: { learningGoals: learningGoals.length ? learningGoals : runtimeModel.learningGoals, policy } },
@@ -6318,7 +6161,6 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         support: {
             episodeId: String(episodeId),
             timing,
-            budgetExceeded: timing.budgetExceeded,
             capabilities: turnCapabilityManifest({ field: runtimeState.lastField, hydratedModels: surfaceLanguageMemory.models?.length ?? 0 })
           }
       });
@@ -6337,6 +6179,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         epistemicForce: emission.epistemicForce,
         assistantForce: emission.assistantForce,
           realizationAvailability: toJsonValue(spoken.realizationAvailability),
+          proofProvenance: spoken.proofProvenance ? toJsonValue(spoken.proofProvenance) : undefined,
         evidence: selectedEvidence,
         field,
         entailment: answerEntailment,
@@ -6371,7 +6214,7 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         temporalConflicts: toJsonValue(temporalConflicts.map(([left, right]) => ({ leftEdgeId: String(left.id), rightEdgeId: String(right.id) }))),
         repoCognition,
         documentGeneration,
-        actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, counterfactual: counterfactualWorld.audit, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenance: afterTurnMaintenance.audit }),
+        actionGraph: toJsonValue({ actionGraph: actionGraph.audit, toolPlan: toolPlan.policyAudit, safety: safetyWithPlans.audit, runtime: runtimeDag.audit, runtimeReadiness: runtimeReadinessForEmission.audit, runtimeCoherence: runtimeCoherenceTrace, discourseObject: discourseObjectTrace ?? null, constructSubstrate: assembly.audit, sourceAnchor: { sourceAnchorRequired: sourceAnchorAudit.required, sourceAnchorMatched: sourceAnchorAudit.evidence.length > 0, sourceAnchors: sourceAnchorAudit.anchors }, maintenance: afterTurnMaintenance.audit }),
         selfState,
         selfDistillation: selfDistillationAudit,
         functionalConsciousness: functionalConsciousnessAudit,
@@ -6385,14 +6228,16 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
         ...(inheritedRuntimeMotion ?? performedRuntimeMotion ? { runtimeMotion: toJsonValue((inheritedRuntimeMotion ?? performedRuntimeMotion) as RuntimeReplanMotion) } : {}),
         discourseObject: discourseObjectTrace,
         proofCarryingAnswer: pcaReport.audit,
-        pface: pfaceEstimate?.audit,
         languageAcquisition: languageAcquisition.audit,
         translation: translationPlan,
         mouth: toJsonValue({ surfacePlan: spoken.surfacePlan, trace: spoken.realizationTrace, inspectRefs: spoken.inspectRefs, uncertainty: spoken.uncertainty }),
         corrections: correctionMemory.summarize(correctionRules),
         userModelStore: userModelStoreToJson(userModelStore),
         brain,
-        learningLoop: toJsonValue({ loop: learningLoopPlan.audit, acquisitionPlans: learningCapabilityPlans, training: mvpTrainingPlan.audit, trainingStatus: mvpTrainingPlan.statusHistory }),
+        learningLoop: toJsonValue({ loop: learningLoopPlan.audit, acquisitionPlans: learningCapabilityPlans, training: mvpTrainingPlan.audit, trainingStatus: mvpTrainingPlan.statusHistory,
+          ...(plannedCapabilityOutcome ? { plannedCapabilityExecutions: plannedCapabilityOutcome.executions.map(execution => ({
+            planId: execution.planId, capabilityId: execution.capabilityId, disposition: execution.disposition, executed: execution.executed,
+            ...(execution.receiptId ? { receiptId: execution.receiptId } : {}) })) } : {}) }),
         timing,
         buildTest,
         ...evaluationTraceResult(),
@@ -6414,9 +6259,47 @@ function runtimeMotionAddedEvidence(motion: RuntimeReplanMotion | undefined): bo
   return { turn, prepareRequestCommunicativeAct };
 }
 
+/**
+ * The turn's executor sweep over the capability plan ledger, invoked once
+ * after the learning-plans loop has written the last of the episode's plans.
+ * A named helper because the turn body is a single large closure; the
+ * sweep's contract is small: no capability service configured means no
+ * sweep (undefined, the ledger keeps its rows for a configured runtime),
+ * and the owner/policy fingerprint matches the bound-capability dispatch so
+ * executive receipts land under the same identity as the turn's inline work.
+ * `excludePlanIds` carries the plans the turn already executed inline under
+ * different executive identities (bound-capability and build/test
+ * dispatch); the executor leaves those rows exactly as stored.
+ */
+export async function executeTurnPlannedCapabilities(input: {
+  deps: ScceKernelDeps;
+  episodeId: EpisodeId;
+  policy: PolicyProfile;
+  hasher: ReturnType<typeof createHasher>;
+  now: () => number;
+  excludePlanIds: ReadonlySet<string>;
+  signal?: AbortSignal;
+}): Promise<Awaited<ReturnType<typeof executePlannedCapabilityCalls>> | undefined> {
+  const capabilities = input.deps.capabilities;
+  if (!capabilities) return undefined;
+  return executePlannedCapabilityCalls({
+    audit: input.deps.storage.capabilities,
+    episodeId: input.episodeId,
+    capabilities,
+    policy: input.policy,
+    ownerId: input.deps.informationAccess?.principalId ?? "scce-runtime",
+    policyVersionId: `policy_${input.hasher.digestHex(canonicalStringify(input.deps.policy ?? {}))}`,
+    ...(input.deps.approvals ? { approvals: input.deps.approvals } : {}),
+    hasher: input.hasher,
+    now: input.now,
+    excludePlanIds: input.excludePlanIds,
+    ...(input.signal ? { signal: input.signal } : {})
+  });
+}
+
 // Build, repair, and connector operators share the same durable dispatcher and result store.
 async function dispatchBuildTestThroughExecutive(input: {
-  deps: ScceKernelDeps; episodeId: EpisodeId; construct: ConstructGraph; capabilityId: string; planId: string;
+  deps: ScceKernelDeps; episodeId: EpisodeId; construct: ConstructGraph; capabilityId: string; planId: string; approved: boolean;
   conversationId: string; operatorIds: readonly CognitiveOperatorId[]; hasher: ReturnType<typeof createHasher>;
   clock: ReturnType<typeof createClock>; faultInjection?: string;
   signal?: AbortSignal;
@@ -6429,7 +6312,10 @@ async function dispatchBuildTestThroughExecutive(input: {
     capabilities: input.deps.capabilities, episodeId: input.episodeId, taskId: `task_build_test_${input.planId}`,
     ownerId: input.deps.informationAccess?.principalId ?? "scce-runtime",
     policyVersionId: `policy_${input.hasher.digestHex(JSON.stringify(input.deps.policy ?? {}))}`,
-    capabilityId: input.capabilityId, approved: true,
+    // The planner already decided permission from the operator's actual
+    // approval (or the capability needs none); dispatch carries that
+    // decision, never a hardcoded approval of generated-program execution.
+    capabilityId: input.capabilityId, approved: input.approved,
     ...(input.signal ? { signal: input.signal } : {}),
     payload: toJsonValue({ episodeId: input.episodeId, construct: input.construct,
       ...(input.faultInjection ? { faultInjection: input.faultInjection } : {}) }),
@@ -6486,9 +6372,6 @@ function requireHydratedSurfaceLanguage<T>(value: T | undefined, context: string
   throw new Error(`hydrated runtime unavailable: required learned surface language for ${context}`);
 }
 
-function isResidentRuntimeNotWarmError(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith("hydrated runtime unavailable: resident");
-}
 
 /** Undefined when the host exposed no accounting, or when the two snapshots cannot be differenced. */
 function measuredTurnResourceUsage(start: ReturnType<typeof captureResourceUsageSnapshot>): { resourceUsage: NonNullable<TurnResult["timing"]>["resourceUsage"] } | undefined {
@@ -6730,20 +6613,21 @@ function evidenceInSubjectCommunity(
   return inside.length ? inside : [...evidence];
 }
 
-/** What the language cluster escalation must be able to spend before the deadline guard refuses it. */
-const LANGUAGE_CLUSTER_ESCALATION_MS = 900;
-/** What a cold semantic-frame fallback must be able to spend before it is admitted. */
-const REQUEST_SEMANTIC_FRAME_ESCALATION_MS = 900;
-
 /** Calibration steps to accumulate before one write. Learning is per turn; persistence is not. */
-const TURN_REQUIREMENT_FLUSH_STEPS = 16;
+// Flush cadence for the fitted turn-requirement model: every few learned
+// steps or half a minute, whichever first. Sixteen steps meant a short
+// session's learning died with the process and the shipped path restarted
+// from bootstrap forever.
+const TURN_REQUIREMENT_FLUSH_STEPS = 4;
+const TURN_REQUIREMENT_FLUSH_MS = 30_000;
 
-/** What the durable retrieval escalation must be able to spend before the deadline guard refuses it. */
-const DURABLE_RETRIEVAL_ESCALATION_MS = 1_200;
-/** How long a creative turn may keep realizing sections after the initial-response budget is spent. Bounded. */
-const CREATIVE_GENERATION_ALLOWANCE_MS = 12_000;
-
-/** A completed durable lookup changes the turn only through the existing source-admission authority. */
+/**
+ * A completed durable lookup changes the turn only when it carries the subject better than the resident slice.
+ * The source-admission authority measures that carriage (the counts), but it no longer re-filters the winning
+ * slice's evidence: both slices are retrieval products whose spans were admitted when retrieval produced them,
+ * and replacing the durable slice's evidence with a second pass's subset was the same double-admission defect
+ * as the turn-level audit (traced live 2026-12-19). Adoption keeps the durable slice whole.
+ */
 export function adoptAdmittedDurableGraphSlice(input: {
   resident: RuntimeGraphSliceValue;
   durable?: RuntimeGraphSliceValue;
@@ -6764,10 +6648,7 @@ export function adoptAdmittedDurableGraphSlice(input: {
   const counts = { residentCount: input.resident.evidence.length, residentAdmitted: residentAdmitted.length,
     durableCount: input.durable?.evidence.length ?? 0, durableAdmitted: durableAdmitted.length };
   if (!input.durable || !durableAdmitted.length) return { ...counts, slice: input.resident, adopted: false };
-  const admittedIds = new Set(durableAdmitted.map(span => String(span.id)));
-  return { ...counts, adopted: true, slice: { ...input.durable, evidence: durableAdmitted,
-    graph: graphFilteredToEvidence(input.durable.graph, durableAdmitted),
-    semanticFrameBoundEvidenceIds: input.durable.semanticFrameBoundEvidenceIds?.filter(id => admittedIds.has(id)) } };
+  return { ...counts, adopted: true, slice: input.durable };
 }
 
 function evidenceAdmissibleUnderAccessPolicy(
@@ -6820,16 +6701,6 @@ function trimToSentenceBoundary(text: string, limit: number): string {
 }
 
 
-/**
- * A stage that overruns its budget yields to a bounded alternative; the slow work keeps running and warms its cache.
- *
- * The turn deadline is checked between stages, which cannot help when one stage overruns its own estimate by twenty
- * times: a durable language-memory hydration measured at 30.3s inside a 10s turn, with every checkpoint after it
- * correctly reporting the budget already exceeded and nothing able to act on that. Racing the stage against its budget
- * makes it a boundary. The original promise is not cancelled -- there is nothing to cancel a database scan with -- so
- * it is left to finish and populate the cache the next turn will hit, with its rejection absorbed so a late failure
- * cannot surface as an unhandled rejection long after the turn returned.
- */
 
 /**
  * What cognition actually ran this turn, read from what the turn observed rather than from what exists.

@@ -50,7 +50,7 @@ export interface SparseTransportObjective {
   exactAnchorRowMassFloor: number;
 }
 
-export const SPARSE_TRANSPORT_OBJECTIVE_V1: SparseTransportObjective = {
+export const SPARSE_TRANSPORT_OBJECTIVE: SparseTransportObjective = {
   id: "scce.transport.objective.bootstrap.v1",
   featureWeight: 1,
   structuralWeight: 0.35,
@@ -384,7 +384,7 @@ function solveSparseTransport(input: SparseTransportSolveInput, prepared?: Spars
     throw new Error("transport support and target index do not match");
   }
   const hasher = input.hasher ?? createHasher();
-  const objective = validatedObjective(input.objective ?? SPARSE_TRANSPORT_OBJECTIVE_V1);
+  const objective = validatedObjective(input.objective ?? SPARSE_TRANSPORT_OBJECTIVE);
   const budget = transportBudget(input.budget);
   const targetById = prepared?.targetById ?? new Map(input.targetIndex.targets.map(target => [target.id, target]));
   // Geometry owns a bounded LRU per-source BFS cache. Keep one instance for this solve so each outer transport

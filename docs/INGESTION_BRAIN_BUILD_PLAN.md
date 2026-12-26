@@ -1,6 +1,10 @@
 # SCCE ingestion-to-runtime build plan
 
-Status: implementation active; read the latest results in
+Status: historical plan (Nov 2026), superseded where it conflicts with
+the current direction: SCCE is a local PostgreSQL-backed runtime and
+stays that way — there is no Cloudflare rewrite, and the Cloudflare
+Pages hosting requirement below is not current direction. Latest
+measured results: `PROOF_2026-12-17.md`; recovery history in
 `INGESTION_RECOVERY_AUDIT.md`. The saved 32-document training batch is a
 diagnostic candidate, not a qualified conversational brain.
 
@@ -171,7 +175,7 @@ parser regressions pass; unsupported coverage is visible; unrelated test
 failures are resolved or explicitly established as remaining blockers.
 
 Relevant boundaries: `wikipedia.ts`, `wikipedia-markup.ts`,
-`wikipedia-v3-ingestor.ts`, `typed-ingest.ts`, `source-family.ts` and their tests.
+`wikipedia-ingestor.ts`, `typed-ingest.ts`, `source-family.ts` and their tests.
 
 ## 2. One artifact and authority contract
 

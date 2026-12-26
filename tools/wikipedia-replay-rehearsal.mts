@@ -11,7 +11,7 @@ import {
 } from "@scce/kernel";
 import { createPostgresStorageAdapter, type PostgresStorageAdapter } from "../packages/adapters-node/src/postgres.js";
 import { readScceRuntimeConfig } from "../packages/adapters-node/src/config.js";
-import { createWikipediaV3Ingestor, type WikipediaV3IngestResult } from "../packages/adapters-node/src/wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor, type WikipediaIngestResult } from "../packages/adapters-node/src/wikipedia-ingestor.js";
 import { resolveWikipediaCorpusTarget } from "../packages/adapters-node/src/wikipedia.js";
 
 const OWNED_SCHEMA_PATTERN = /^scce_wikipedia_replay_rehearsal_[0-9a-f]+$/u;
@@ -22,7 +22,7 @@ type Check = { id: string; passed: boolean; detail: string };
 type LegacySchemaCount = { schema: string | null; total: number; tables: Record<string, number> };
 type LegacyCounts = { schema5: LegacySchemaCount; schema6: LegacySchemaCount };
 type Scenario = {
-  result: WikipediaV3IngestResult;
+  result: WikipediaIngestResult;
   resultPages: number;
   reachedEnd: boolean;
   learned: LearnedSnapshot;
@@ -227,7 +227,7 @@ async function learnedSnapshot(adapter: PostgresStorageAdapter): Promise<Learned
 
 async function scenario(
   storage: PostgresStorageAdapter,
-  config: Parameters<typeof createWikipediaV3Ingestor>[0]["config"],
+  config: Parameters<typeof createWikipediaIngestor>[0]["config"],
   dumpPath: string,
   mode: "full" | "resumed",
   reportPaths?: { statusPath: string; tracePath: string }
@@ -238,11 +238,11 @@ async function scenario(
     ? async (status: unknown): Promise<void> => { await writeFile(reportPaths.statusPath, JSON.stringify(status)); }
     : undefined;
   const input = (overrides: { maxPages?: number; fresh?: boolean; resume?: boolean } = {}) => ({ dumpPath, ...overrides, ...(onStatus ? { onStatus } : {}) });
-  const ingest = async (overrides: { maxPages?: number; fresh?: boolean; resume?: boolean } = {}): Promise<WikipediaV3IngestResult> => {
-    const ingestor = createWikipediaV3Ingestor({ storage, config, clock });
+  const ingest = async (overrides: { maxPages?: number; fresh?: boolean; resume?: boolean } = {}): Promise<WikipediaIngestResult> => {
+    const ingestor = createWikipediaIngestor({ storage, config, clock });
     return ingestor.ingest(input(overrides));
   };
-  const results: WikipediaV3IngestResult[] = [];
+  const results: WikipediaIngestResult[] = [];
   if (mode === "full") {
     results.push(await ingest({ fresh: true }));
   } else {
@@ -289,11 +289,11 @@ function runWikipediaReport(input: { schema: string; configPath: string; statusP
 
 async function lostCommitAckScenario(
   storage: PostgresStorageAdapter,
-  config: Parameters<typeof createWikipediaV3Ingestor>[0]["config"],
+  config: Parameters<typeof createWikipediaIngestor>[0]["config"],
   dumpPath: string
 ): Promise<{ learned: LearnedSnapshot; failedAfterCommit: boolean }> {
   const clock = createClock({ fixedTime: 1_700_000_000_000 });
-  const first = createWikipediaV3Ingestor({ storage, config, clock });
+  const first = createWikipediaIngestor({ storage, config, clock });
   const privateIngestor = first as unknown as {
     ingestLanguageShard: (...args: any[]) => Promise<unknown>;
   };
@@ -314,7 +314,7 @@ async function lostCommitAckScenario(
     if (!/lost commit acknowledgement after durable commit/u.test(safeMessage(error))) throw error;
     failedAfterCommit = true;
   }
-  const resumed = createWikipediaV3Ingestor({ storage, config, clock });
+  const resumed = createWikipediaIngestor({ storage, config, clock });
   await resumed.ingest({ dumpPath, resume: true });
   return { learned: await learnedSnapshot(storage), failedAfterCommit };
 }

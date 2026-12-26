@@ -1331,23 +1331,8 @@ export interface ScceStorage extends StorageAdmin {
    * honestly unavailable rather than defaulting to a permissive fallback.
    */
   policyEvolution?: PolicyEvolutionStore;
-  /**
-   * Optional: durable FTRL reranker model lifecycle store (Part A finding
-   * 9). Optional for the same reason as `policyEvolution` -- existing
-   * fixture-built storage doubles need no changes; absent means retrieval
-   * ranking stays BM25-only, never a silent fallback to an unvalidated
-   * model.
-   */
-  sparseRanking?: import("./sparse-ranking-lifecycle.js").SparseRankingModelStore;
   /** Durable relation-potential artifact lifecycle; present on the Postgres adapter. */
   relationPotentialModels?: import("./relation-potential-lifecycle.js").RelationPotentialModelStore;
-  /**
-   * Optional: durable, replayable pairwise-comparison log backing the
-   * FTRL held-out evaluation gate (Part A finding 9, stage 6). Separate
-   * from `sparseRanking` for the same reason `sparseRankingComparisons`
-   * is separate on `ScceKernelDeps` -- see that field's doc comment.
-   */
-  sparseRankingComparisons?: import("./sparse-ranking-comparison-log.js").SparseRankingComparisonLogStore;
   /**
    * Optional: durable corpus-wide translation-seed store (plan item 121).
    * Optional for the same reason as `policyEvolution` -- existing
@@ -1478,8 +1463,10 @@ export interface KernelRuntimePorts {
   capabilities?: import("./capability-runtime.js").RuntimeCapabilities;
 }
 
-// Includes bounded lexical pages, source-owned construction decision pages, and durable event append positions.
-export const POSTGRES_SCHEMA_VERSION = 42;
+// Includes bounded lexical pages, source-owned construction decision pages, durable event append positions,
+// interned graph evidence associations/labels (45), interned graph edge endpoints/relations/node types (46),
+// and anchor-only stored evidence features with the visual ivfflat index dropped (47).
+export const POSTGRES_SCHEMA_VERSION = 48;
 
 export const POSTGRES_REQUIRED_TABLES = [
   "storage_meta",
@@ -1494,6 +1481,8 @@ export const POSTGRES_REQUIRED_TABLES = [
   "graph_edges",
   "graph_hyperedges",
   "graph_evidence_associations",
+  "graph_information_labels",
+  "graph_terms",
   "quarantine_sources",
   "relation_observations",
   "semantic_proofs",
@@ -1603,6 +1592,12 @@ export interface ScceKernelDeps {
    * artifact once the adapter has hydrated it. Absent means the field engine runs its identity branch.
    */
   relationPotentialModel?: RelationPotentialModel | (() => RelationPotentialModel | undefined);
+  /**
+   * Optional fitted calibration model set installed from a durable artifact (see calibration-artifact.ts), or a
+   * provider that yields it once the adapter has loaded the artifact. When present it is the set turns consult;
+   * absent means runtime-memory-control refits from the calibration observation table on its cache cycle.
+   */
+  calibrationModelSet?: import("./calibration-spine.js").CalibrationModelSet | (() => import("./calibration-spine.js").CalibrationModelSet | undefined);
   /** Explicit opt-in weights that allow bounded field-operator output to rerank activation mass. */
   fieldOperatorRouting?: import("./field.js").FieldOperatorRoutingConfig;
   /** Durable fit/validate/promote store for the relation-potential artifact. */
@@ -1651,25 +1646,6 @@ export interface ScceKernelDeps {
   functionalCognitionOffloadProcess?: boolean;
   /** Durable executive state; capability execution requires the shared capabilities service. */
   executive?: DurableExecutiveEpisode;
-  /**
-   * Durable FTRL model lifecycle store for shadow-mode retrieval reranking
-   * (Part A finding 9, stage 2). When present, `runtime-graph-retrieval.ts`
-   * computes an FTRL shadow ranking alongside BM25 for the active checkpoint
-   * of `graph.node_rank.v1` and traces the comparison -- it never changes
-   * which candidates a turn actually uses. When absent, no shadow ranking is
-   * computed; this keeps every pre-existing `ScceKernelDeps` fixture valid.
-   */
-  sparseRankingModels?: import("./sparse-ranking-lifecycle.js").SparseRankingModelStore;
-  /**
-   * Durable, replayable log of real pairwise comparisons (Part A finding
-   * 9, stage 6's prerequisite): separate from `sparseRankingModels`
-   * because a held-out evaluation needs individual examples to replay
-   * against a temporal split, not just the FTRL model's current online
-   * weights. When absent, no comparison examples are recorded and
-   * `evaluateFtrlHeldOut` has nothing to evaluate -- this keeps every
-   * pre-existing `ScceKernelDeps` fixture valid.
-   */
-  sparseRankingComparisons?: import("./sparse-ranking-comparison-log.js").SparseRankingComparisonLogStore;
   /**
    * Explicit opt-in required before the ingestion runtime will recognize and
    * compile `scce.request_requirement_corpus.v1` source text into production

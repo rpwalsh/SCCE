@@ -1,7 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { createServer } from "node:http";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { codeSurfaceTokens, persistedKneserNey, trainKneserNey, toJsonValue } from "@scce/kernel";
 import { findCodeVerifierCapability, type StructuredPatchValidationPolicy } from "@scce/adapters-node";
 import { handleRequest, type ApiContext } from "../routes.js";
+import { requireNativeToolchain } from "../../../adapters-node/src/__tests__/fixtures/native-toolchain.js";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) {
@@ -286,19 +286,34 @@ fn main() { let mut input=String::new(); io::stdin().read_to_string(&mut input).
 }];
 
 describe("test-authored reference applications through the production workspace HTTP seam", () => {
- for (const app of applications) for (const defect of ["binding", "behavior", "multiple-behavior", "syntax"] as const) it.skipIf(!existsSync(app.executable))(`${app.language} learns the ${defect} repair from source and passes native application, unit and E2E gates`, async () => {
+ for (const app of applications) for (const defect of ["binding", "behavior", "multiple-behavior", "syntax"] as const) it(`${app.language} learns the ${defect} repair from source and passes native application, unit and E2E gates`, async testContext => {
+  // Toolchains resolve through discovery on this machine; the Windows paths
+  // in the fixtures above are placeholders replaced below, not requirements.
+  const capability = await requireNativeToolchain(testContext, app.language);
+  const sibling = (name: string) => capability.verifier.command.includes("/") || capability.verifier.command.includes("\\")
+   ? path.join(path.dirname(capability.verifier.command), process.platform === "win32" ? `${name}.exe` : name) : name;
+  const resolved = new Map([[go, capability.verifier.command], [javac, capability.verifier.command], [java, sibling("java")],
+   [cargo, sibling("cargo")], [cpp, capability.verifier.command], [dotnet, capability.verifier.command], [python, capability.verifier.command]]);
+  const resolveCommand = (value: string) => resolved.get(value) ?? value;
   const root = await mkdtemp(path.join(tmpdir(), "scce-native-application-"));
   roots.push(root);
   const prepared = await app.prepare?.();
   const files = { ...app.files, ...(prepared?.files ?? {}), [app.target]: defect === "binding" ? app.broken : defect === "behavior" ? app.behaviorBroken : defect === "syntax" ? app.syntaxBroken : app.multipleBehaviorBroken };
   for (const [relative, content] of Object.entries(files)) {
+   let rewritten = content;
+   for (const [placeholder, command] of resolved) rewritten = rewritten.replaceAll(placeholder,
+    relative.endsWith(".json") ? JSON.stringify(command).slice(1, -1) : command);
+   files[relative] = rewritten;
+  }
+  for (const [relative, content] of Object.entries(files)) {
    await mkdir(path.dirname(path.join(root, relative)), { recursive: true });
    await writeFile(path.join(root, relative), content);
   }
   const before = await fileTree(root);
-  const policy: StructuredPatchValidationPolicy = { schemaVersion: "scce.patch-validation-policy.v1", id: `test-authored-${app.language}-application.v1`, commands: prepared?.commands ?? app.commands,
+  const policy: StructuredPatchValidationPolicy = { schemaVersion: "scce.patch-validation-policy.v1", id: `test-authored-${app.language}-application.v1`,
+   commands: (prepared?.commands ?? app.commands).map(command => ({ ...command, executable: resolveCommand(command.executable), argv: command.argv.map(resolveCommand) })),
    timeoutMs: 120_000, maxOutputBytes: 1_000_000, maxWorkspaceFiles: 64, maxWorkspaceBytes: 1_000_000,
-   environment: { RUSTC: "C:/Users/react/.cargo/bin/rustc.exe" } };
+   environment: app.language === "rust" ? { RUSTC: capability.verifier.command } : {} };
   const model = trainKneserNey(codeSurfaceTokens(app.source), { order: 5, discount: 0.75, vocabularyLimit: 8192 });
   const record = { id: `test-authored-training-reference:ledger:${app.language}`, streamId: `oss_code:${app.target}`, languageHint: "opaque.source-language-hint", maxOrder: model.order, discount: model.discount, updatedAt: 1,
    modelJson: toJsonValue({ sourceSystem: "oss_code", formalLanguage: app.language, sourceOrigin: "test-authored-training-reference", model: persistedKneserNey(model) }) };

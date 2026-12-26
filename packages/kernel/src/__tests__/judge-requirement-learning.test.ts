@@ -13,6 +13,7 @@ import {
 } from "../calibration-spine.js";
 import { createInMemoryDialogueMemoryStore } from "../dialogue-learning.js";
 import { createJudge } from "../judge.js";
+import { deriveTurnRequirementField } from "../turn-requirements.js";
 import type { CandidateField, CandidateQuality, CandidateSurface } from "../candidate.js";
 import type { PolicyProfile, EvidenceId } from "../types.js";
 import type { TurnRequirementField } from "../turn-requirements.js";
@@ -120,13 +121,14 @@ describe("judge requirement-weight learning", () => {
     expect(persisted).toHaveLength(30);
   });
 
-  it("judge.select threads requirementSnapshot only through the requirement-field path", () => {
+  it("judge.select always threads requirementSnapshot (one judge, requirement-field path)", () => {
     const truth = candidate("candidate.plain", { truthSupport: 0.7 });
     const decision = createJudge().select({
       field: candidateField([truth]),
-      policy: policy()
+      policy: policy(),
+      requirementField: deriveTurnRequirementField({ requestText: "What is true?" })
     });
-    expect(decision.requirementSnapshot).toBeUndefined();
+    expect(decision.requirementSnapshot).toBeDefined();
   });
 });
 

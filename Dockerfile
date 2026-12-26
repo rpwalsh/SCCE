@@ -61,10 +61,15 @@ COPY --from=build /app/packages/kernel/package.json ./packages/kernel/package.js
 COPY --from=build /app/packages/kernel/dist ./packages/kernel/dist
 COPY --from=build /app/packages/adapters-node/package.json ./packages/adapters-node/package.json
 COPY --from=build /app/packages/adapters-node/dist ./packages/adapters-node/dist
-COPY --from=build /app/packages/ui/package.json ./packages/ui/package.json
-COPY --from=build /app/packages/ui/dist ./packages/ui/dist
 COPY --from=build /app/packages/server/package.json ./packages/server/package.json
 COPY --from=build /app/packages/server/dist ./packages/server/dist
+# GraphQL transport reads these beside dist at runtime; without them /api/graphql cannot start.
+COPY --from=build /app/packages/server/schema.graphql ./packages/server/schema.graphql
+COPY --from=build /app/packages/server/operations.json ./packages/server/operations.json
+# The workbench is served from packages/workbench/dist (workbench-assets.ts); the runtime
+# image previously omitted it, so /workbench/ 404ed in Docker while working on the host.
+COPY --from=build /app/packages/workbench/package.json ./packages/workbench/package.json
+COPY --from=build /app/packages/workbench/dist ./packages/workbench/dist
 
 COPY deploy/container-entrypoint.mjs ./deploy/container-entrypoint.mjs
 
@@ -73,6 +78,8 @@ RUN mkdir -p /workspace /scratch /results /app/.tmp /app/.scce /app/artifacts \
 VOLUME ["/workspace", "/scratch", "/results", "/app/.tmp", "/app/.scce", "/app/artifacts"]
 
 USER node
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=4 \
+  CMD node -e "fetch('http://127.0.0.1:3873/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["node", "/app/deploy/container-entrypoint.mjs"]
 CMD ["node", "packages/server/dist/index.js", "--config", "/config/scce.config.json"]
 

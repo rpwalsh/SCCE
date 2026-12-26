@@ -45,6 +45,7 @@ import {
 import type { ScceKernelDeps } from "./storage.js";
 import {
   createTypedIngestProjector,
+  slimTypedIngestDiagnostics,
   graphFromStructuredSemanticCandidates
 } from "./typed-ingest.js";
 import {
@@ -498,7 +499,7 @@ export function createIngestionRuntime(options: {
           graphNodes += typedProjection.graphNodes.length;
           graphEdges += typedProjection.graphEdges.length;
           graphHyperedges += typedProjection.graphHyperedges.length;
-          events.push(await append(eventFactory.create({ episodeId, typeId: "GraphUpdated", payload: { typedIngest: typedProjection.diagnostics } })));
+          events.push(await append(eventFactory.create({ episodeId, typeId: "GraphUpdated", payload: { typedIngest: slimTypedIngestDiagnostics(typedProjection.diagnostics) } })));
         }
 
         const languageTrainingText = jsonRecord(sourceMetadata).sourceReferenceBindings || Array.isArray(jsonRecord(sourceMetadata).transcriptTurns)
@@ -618,7 +619,8 @@ export function createIngestionRuntime(options: {
         const models = labelRecords(compiledBatch.models, informationLabel);
         const units = labelRecords(compiledBatch.units, informationLabel);
         const capabilityPatterns = compileCapabilityDemonstrations({ sourceText,
-          owner: { sourceId, sourceVersionId, contentHash: source.contentHash, profileId: profile.id }, evidence: admittedSpans, hasher, updatedAt: now });
+          owner: { sourceId, sourceVersionId, contentHash: source.contentHash, profileId: profile.id }, evidence: admittedSpans, hasher, updatedAt: now,
+          explicitRequest: input.compileCapabilityDemonstrations === true });
         const learnedPatterns = labelRecords([...compiledBatch.patterns, ...capabilityPatterns], informationLabel);
         const requestRequirementPatternIds = new Set(
           (requestRequirementLearning?.patterns ?? []).map(pattern => pattern.id)
@@ -668,7 +670,7 @@ export function createIngestionRuntime(options: {
             : compiledBatch.audit
         })));
         } else {
-          events.push(await append(eventFactory.create({ episodeId, typeId: "SymbolPatternLearned", payload: { skipped: "no language-bearing observations", uri: file.uri, typedIngest: typedProjection.diagnostics } })));
+          events.push(await append(eventFactory.create({ episodeId, typeId: "SymbolPatternLearned", payload: { skipped: "no language-bearing observations", uri: file.uri, typedIngest: slimTypedIngestDiagnostics(typedProjection.diagnostics) } })));
         }
         }
         if (decision.activeInfluence.graph) {
@@ -687,7 +689,7 @@ export function createIngestionRuntime(options: {
           graphHyperedges += builtGraph.hyperedges.length;
           events.push(await append(eventFactory.create({ episodeId, typeId: "GraphUpdated", payload: builtGraph.diagnostics })));
         }
-        await deps.storage.ingestion.put({ ...item.checkpoint, phase: "stored", status: "complete", offsetBytes: file.bytes.byteLength, contentHash: originalContentHash, byteLength: file.bytes.byteLength, updatedAt: clock.now(), metadata: { ...(item.checkpoint.metadata as Record<string, JsonValue>), typedIngest: typedProjection.diagnostics } });
+        await deps.storage.ingestion.put({ ...item.checkpoint, phase: "stored", status: "complete", offsetBytes: file.bytes.byteLength, contentHash: originalContentHash, byteLength: file.bytes.byteLength, updatedAt: clock.now(), metadata: { ...(item.checkpoint.metadata as Record<string, JsonValue>), typedIngest: slimTypedIngestDiagnostics(typedProjection.diagnostics) } });
         events.push(await append(eventFactory.create({ episodeId, typeId: "EvidenceLinked", payload: { sourceVersionId, diagnostics: extracted.diagnostics } })));
         });
       }

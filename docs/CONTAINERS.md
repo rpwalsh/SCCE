@@ -22,10 +22,27 @@ image. The database image is pinned by digest: PostgreSQL **16.14**, pgvector
 not a claim of parity with the host's PostgreSQL 16.11 / Windows collation.
 New container databases use UTF-8 and `C.UTF-8`; processes use UTC.
 
-The frontend is already served by the API server (`packages/ui` is included in
-the application image). Frontend, server/API and backend therefore all run in
+The frontend is already served by the API server (`packages/workbench` dist is
+included in the application image). Frontend, server/API and backend therefore all run in
 Docker, in two resident containers. A separate frontend service would duplicate
 the existing serving path without reducing memory use.
+
+### Memory ceilings
+
+Heap ceilings differ by lane on purpose; they are not interchangeable
+defaults. As of 2026-12-16:
+
+| Lane | Node old-space ceiling | Where set |
+|---|---:|---|
+| Host CLI / server (`pnpm scce`, `pnpm server`) | 7168 MiB | root `package.json` scripts |
+| Unit tests (single fork, per shard) | 7168 MiB (`SCCE_TEST_HEAP_MB` overrides) | `vitest.config.ts` |
+| Container serving | 1536 MiB | `compose.yaml` `NODE_OPTIONS` |
+| Container heavy worker / evaluation | 3072 MiB | `compose.yaml` `NODE_OPTIONS` |
+| Disposable test rehearsal | 3072 MiB | `compose.test.yaml` `NODE_OPTIONS` |
+
+A ceiling is not an allocation and not a qualification: the whole-machine
+8 GB qualification remains open, and container limits below bound resource
+use without proving every training batch fits.
 
 ### This 16 GB machine
 
@@ -79,16 +96,19 @@ path; Gutenberg, OSS, Wikipedia and dialogue use their existing CLI commands.
 Custom registry entries may be configured without changing Compose. Multilingual
 corpora retain source language identities; they are not folded into English.
 
-`/data/models` is a separate read-only mount for local visual/OCR model assets and
-`calibration/prod-calibrations.json`. Models are not downloaded at ingestion.
+`/data/models` is a separate read-only mount for local visual/OCR model assets.
+There is no private calibration file to mount: the shipped calibration
+values are the public bootstrap values (see
+[private-runtime/README.md](../private-runtime/README.md)). Models are not
+downloaded at ingestion.
 Enable visual/sensor features and point them at actual mounted assets in a local
 config when needed. Missing assets do not establish a working capability.
 
 Sources can stay in their current directories. Use additional mounts as shown in
 `deploy/compose.corpora.example.yaml`; add equivalent entries for every external
-corpus directory you use. The verified English Wikipedia directory on the current
-machine is `C:/Users/react/OneDrive/Documents/yopp/data/wiki`. Set
-`SCCE_WIKIPEDIA_DIR` to that directory when using the example override. The sample
+corpus directory you use. Set `SCCE_WIKIPEDIA_DIR` to the directory holding your own dump and
+index when using the example override; no machine-specific path is
+baked into this repository's documentation. The sample
 config names the full `enwiki-latest-pages-articles-multistream.xml.bz2` and its
 plain-text `enwiki-latest-pages-articles-multistream-index.txt`, not a shard.
 Mounting a file does not authorize or start ingestion.

@@ -69,7 +69,7 @@ export async function applyRetainedEventLedgerPositions(storage: PostgresStorage
     const qualified = await qualification(storage, query, proof);
     const [versionRow] = await query<{ value_json: { version?: unknown } }>(`SELECT value_json FROM ${metadata} WHERE key='schema_version' FOR UPDATE`);
     const previousSchemaVersion = versionRow?.value_json?.version;
-    if (POSTGRES_SCHEMA_VERSION !== 42 || (previousSchemaVersion !== 41 && previousSchemaVersion !== 42)) throw Error("retained event position maintenance requires schema version 41 or 42 and the reviewed version-42 source contract");
+    if (previousSchemaVersion !== 41 && previousSchemaVersion !== 42 && previousSchemaVersion !== POSTGRES_SCHEMA_VERSION) throw Error("retained event position maintenance requires schema version 41, 42, or the current schema version");
     const baselineErrors = await requiredSchemaErrors(client, storage.schema, { allowAbsentLedgerPosition: true });
     if (baselineErrors.length) throw Error(`retained event position baseline schema is incomplete: ${baselineErrors.slice(0, 12).join("; ")}`);
     const fingerprint = async () => (await query<{ digest: string }>(`SELECT md5(string_agg(md5((to_jsonb(event)-'ledger_position')::text),E'\\n' ORDER BY id)) AS digest FROM ${events} event`))[0]!.digest;

@@ -78,9 +78,9 @@ function fixture(bindingSets = new Map<string, SourceTextReplayBindingSet>()) {
   const host: SourceTextReplayStorageHost = { getOwnerDocuments, loadWitness, loadSemanticFactors, publishBindingSet, loadBindingSet };
   const store = createSourceTextReplayStore(host);
   const noQueries = vi.fn(async () => { throw Error("unexpected SQL in durable-only fixture"); });
-  const base = createCanonicalCreativeEventCodec({ table: name => `"fixture"."${name}"`, query: noQueries,
-    transaction: async work => work(), requireWritableInformationLabel: () => { throw Error("unexpected creative label"); },
-    informationAccessPredicate: () => ({ sql: "TRUE", params: [] }) } as CreativeEventStorageHost);
+  const base = createCanonicalCreativeEventCodec({ table: (name: string) => `"fixture"."${name}"`, query: noQueries,
+    transaction: async (work: () => Promise<never>) => work(), requireWritableInformationLabel: () => { throw Error("unexpected creative label"); },
+    informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), internedInformationAccessPredicate: () => ({ sql: "TRUE", params: [] }) } as unknown as CreativeEventStorageHost);
   return { store, state, base, loadWitness, loadSemanticFactors, getOwnerDocuments, publishBindingSet, loadBindingSet, bindingSets, noQueries };
 }
 

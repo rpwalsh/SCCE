@@ -28,6 +28,7 @@ import {
   createUniversalCreativeEventConstructionCompiler,
   compileCreativeEventCompatibilityCorpus,
   compileLanguageTrainingBatch,
+  CREATIVE_SOURCE_SURFACE_ACQUISITION_RECIPE_ID,
   hydrateLanguageConstructionPatterns,
   type ScceEvent,
   type TurnResult,
@@ -71,7 +72,7 @@ describe("production owner program turn through the API", () => {
     const hasher = createHasher(), contentHash = `sha256_${hasher.digestHex(source)}` as EvidenceSpan["contentHash"];
     const evidence = [{ ...creativeLanguageSource(), id: "evidence.action.api", sourceId: "source.action.api", sourceVersionId: "version.action.api",
       text: source, textPreview: source, contentHash, byteEnd: Buffer.byteLength(source), charEnd: [...source].length }] as EvidenceSpan[];
-    const patterns = compileCapabilityDemonstrations({ sourceText: source,
+    const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText: source,
       owner: { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.action.api" },
       evidence, hasher, updatedAt: 1 });
     const storage = integrationStorage({ events: [], workspace: { id: "workspace.action.api" } as WorkspaceRecord, sources: [],
@@ -122,7 +123,7 @@ describe("production owner program turn through the API", () => {
     const hasher = createHasher(), contentHash = `sha256_${hasher.digestHex(source)}` as EvidenceSpan["contentHash"];
     const evidence = [{ ...creativeLanguageSource(), id: "evidence.plan.api", sourceId: "source.plan.api", sourceVersionId: "version.plan.api",
       text: source, textPreview: source, contentHash, byteEnd: Buffer.byteLength(source), charEnd: [...source].length }] as EvidenceSpan[];
-    const patterns = compileCapabilityDemonstrations({ sourceText: source,
+    const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText: source,
       owner: { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.plan.api" },
       evidence, hasher, updatedAt: 1 });
     expect(patterns).toHaveLength(1);
@@ -583,7 +584,7 @@ describe("production owner program turn through the API", () => {
       const role = state.creativeEventCompatibilityModels.flatMap(model => creativeSourceUtterances(model, profile.id, hasher))
         .flatMap(utterance => utterance.requestRoles.map(role => ({ role, surface: [...utterance.request.surface].slice(role.startCodePoint, role.endCodePoint).join("") })))
         .find(row => row.surface === sourceValue)?.role;
-      expect(role?.surfaceAcquisition).toEqual({ recipe: "kernel.creative_source_surface_acquisition.v2", occurrenceCount: 6 });
+      expect(role?.surfaceAcquisition).toEqual({ recipe: CREATIVE_SOURCE_SURFACE_ACQUISITION_RECIPE_ID, occurrenceCount: 6 });
     }
     const events: ScceEvent[] = [];
     const storage = integrationStorage({ events, workspace, sources: [], constructionEvidence: [source], languageProfiles: [profile],
@@ -605,6 +606,7 @@ describe("production owner program turn through the API", () => {
       return languagePatterns.filter(pattern => {
         const value = pattern.patternJson as Record<string, unknown>;
         return (!query?.sourceSystem || query.sourceSystem === value.sourceSystem)
+          && (!query?.sourceSystems || query.sourceSystems.includes(String(value.sourceSystem)))
           && (!query?.profileId || query.profileId === pattern.profileId)
           && (!query?.profileIds || query.profileIds.includes(pattern.profileId))
           && (!query?.patternSchemas || query.patternSchemas.includes(String(value.schema)))
@@ -647,7 +649,8 @@ describe("production owner program turn through the API", () => {
       }
       else expect(body.answer.replace(/\s+/gu, " ")).toBe(human.turns[1]!.surface.replace(/\s+/gu, " "));
     }
-    if (seedIdentity) expect(queries.some(query => query?.sourceSystem && corpusSourceAlias(query.sourceSystem) === "gutenberg")).toBe(true);
+    if (seedIdentity) expect(queries.some(query => [query?.sourceSystem, ...(query?.sourceSystems ?? [])]
+      .some(system => system && corpusSourceAlias(system) === "gutenberg"))).toBe(true);
     context = await createContext();
     const lowercase = await fetch(`http://127.0.0.1:${address.port}/api/turn?full=1`, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ text: human.turns[0]!.surface.toLocaleLowerCase(), conversationId: "conversation.human.utterance.lowercase" }) });
@@ -656,7 +659,7 @@ describe("production owner program turn through the API", () => {
     expect(lowercaseBody.answer.replace(/\s+/gu, " ")).toBe(human.turns[1]!.surface.replace(/\s+/gu, " "));
     const sourceReads = queries.filter(query => query?.patternIds?.length);
     expect(sourceReads.length).toBeGreaterThan(0);
-    expect(sourceReads.every(query => query?.sourceSystem === undefined && query?.profileIds === undefined)).toBe(true);
+    expect(sourceReads.every(query => query?.sourceSystem === undefined && query?.sourceSystems === undefined && query?.profileIds === undefined)).toBe(true);
     const arithmetic = await fetch(`http://127.0.0.1:${address.port}/api/turn?full=1`, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ text: "7 - 10", conversationId: "conversation.human.utterance.arithmetic" }) });
     expect(arithmetic.status).toBe(200);

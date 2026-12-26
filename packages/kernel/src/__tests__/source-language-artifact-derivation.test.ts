@@ -38,13 +38,21 @@ describe("source-derived language artifact replay", () => {
     expect({ units: derived.units, semanticFrames: derived.semanticFrames })
       .toEqual({ units: compiled.units, semanticFrames: compiled.semanticFrames });
     expect(compiled.sourceArtifactDerivation).toEqual({ receipt: derived.receipt, measurement: derived.measurement });
-    // Frozen against the old, independent ngram-memory producer before its
-    // unit/frame implementation was extracted into the replay primitive. The
-    // oracle includes ordinary whitespace/control graphemes; only SCCE's
-    // reserved source-role marker is excluded.
+    // Frozen unit/frame oracle. The oracle includes ordinary
+    // whitespace/control graphemes; only SCCE's reserved source-role marker
+    // is excluded. Re-frozen for recipe v10, which aggregates the
+    // grapheme/syntax unit inventories into one unit per kind.
     expect(canonicalDigestHex({ units: derived.units, semanticFrames: derived.semanticFrames }, fixture.hasher))
-      .toBe("67b4c903c008d7c2bf92bf1c2544f5c83d88bb6a6b5420c298fdbc456cd72236");
+      .toBe("890bd6832aa36cf9882a2027dc5374095976a1a7bb0eaf2aa4a65d4ec0a2f2e8");
     expect(derived.units.every(unit => unit.evidenceIds.join("|") === "evidence.replay.0|evidence.replay.1")).toBe(true);
+    // Recipe v10 aggregates the grapheme/syntax inventories into one unit
+    // per kind instead of re-publishing them under every source profile.
+    expect(derived.units.filter(unit => unit.unitKind === "grapheme")).toHaveLength(1);
+    expect(derived.units.filter(unit => unit.unitKind === "syntax_pattern")).toHaveLength(1);
+    expect(derived.units.find(unit => unit.unitKind === "grapheme")!.features
+      .filter(feature => feature.startsWith("grapheme:")).length).toBeGreaterThan(1);
+    expect(derived.units.find(unit => unit.unitKind === "syntax_pattern")!.features
+      .filter(feature => feature.startsWith("syntax:")).length).toBeGreaterThan(1);
     expect(derived.semanticFrames.map(frame => frame.evidenceIds)).toEqual([["evidence.replay.0"], ["evidence.replay.1"]]);
     expect(derived.receipt.compilerOptions).toEqual(fixture.compilerOptions);
   });

@@ -10,7 +10,15 @@ export const RUNTIME_WITHHELD_REASON_IDS = {
   /** Nothing was admitted, so there was nothing to say anything from. */
   noAdmittedEvidence: "withheld.no_admitted_evidence",
   /** Evidence was admitted and every surface built from it was refused. */
-  surfaceRefused: "withheld.surface_refused"
+  surfaceRefused: "withheld.surface_refused",
+  /**
+   * A program candidate was constructed but carries no verified behavior
+   * contract, so it was not presented as ready. Measured live
+   * (2026-12-17): code requests projected creative, built a program
+   * artifact, and declined as generic surface_refused, hiding the one
+   * actionable fact -- example inputs/outputs would unblock verification.
+   */
+  programCandidateUnverified: "withheld.program_candidate_unverified"
 } as const;
 
 /** A component that would have had to speak here, and whether it was in a state to. */
@@ -37,9 +45,11 @@ export function withheldSurfaceForTurn(result: TurnResult): RuntimeWithheldSurfa
   if (requestActStatus) components.push({ id: "request_communicative_act", status: requestActStatus });
   return {
     schema: RUNTIME_WITHHELD_SURFACE_SCHEMA,
-    reasonId: result.evidence.length
-      ? RUNTIME_WITHHELD_REASON_IDS.surfaceRefused
-      : RUNTIME_WITHHELD_REASON_IDS.noAdmittedEvidence,
+    reasonId: result.constructGraph?.program
+      ? RUNTIME_WITHHELD_REASON_IDS.programCandidateUnverified
+      : result.evidence.length
+        ? RUNTIME_WITHHELD_REASON_IDS.surfaceRefused
+        : RUNTIME_WITHHELD_REASON_IDS.noAdmittedEvidence,
     basisReasonIds: uniqueKernelStrings(result.answerBasis?.reasonIds ?? []),
     ...(result.answerBasis?.truthState ? { truthStateId: String(result.answerBasis.truthState) } : {}),
     evidenceCount: result.evidence.length,

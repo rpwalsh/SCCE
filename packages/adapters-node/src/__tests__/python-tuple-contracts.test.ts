@@ -14,6 +14,7 @@ import { sourceOwnedTestContractProjections } from "../source-owned-test-contrac
 import { ordinaryWorkspaceProgramFixture } from "./fixtures/ordinary-workspace-program.js";
 import { NodeBuildTestAdapter } from "../process.js";
 import { runProcess } from "../document.js";
+import { discoveredPythonCommand } from "./fixtures/native-toolchain.js";
 import type { ScceRuntimeConfig } from "../config.js";
 
 const hash = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
@@ -123,7 +124,7 @@ it("executes a source-owned Python tuple program and rejects a compiling list-re
     expect(rejected.testExecutionReceipt?.status).toBe("executed");
     const hiddenRoot = path.join(root, "independent"); await mkdir(hiddenRoot);
     const hiddenFile = path.join(hiddenRoot, "subject.py"); await writeFile(hiddenFile, sourceFile.content);
-    const independent = await runProcess("python", ["-c", "from subject import preserve; value=([('withheld-842',-19)], ((), [73])); got=preserve(value); assert got == value; assert type(got) is tuple; assert type(got[0]) is list; assert type(got[0][0]) is tuple; assert type(got[1]) is tuple; assert type(got[1][0]) is tuple; assert type(got[1][1]) is list; assert preserve(()) == (); assert type(preserve(('private',))) is tuple"], { cwd: hiddenRoot });
+    const independent = await runProcess(await discoveredPythonCommand(), ["-c", "from subject import preserve; value=([('withheld-842',-19)], ((), [73])); got=preserve(value); assert got == value; assert type(got) is tuple; assert type(got[0]) is list; assert type(got[0][0]) is tuple; assert type(got[1]) is tuple; assert type(got[1][0]) is tuple; assert type(got[1][1]) is list; assert preserve(()) == (); assert type(preserve(('private',))) is tuple"], { cwd: hiddenRoot });
     expect(independent.code, independent.stderr).toBe(0);
     expect(JSON.stringify(f.spans)).not.toContain("withheld-842");
   } finally { await cleanup(root); }

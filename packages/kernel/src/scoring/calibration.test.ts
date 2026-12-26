@@ -6,7 +6,6 @@ import { evaluateCalibration } from "./evaluation.js";
 import { createCandidateEngine } from "../candidate.js";
 import { CALIBRATION_IDS, CALIBRATION_TASK_CLASS_IDS, type CalibrationModelSet } from "../calibration-spine.js";
 import type { SemanticEntailmentResult, FieldState, AlphaTrace, MatrixSnapshot } from "../types.js";
-import type { CcrResult } from "../ccr.js";
 import type { DavisKahanEnvelope, ChernoffResult, SubspaceDriftEntropy, MinimumCoverResult } from "../causal-math.js";
 
 describe("scoring calibration harness", () => {
@@ -108,13 +107,6 @@ describe("scoring calibration harness", () => {
     const emptyChernoff: ChernoffResult = { information: 0, tStar: 0.5, affinity: 1, iterations: 0 };
     const emptySde: SubspaceDriftEntropy = { drift: 0, entropy: 0, margin: 1, converged: true, adversarialPlateau: false, reason: "fixture" };
     const emptyMinCover: MinimumCoverResult = { selectedEvidenceIds: [], selectedFeatures: [], coverage: 1, codeLength: 0, uncoveredFeatures: [], audit: {} };
-    const fakeCcr: CcrResult = {
-      l1: { candidates: [], queryFeatures: [], audit: {} },
-      l2: { survivors: [], prunedEdges: 0, davisKahan: emptyDavisKahan, chernoff: emptyChernoff, sde: emptySde, minimumCover: emptyMinCover, audit: {} },
-      l3: { sentences: [], answer: "", abstentions: [], audit: {} },
-      accepted: false,
-      audit: {}
-    };
     const emptyMatrix: MatrixSnapshot = { nodes: [], values: [] };
     const fakeAlphaTrace: AlphaTrace = {
       alpha: 0.5,
@@ -140,7 +132,6 @@ describe("scoring calibration harness", () => {
       entailment: fakeEntailment,
       evidence: [],
       field,
-      ccr: fakeCcr,
       proofAnswer: "calibrated test answer",
       learningNeeds: [],
       calibrationModel: model
@@ -223,13 +214,6 @@ function candidateFixture() {
   const emptyChernoff: ChernoffResult = { information: 0, tStar: 0.5, affinity: 1, iterations: 0 };
   const emptySde: SubspaceDriftEntropy = { drift: 0, entropy: 0, margin: 1, converged: true, adversarialPlateau: false, reason: "fixture" };
   const emptyMinCover: MinimumCoverResult = { selectedEvidenceIds: [], selectedFeatures: [], coverage: 1, codeLength: 0, uncoveredFeatures: [], audit: {} };
-  const fakeCcr: CcrResult = {
-    l1: { candidates: [], queryFeatures: [], audit: {} },
-    l2: { survivors: [], prunedEdges: 0, davisKahan: emptyDavisKahan, chernoff: emptyChernoff, sde: emptySde, minimumCover: emptyMinCover, audit: {} },
-    l3: { sentences: [], answer: "", abstentions: [], audit: {} },
-    accepted: false,
-    audit: {}
-  };
   const emptyMatrix: MatrixSnapshot = { nodes: [], values: [] };
   const fakeAlphaTrace: AlphaTrace = {
     alpha: 0.5,
@@ -255,7 +239,6 @@ function candidateFixture() {
     entailment: fakeEntailment,
     evidence: [],
     field,
-    ccr: fakeCcr,
     proofAnswer: "calibrated test answer",
     learningNeeds: []
   };

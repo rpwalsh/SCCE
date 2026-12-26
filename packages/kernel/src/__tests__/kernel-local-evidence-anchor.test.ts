@@ -21,8 +21,6 @@ import {
   compileLanguageTrainingBatch,
   CORPUS_SOURCE_SYSTEM_IDS,
   CORPUS_ROLE_IDS,
-  PRODUCTION_INITIAL_VISIBLE_RESPONSE_SCHEMA,
-  RUNTIME_DEADLINE_SCHEMA,
   toJsonValue,
   createLanguageMemoryRuntime,
   deriveClosedClassWords,
@@ -88,8 +86,6 @@ const proofEngineCalls = vi.hoisted(() => ({
   ablatedSupport: 0,
   entailment: 0,
   semanticProof: 0,
-  ccr: 0,
-  pface: 0
 }));
 
 const entailmentRecorder = vi.hoisted(() => ({
@@ -136,40 +132,6 @@ vi.mock("../semantic-proof-system.js", async importOriginal => {
   };
 });
 
-vi.mock("../ccr.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../ccr.js")>();
-  return {
-    ...actual,
-    createCcrEngine: (...args: Parameters<typeof actual.createCcrEngine>) => {
-      const engine = actual.createCcrEngine(...args);
-      return {
-        ...engine,
-        run: (...runArgs: Parameters<typeof engine.run>) => {
-          proofEngineCalls.ccr += 1;
-          return engine.run(...runArgs);
-        }
-      };
-    }
-  };
-});
-
-vi.mock("../causal-estimation.js", async importOriginal => {
-  const actual = await importOriginal<typeof import("../causal-estimation.js")>();
-  return {
-    ...actual,
-    createPfaceEstimator: (...args: Parameters<typeof actual.createPfaceEstimator>) => {
-      const engine = actual.createPfaceEstimator(...args);
-      return {
-        ...engine,
-        estimate: (...estimateArgs: Parameters<typeof engine.estimate>) => {
-          proofEngineCalls.pface += 1;
-          return engine.estimate(...estimateArgs);
-        }
-      };
-    }
-  };
-});
-
 vi.mock("../evaluation-runtime-bypass.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../evaluation-runtime-bypass.js")>();
   return {
@@ -183,11 +145,9 @@ vi.mock("../evaluation-runtime-bypass.js", async importOriginal => {
 
 describe("kernel local evidence source anchoring", () => {
   it.each([
-    { streamed: false, executionDeadline: false },
-    { streamed: true, executionDeadline: false },
-    { streamed: false, executionDeadline: true },
-    { streamed: true, executionDeadline: true }
-  ])("keeps cold learned language available after first visibility expires, with explicit execution limits preserved: %j", async ({ streamed, executionDeadline }) => {
+    { streamed: false },
+    { streamed: true }
+  ])("keeps cold learned language available with no turn deadline to expire, streamed or not: %j", async ({ streamed }) => {
     const clock = createClock({ fixedTime: 6_050, stepMs: 1 });
     const hasher = createHasher();
     const ids = createIdFactory({ clock, hasher, deterministicReplay: true });
@@ -285,27 +245,31 @@ describe("kernel local evidence source anchoring", () => {
     const previousTrace = globals.__sccTrace;
     globals.__sccTrace = { traceId: "cold-language-realization", file: traceFile };
     try {
+      // Even a client-supplied expired deadline in metadata gates nothing:
+      // there is no deadline machinery left to read it.
       const startedMonotonicMs = performance.now() - 6_000;
       const result = await kernel.turn({ text: "Who was Ada Lovelace?", requestedAuthority: "factual",
         ...(streamed ? { runtimeControl: { onProgress: () => undefined } } : {}),
-        metadata: { runtime: { fastLocalEvidenceAnswer: true, productionBoundedAnswer: true,
-          [executionDeadline ? "deadline" : "initialResponseDeadline"]: {
-            schema: executionDeadline ? RUNTIME_DEADLINE_SCHEMA : PRODUCTION_INITIAL_VISIBLE_RESPONSE_SCHEMA,
+        metadata: { runtime: {
+          deadline: {
+            schema: "scce.runtime_deadline.v1",
             clock: "node.performance.v1", budgetMs: 5_000, startedMonotonicMs, deadlineMonotonicMs: startedMonotonicMs + 5_000
           } } } });
       const stages = readFileSync(traceFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
-      const mouth = stages.find(stage => stage.stage === "mouth.realize.decision");
-      expect(mouth?.support.learnedMouthAllowed).toBe(!executionDeadline);
-      const start = stages.find(stage => stage.stage === "runtime.deadline.check");
-      expect(start?.support.deadlinePurpose).toBe(executionDeadline ? "execution" : "initial_response");
-      if (!executionDeadline) {
+      expect(stages.some(stage => stage.stage === "runtime.deadline.check")).toBe(false);
+      {
+
         const language = stages.find(stage => stage.stage === "candidate.language.hydrate");
         expect(language?.counts.models).toBeGreaterThan(0);
         expect(modelScopes.length).toBeGreaterThan(0);
         expect(profileReads.some(read => !read.sourceVersionIds.length && read.profileIds.length === profiles.length)).toBe(true);
         expect(profileReads.some(read => read.sourceVersionIds.includes(String(ada.sourceVersionId))
           && read.profileIds.length === 1 && read.profileIds[0] === profile.id)).toBe(true);
-        expect(modelScopes.every(profileIds => profileIds.length === 1 && profileIds[0] === profile.id), JSON.stringify({ modelScopes, profileLanguages: [...profileLanguages],
+        // Model reads are either exact-profile reads for the evidence owner or the role-scoped
+        // corpus-plan reads (no profileIds; bounded by source system and corpus role in the plan).
+        // The resident-only fast path used to abort the role hydration before it read anything,
+        // which is the only reason every read was once exact-profile.
+        expect(modelScopes.every(profileIds => profileIds.length === 0 || (profileIds.length === 1 && profileIds[0] === profile.id)), JSON.stringify({ modelScopes, profileLanguages: [...profileLanguages],
           modelCount: learnedModels.length, closedClassSize: deriveClosedClassWords({ continuationPopulation: {
             languageId: profileLanguages.get(profile.id)!, modelCount: learnedModels.length, continuationCounts } }).size,
           stages: stages.filter(stage => ["runtime.seed.language_identity", "language.cache.lookup", "runtime.candidates.language_role"].includes(stage.stage))
@@ -1948,7 +1912,7 @@ describe("kernel local evidence source anchoring", () => {
         idFactory: ids, clock, deterministicReplay: true });
       await kernel.warmup({ graph: true, language: true, brain: false, profile: false, corrections: false });
       sources.push(book);
-      const result = await kernel.turn({ text: request, metadata: { fastLocalEvidenceAnswer: true } });
+      const result = await kernel.turn({ text: request });
       expect(result.evidence.map(span => String(span.id))).toContain(String(book.id));
       expect(result.answer).toContain(captain);
       expect(result.answer).toContain(vessel);
@@ -2234,7 +2198,7 @@ describe("kernel local evidence source anchoring", () => {
     const source = JSON.stringify({ schema: CAPABILITY_DEMONSTRATION_SCHEMA, examples: [
       example("first@example.invalid", "Наблюдения", "Материал источника"), example("second@example.invalid", "Другой", "Описание")
     ] });
-    const learned = await kernel.ingest({ uri: "fixture://action-demonstrations", content: source, mediaType: "application/json", namespace: "action.fixture",
+    const learned = await kernel.ingest({ uri: "fixture://action-demonstrations", content: source, mediaType: "application/json", namespace: "action.fixture", compileCapabilityDemonstrations: true,
       sourceAdmission: { sourceClass: "owner_local", intendedUse: "learned_prior", promotionAuthority: "owner" },
       sourceTrust: { identity: 1, integrity: 1, parserReliability: 1, directness: 1, authority: 1, freshness: 1,
         independenceGroup: "action.fixture", accessScope: "private", licenseStatus: "owned" } });
@@ -2533,8 +2497,6 @@ describe("kernel local evidence source anchoring", () => {
       proofEngineCalls.ablatedSupport = 0;
       proofEngineCalls.entailment = 0;
       proofEngineCalls.semanticProof = 0;
-      proofEngineCalls.ccr = 0;
-      proofEngineCalls.pface = 0;
     };
     const kernelFor = (storage: ScceStorage, fixedTime: number) => {
       const clock = createClock({ fixedTime, stepMs: 1 });
@@ -2549,7 +2511,7 @@ describe("kernel local evidence source anchoring", () => {
       });
     };
 
-    // A pure-invention request has no source text for entailment/semanticProof/ccr
+    // A pure-invention request has no source text for entailment/semanticProof
     // to find a match against, but the machinery must still be REACHED -- an
     // embedded factual claim inside an otherwise-creative turn only gets a real
     // proof verdict if this infrastructure isn't skipped wholesale just because
@@ -2568,8 +2530,6 @@ describe("kernel local evidence source anchoring", () => {
     expect(proofEngineCalls.ablatedSupport).toBe(0);
     expect(proofEngineCalls.entailment).toBeGreaterThan(0);
     expect(proofEngineCalls.semanticProof).toBeGreaterThan(0);
-    expect(proofEngineCalls.ccr).toBeGreaterThan(0);
-    expect(proofEngineCalls.pface).toBeGreaterThan(0);
 
     const factualLanguage = sourceOwnedAnswerhoodLanguage(
       "write r0. writes r0. wrote r0. written r0. writing r0."
@@ -2590,8 +2550,6 @@ describe("kernel local evidence source anchoring", () => {
     expect(proofEngineCalls.ablatedSupport).toBe(0);
     expect(proofEngineCalls.entailment).toBeGreaterThan(0);
     expect(proofEngineCalls.semanticProof).toBeGreaterThan(0);
-    expect(proofEngineCalls.ccr).toBeGreaterThan(0);
-    expect(proofEngineCalls.pface).toBeGreaterThan(0);
   });
 
   it("keeps a source-inspired request creative while retaining only its factual premise evidence", async () => {
@@ -2775,8 +2733,8 @@ describe("kernel evaluation conditions use production component boundaries", () 
     expect(ablated.trace).toContainEqual(expect.objectContaining({ event: "componentBypassed", component: "support-engine", boundary: "proof.support-engine" }));
   });
 
-  it("uses the deterministic realizer without learned Mouth or language-memory inspect refs", async () => {
-    const ablated = await evaluationTurn("deterministic_mouth");
+  it("speaks nothing without the learned Mouth, with no fallback realizer and no language-memory inspect refs", async () => {
+    const ablated = await evaluationTurn("no_learned_mouth");
     const mouth = ablated.result.mouth as { trace?: { languageMemory?: { bypassed?: boolean } }; inspectRefs?: Array<{ kind?: string }> };
 
     expect(verifyEvaluationTrace(ablated.condition, ablated.trace).valid).toBe(true);
@@ -2806,7 +2764,7 @@ describe("kernel evaluation conditions use production component boundaries", () 
       "no_graph",
       "lexical_only",
       "no_support_engine",
-      "deterministic_mouth",
+      "no_learned_mouth",
       "no_language_memory",
       "no_incremental_learning",
       "no_shard_router"
@@ -2818,13 +2776,13 @@ describe("kernel evaluation conditions use production component boundaries", () 
     }
   });
 
-  it("keeps the fast request path from reading disabled language memory", async () => {
-    const turn = await evaluationTurn("no_language_memory", "Who was Ada Lovelace?", true);
+  it("keeps a request from reading disabled language memory", async () => {
+    const turn = await evaluationTurn("no_language_memory", "Who was Ada Lovelace?");
     expect(turn.fixture.metrics.languageMemoryReads).toBe(0);
     expect(verifyEvaluationTrace(turn.condition, turn.trace)).toMatchObject({ valid: true, violations: [] });
   });
 
-  async function evaluationTurn(conditionId: EvaluationConditionId, text = "Who was Ada Lovelace?", fastLocalEvidenceAnswer = false) {
+  async function evaluationTurn(conditionId: EvaluationConditionId, text = "Who was Ada Lovelace?") {
     const clock = createClock({ fixedTime: 9000, stepMs: 1 });
     const hasher = createHasher();
     const ids = createIdFactory({ clock, hasher, deterministicReplay: true });
@@ -2853,7 +2811,7 @@ describe("kernel evaluation conditions use production component boundaries", () 
       evaluationCondition: condition,
       evaluationRunId: "kernel-evaluation-integration"
     });
-    const result = await kernel.turn({ text, metadata: { questionId: `question-${conditionId}`, fastLocalEvidenceAnswer } });
+    const result = await kernel.turn({ text, metadata: { questionId: `question-${conditionId}` } });
     const trace = result.evaluationTrace as unknown as EvaluationTraceEvent[];
     return { condition, fixture, result, trace };
   }

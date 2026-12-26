@@ -197,28 +197,34 @@ export interface DeriveTurnRequirementFieldInput {
   model?: TurnRequirementCoefficientModel;
 }
 
+/**
+ * Neutral prior: intercept 0 on every dimension, so a dimension with no
+ * contributing evidence reads sigmoid(0) = 0.5 and only evidence moves it.
+ * The previous bootstrap intercept (-1.4, reading 0.19782) was hand-set,
+ * never fitted, and sat below every downstream reasoning gate.
+ */
 export const DEFAULT_TURN_REQUIREMENT_MODEL: TurnRequirementCoefficientModel = {
   schema: "scce.turn_requirement.coefficients.v1",
-  id: "coeff.turn_requirement.bootstrap.v1",
-  version: 1,
+  id: "coeff.turn_requirement.neutral.v2",
+  version: 2,
   reliability: "uncalibrated_bootstrap",
   intercepts: {
-    externalTruthAuthority: -1.4,
-    sourceDependence: -1.4,
-    noveltyDemand: -1.4,
-    inferentialDepth: -1.4,
-    semanticPreservation: -1.4,
-    surfaceTransformation: -1.4,
-    executableArtifactDemand: -1.4,
-    actionCommitment: -1.4,
-    dialogueDependence: -1.4,
+    externalTruthAuthority: 0,
+    sourceDependence: 0,
+    noveltyDemand: 0,
+    inferentialDepth: 0,
+    semanticPreservation: 0,
+    surfaceTransformation: 0,
+    executableArtifactDemand: 0,
+    actionCommitment: 0,
+    dialogueDependence: 0,
     uncertaintyTolerance: 0,
-    formatConstraintStrength: -1.4,
-    audienceAdaptation: -1.4,
+    formatConstraintStrength: 0,
+    audienceAdaptation: 0,
     brevityDetailBalance: 0,
-    temporalReasoningDemand: -1.4,
-    causalReasoningDemand: -1.4,
-    counterfactualDemand: -1.4
+    temporalReasoningDemand: 0,
+    causalReasoningDemand: 0,
+    counterfactualDemand: 0
   },
   activationWeights: {},
   minimumFeatureContribution: 0.08
@@ -285,33 +291,49 @@ export interface ActivateCognitiveOperatorsInput {
   model?: CognitiveOperatorActivationModel;
 }
 
-const OPERATOR_INTERCEPTS = operatorRecord(-1.35);
+/**
+ * Neutral operator composition: requirement weights are sign-only (which
+ * dimensions feed an operator, and in which direction), and each intercept
+ * is derived as -0.5 * sum(weights) so a neutral requirement field (every
+ * dimension at its 0.5 no-evidence reading) gives logit 0 and activation
+ * exactly at the 0.5 threshold. The previous bootstrap (-1.35 intercept,
+ * weights 0.2-1.55) was hand-set and never fitted; a fitted routing model
+ * (calibration-spine buildOperatorRoutingModels) still replaces both.
+ */
+const OPERATOR_REQUIREMENT_WEIGHTS: CognitiveOperatorActivationModel["requirementWeights"] = {
+  [COGNITIVE_OPERATOR_IDS.evidenceActivation]: { externalTruthAuthority: 1, sourceDependence: 1, uncertaintyTolerance: -1 },
+  [COGNITIVE_OPERATOR_IDS.graphPropagation]: { inferentialDepth: 1, sourceDependence: 1, dialogueDependence: 1 },
+  [COGNITIVE_OPERATOR_IDS.sourceSynthesis]: { sourceDependence: 1, inferentialDepth: 1, noveltyDemand: 1 },
+  [COGNITIVE_OPERATOR_IDS.relationComposition]: { inferentialDepth: 1, causalReasoningDemand: 1, temporalReasoningDemand: 1 },
+  [COGNITIVE_OPERATOR_IDS.semanticProof]: { externalTruthAuthority: 1, sourceDependence: 1, inferentialDepth: 1 },
+  [COGNITIVE_OPERATOR_IDS.temporalAnalysis]: { temporalReasoningDemand: 1, inferentialDepth: 1 },
+  [COGNITIVE_OPERATOR_IDS.causalAnalysis]: { causalReasoningDemand: 1, inferentialDepth: 1 },
+  [COGNITIVE_OPERATOR_IDS.counterfactualConstruction]: { counterfactualDemand: 1, inferentialDepth: 1, noveltyDemand: 1 },
+  [COGNITIVE_OPERATOR_IDS.analogy]: { noveltyDemand: 1, inferentialDepth: 1, uncertaintyTolerance: 1 },
+  [COGNITIVE_OPERATOR_IDS.invention]: { noveltyDemand: 1, inferentialDepth: 1, executableArtifactDemand: 1, uncertaintyTolerance: 1 },
+  [COGNITIVE_OPERATOR_IDS.transformation]: { semanticPreservation: 1, surfaceTransformation: 1 },
+  [COGNITIVE_OPERATOR_IDS.translation]: { semanticPreservation: 1, surfaceTransformation: 1, audienceAdaptation: 1 },
+  [COGNITIVE_OPERATOR_IDS.programPlanning]: { executableArtifactDemand: 1, inferentialDepth: 1, formatConstraintStrength: 1 },
+  [COGNITIVE_OPERATOR_IDS.workspaceRepair]: { executableArtifactDemand: 1, actionCommitment: 1, dialogueDependence: 1 },
+  [COGNITIVE_OPERATOR_IDS.actionPlanning]: { actionCommitment: 1, executableArtifactDemand: 1, externalTruthAuthority: 1 },
+  [COGNITIVE_OPERATOR_IDS.dialogueContinuation]: { dialogueDependence: 1, audienceAdaptation: 1 },
+  [COGNITIVE_OPERATOR_IDS.clarification]: { externalTruthAuthority: 1, sourceDependence: 1, uncertaintyTolerance: -1, dialogueDependence: 1 }
+};
+
+const OPERATOR_INTERCEPTS = Object.fromEntries(
+  (Object.values(COGNITIVE_OPERATOR_IDS) as CognitiveOperatorId[]).map(operatorId => [
+    operatorId,
+    -0.5 * Object.values(OPERATOR_REQUIREMENT_WEIGHTS[operatorId] ?? {}).reduce((sum, weight) => sum + (weight ?? 0), 0)
+  ])
+) as Record<CognitiveOperatorId, number>;
 
 export const DEFAULT_COGNITIVE_OPERATOR_MODEL: CognitiveOperatorActivationModel = {
   schema: "scce.cognitive_operator.activation.v1",
-  id: "coeff.cognitive_operator.bootstrap.v1",
-  version: 1,
+  id: "coeff.cognitive_operator.neutral.v2",
+  version: 2,
   reliability: "uncalibrated_bootstrap",
   intercepts: OPERATOR_INTERCEPTS,
-  requirementWeights: {
-    [COGNITIVE_OPERATOR_IDS.evidenceActivation]: { externalTruthAuthority: 1.05, sourceDependence: 1.15, uncertaintyTolerance: -0.2 },
-    [COGNITIVE_OPERATOR_IDS.graphPropagation]: { inferentialDepth: 1.05, sourceDependence: 0.35, dialogueDependence: 0.25 },
-    [COGNITIVE_OPERATOR_IDS.sourceSynthesis]: { sourceDependence: 1.0, inferentialDepth: 0.75, noveltyDemand: 0.3 },
-    [COGNITIVE_OPERATOR_IDS.relationComposition]: { inferentialDepth: 1.25, causalReasoningDemand: 0.25, temporalReasoningDemand: 0.25 },
-    [COGNITIVE_OPERATOR_IDS.semanticProof]: { externalTruthAuthority: 1.05, sourceDependence: 0.75, inferentialDepth: 0.45 },
-    [COGNITIVE_OPERATOR_IDS.temporalAnalysis]: { temporalReasoningDemand: 1.55, inferentialDepth: 0.4 },
-    [COGNITIVE_OPERATOR_IDS.causalAnalysis]: { causalReasoningDemand: 1.55, inferentialDepth: 0.4 },
-    [COGNITIVE_OPERATOR_IDS.counterfactualConstruction]: { counterfactualDemand: 1.55, inferentialDepth: 0.45, noveltyDemand: 0.25 },
-    [COGNITIVE_OPERATOR_IDS.analogy]: { noveltyDemand: 0.75, inferentialDepth: 0.7, uncertaintyTolerance: 0.2 },
-    [COGNITIVE_OPERATOR_IDS.invention]: { noveltyDemand: 1.45, inferentialDepth: 0.35, executableArtifactDemand: 0.35, uncertaintyTolerance: 0.25 },
-    [COGNITIVE_OPERATOR_IDS.transformation]: { semanticPreservation: 1.0, surfaceTransformation: 1.3 },
-    [COGNITIVE_OPERATOR_IDS.translation]: { semanticPreservation: 1.25, surfaceTransformation: 1.1, audienceAdaptation: 0.2 },
-    [COGNITIVE_OPERATOR_IDS.programPlanning]: { executableArtifactDemand: 1.4, inferentialDepth: 0.45, formatConstraintStrength: 0.2 },
-    [COGNITIVE_OPERATOR_IDS.workspaceRepair]: { executableArtifactDemand: 1.15, actionCommitment: 0.7, dialogueDependence: 0.2 },
-    [COGNITIVE_OPERATOR_IDS.actionPlanning]: { actionCommitment: 1.5, executableArtifactDemand: 0.35, externalTruthAuthority: 0.2 },
-    [COGNITIVE_OPERATOR_IDS.dialogueContinuation]: { dialogueDependence: 1.55, audienceAdaptation: 0.25 },
-    [COGNITIVE_OPERATOR_IDS.clarification]: { externalTruthAuthority: 0.55, sourceDependence: 0.35, uncertaintyTolerance: -0.65, dialogueDependence: 0.4 }
-  },
+  requirementWeights: OPERATOR_REQUIREMENT_WEIGHTS,
   activationThreshold: 0.5
 };
 
@@ -547,7 +569,7 @@ export function activateCognitiveOperators(input: ActivateCognitiveOperatorsInpu
     const logit = finiteOr(intercept + requirement + graph + dialogue + construct + outcome, 0);
     const activation = clamp01(sigmoid(logit));
     const typedProgramContract = operatorId === COGNITIVE_OPERATOR_IDS.programPlanning && typedProgramBehaviorRequirementIds.length > 0;
-    const active = activation >= threshold || typedProgramContract;
+    const active = activation > threshold || typedProgramContract;
     const contributingRequirementDimensions = requirementTerms
       .filter(row => Math.abs(row.contribution) >= 0.04)
       .sort((left, right) => Math.abs(right.contribution) - Math.abs(left.contribution) || left.dimension.localeCompare(right.dimension))
@@ -562,10 +584,10 @@ export function activateCognitiveOperators(input: ActivateCognitiveOperatorsInpu
       trace: toJsonValue({
         schema: "scce.cognitive_operator.activation_trace.v1",
         equation: "sigmoid(intercept + requirement + graph + dialogue + construct + outcome)",
-        activationRule: "active when threshold reached or when typed owner program contract is present",
+        activationRule: "active when threshold exceeded or when typed owner program contract is present",
         coefficientModel: { id: model.id, version: model.version, reliability: model.reliability },
         typedProgramBehaviorRequirementIds: typedProgramContract ? typedProgramBehaviorRequirementIds : [],
-        activeByThreshold: activation >= threshold,
+        activeByThreshold: activation > threshold,
         activeByTypedProgramBehaviorContract: typedProgramContract,
         intercept,
         requirementTerms,
@@ -1229,10 +1251,6 @@ function competenceConfidence(vector: readonly number[], alpha: number): number 
 function supportValue(map: OperatorSupportMap | undefined, operatorId: CognitiveOperatorId): number {
   const value = finiteOr(map?.[operatorId], 0);
   return Math.max(-1, Math.min(1, value));
-}
-
-function operatorRecord(value: number): Record<CognitiveOperatorId, number> {
-  return Object.fromEntries(Object.values(COGNITIVE_OPERATOR_IDS).map(id => [id, value])) as Record<CognitiveOperatorId, number>;
 }
 
 function boundedLogit(value: number): number {

@@ -103,18 +103,13 @@ it("hydrates a bounded prediction/scoring view with causal 4/5/6-gram behavior a
   );
   expect(fullWarm.operationView).toBeUndefined();
   const evidenceCallsAfterFullWarm = calls.evidence;
-  vi.useFakeTimers();
-  try {
-    await expect(surface.hydrateSurfaceLanguageMemoryCached(
-      12, cluster, "prediction-scoring-deferred", CORPUS_ROLE_IDS.encyclopedic, "lumen arc",
-      { purpose: "prediction_scoring", deferDurable: true }
-    )).rejects.toThrow(/resident language-memory:prediction-scoring-deferred was not warmed/u);
-    // The broader role hydration above is not returned as an operation-specific result.
-    expect(calls.models).toHaveLength(1);
-  } finally {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  }
+  const deferred = await surface.hydrateSurfaceLanguageMemoryCached(
+    12, cluster, "prediction-scoring-deferred", CORPUS_ROLE_IDS.encyclopedic, "lumen arc",
+    { purpose: "prediction_scoring" }
+  );
+  // The broader role hydration above is not returned as an operation-specific result.
+  expect(deferred.operationView).toBeDefined();
+  expect(calls.models).toHaveLength(2);
   const projected = await surface.hydrateSurfaceLanguageMemoryCached(
     12, cluster, "prediction-scoring", CORPUS_ROLE_IDS.encyclopedic, "lumen arc", { purpose: "prediction_scoring" }
   );

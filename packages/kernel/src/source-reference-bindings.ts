@@ -1,6 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import { createDiscourseProvenanceBindingV2, type DiscourseMentionV2, type DiscourseProvenanceBindingV2 } from "./discourse-state.js";
+import { createDiscourseProvenanceBinding, type DiscourseMention, type DiscourseProvenanceBinding } from "./discourse-state.js";
 import { canonicalStringify, toJsonValue } from "./primitives.js";
 import { createSourceTextPointCache, sourceTextPointLength, sourceTextPointSlice } from "./source-text-points.js";
 import { canonicalGraphemeSegmenter } from "./normalization-contract.js";
@@ -43,8 +43,8 @@ export interface OwnedSourceReferenceOccurrence {
   contentHash: string;
   evidenceCharStart: number;
   evidenceCharEnd: number;
-  mention: DiscourseMentionV2;
-  binding: DiscourseProvenanceBindingV2;
+  mention: DiscourseMention;
+  binding: DiscourseProvenanceBinding;
   propertyId?: string;
   propertySpan?: { start: number; end: number; surfaceHash: string };
 }
@@ -210,11 +210,11 @@ function materialize(input: {
   const referent = (raw: string) => opaque(input.hasher, "source.reference.referent", [owner, raw]);
   const occurrences = witnessed.map(({ raw, span, witness }): OwnedSourceReferenceOccurrence => {
     const referentId = referent(raw.referentId), nodeId = opaque(input.hasher, "source.reference.node", [owner, raw.referentId]);
-    const mention: DiscourseMentionV2 = { schema: "scce.discourse_mention.v2", id: opaque(input.hasher, "source.reference.mention", [owner, value.basis, raw.id]),
+    const mention: DiscourseMention = { schema: "scce.discourse_mention.v2", id: opaque(input.hasher, "source.reference.mention", [owner, value.basis, raw.id]),
       span: { start: raw.startCodePoint, end: raw.endCodePoint }, kindId: "source.reference.mention", surfaceHash: witness.surfaceHash,
       semanticRoleIds: raw.propertyId ? [raw.propertyId] : [], requestedSlotIds: [], learnedFrameIds: [id], candidateNodeIds: [nodeId],
       candidateReferentIds: [referentId], scopeIds: [...(raw.scopeIds ?? [])] };
-    const binding = createDiscourseProvenanceBindingV2({ observationId: id, mentionId: mention.id, referentId, routeId: id,
+    const binding = createDiscourseProvenanceBinding({ observationId: id, mentionId: mention.id, referentId, routeId: id,
       nodeIds: [nodeId], claimIds: [], evidenceIds: [String(span.id)], sourceVersionIds: [String(span.sourceVersionId)], contradictionIds: [] }, input.hasher);
     return { sourceOccurrenceId: raw.id, evidenceId: String(span.id), contentHash: String(span.contentHash), evidenceCharStart: span.charStart, evidenceCharEnd: span.charEnd, mention, binding,
       ...(raw.propertyId ? { propertyId: raw.propertyId, propertySpan: { start: raw.propertyStartCodePoint ?? raw.startCodePoint,

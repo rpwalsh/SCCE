@@ -11,7 +11,7 @@ import type {
 } from "./types.js";
 
 export function createRuntimeMemoryControl(options: {
-  deps: Pick<ScceKernelDeps, "storage">;
+  deps: Pick<ScceKernelDeps, "storage" | "calibrationModelSet">;
   clock: ReturnType<typeof createClock>;
 }) {
   const { deps, clock } = options;
@@ -97,7 +97,20 @@ export function createRuntimeMemoryControl(options: {
   }
 
 
+  /**
+   * The installed calibration artifact wins over the live refit: it is a frozen, evidence-carrying fit an
+   * operator chose to install (server boot from the artifact file, or an adapter option), so a boot with one
+   * consults exactly the set that was fitted and reviewed, not whatever the observation window holds today.
+   */
+  function installedCalibrationModelSet(): CalibrationModelSet | undefined {
+    const provided = deps.calibrationModelSet;
+    if (!provided) return undefined;
+    return typeof provided === "function" ? provided() : provided;
+  }
+
   async function calibrationModelsCached(): Promise<CalibrationModelSet> {
+    const installed = installedCalibrationModelSet();
+    if (installed) return installed;
     const now = clock.now();
     const currentGeneration = generation;
     if (calibrationModelCache

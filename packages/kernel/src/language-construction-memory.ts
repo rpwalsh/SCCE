@@ -15,7 +15,7 @@ import { type GraphBoundConstruction, type LanguageInductionDocument } from "./l
 import { preparedLanguageInductionProducts, type PreparedConstructionInduction } from "./graph-surface-alignment.js";
 import type { SourceOwnedTextProjection } from "./pooled-language-profile-binding.js";
 import type { SourceInductionWindow } from "./source-window-induction.js";
-import { segmentUnicodeSurfaceV2, type LexicalSegment } from "./unicode-segmentation-v2.js";
+import { buildSegmentationModel, type LexicalSegment } from "./segmentation-model.js";
 import type { LanguagePatternRecord } from "./storage.js";
 import { canonicalNormalizationContract } from "./normalization-contract.js";
 import { CONTEXTUAL_QA_ALIGNMENT_SEGMENTATION_RECIPE, CONTEXTUAL_QA_DERIVED_ALIGNMENT_METHOD,
@@ -28,7 +28,7 @@ export const SOURCE_EXAMPLE_CONSTRUCTION_STORAGE = "scce.language_construction.s
 export const SOURCE_CONSTRUCTION_BINDINGS_COMPONENT_RECIPE_ID = "kernel.source_construction_graph_bindings.v1" as const;
 export const LANGUAGE_CONSTRUCTION_ACTIVE_PROJECTION_RECIPE_ID = "kernel.language_construction_active_projection.v1" as const;
 export const SOURCE_CONSTRUCTION_PREDICATE_SLOT_INDEX = 1 as const;
-export const OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2 = "scce.creative_event_construction_pattern.v2" as const;
+export const OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA = "scce.creative_event_construction_pattern.v2" as const;
 export const CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA = "scce.creative_event_construction_pattern.v3" as const;
 export const CREATIVE_EVENT_ARGUMENT_FRAME_SCHEMA = "scce.creative_event_argument_frame.v1" as const;
 /**
@@ -50,7 +50,7 @@ export const LANGUAGE_CONSTRUCTION_MEMORY_REJECTION_IDS = {
   digest: "surface.construction_memory.reject.digest",
   member: "surface.construction_memory.reject.member",
   duplicate: "surface.construction_memory.reject.duplicate",
-  obsoleteCreativeV2: "surface.construction_memory.reject.obsolete_creative_v2"
+  obsoleteCreative: "surface.construction_memory.reject.obsolete_creative_v2"
 } as const;
 
 export type LanguageConstructionMemoryRejectionId =
@@ -525,8 +525,8 @@ function compileUniversalCreativeEventPatterns(input: CreativeEventConstructionC
   const eventSentenceKeys: string[] = [];
   for (const evidence of promotedEvidence) {
     if (!completeSource && events.length >= maxEvents) break;
-    const lexical = segmentUnicodeSurfaceV2(evidence.text, input.hasher).lexicalSegments;
-    // segmentUnicodeSurfaceV2's lexical segments are word-like units --
+    const lexical = buildSegmentationModel(evidence.text, input.hasher).lexicalSegments;
+    // buildSegmentationModel's lexical segments are word-like units --
     // punctuation is not itself a segment, so sentence-terminal marks only
     // show up in the raw text gap between two segments' code-point ranges.
     const codePoints = [...evidence.text];
@@ -815,8 +815,8 @@ export function hydrateLanguageConstructionPatterns(input: {
     }
     const verified = isCreativeEventConstructionPattern(pattern)
       ? verifyCreativeEventPattern(pattern, evidenceById, input.hasher, evidencePointsById, evidenceUtf16OffsetsById)
-      : isObsoleteCreativeEventConstructionPatternV2(pattern)
-        ? issue(pattern, LANGUAGE_CONSTRUCTION_MEMORY_REJECTION_IDS.obsoleteCreativeV2)
+      : isObsoleteCreativeEventConstructionPattern(pattern)
+        ? issue(pattern, LANGUAGE_CONSTRUCTION_MEMORY_REJECTION_IDS.obsoleteCreative)
         : verifyPersistedPattern(pattern, evidenceById, input.hasher, evidencePointsById);
     if ("issue" in verified) rejectedIssues.push(verified.issue);
     else bundles.push(verified.bundle);
@@ -842,8 +842,8 @@ export function isCreativeEventConstructionPattern(pattern: LanguagePatternRecor
   return recordOf(pattern.patternJson).schema === CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA;
 }
 
-function isObsoleteCreativeEventConstructionPatternV2(pattern: LanguagePatternRecord): boolean {
-  return recordOf(pattern.patternJson).schema === OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA_V2;
+function isObsoleteCreativeEventConstructionPattern(pattern: LanguagePatternRecord): boolean {
+  return recordOf(pattern.patternJson).schema === OBSOLETE_CREATIVE_EVENT_CONSTRUCTION_PATTERN_SCHEMA;
 }
 
 function prepareObservation(input: {

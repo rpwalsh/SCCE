@@ -42,11 +42,12 @@ export function calibrationTaskClassForRequirements(
   if (requirements.surfaceTransformation >= 0.6 && requirements.semanticPreservation >= 0.6) {
     return CALIBRATION_TASK_CLASS_IDS.translation;
   }
+  // Strictly above the 0.5 neutral reading, so a no-evidence field is not general cognition by default.
   if (
-    requirements.inferentialDepth >= 0.5
-    || requirements.causalReasoningDemand >= 0.5
-    || requirements.temporalReasoningDemand >= 0.5
-    || requirements.counterfactualDemand >= 0.5
+    requirements.inferentialDepth > 0.5
+    || requirements.causalReasoningDemand > 0.5
+    || requirements.temporalReasoningDemand > 0.5
+    || requirements.counterfactualDemand > 0.5
   ) {
     return CALIBRATION_TASK_CLASS_IDS.generalCognition;
   }

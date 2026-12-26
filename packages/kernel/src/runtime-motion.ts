@@ -1,7 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { type CandidateField, type CandidateSurface } from "./candidate.js";
-import { candidateCommitmentInventory, candidateCommitmentsLicensed, type CommitmentEvidenceText } from "./candidate-commitment-inventory.js";
+import { prepareCommitmentInventory, candidateCommitmentsLicensed, type CommitmentEvidenceText } from "./candidate-commitment-inventory.js";
 import { candidateCompatibleWithAuthority } from "./request-authority.js";
 import { type DialogueState } from "./dialogue-pragmatics.js";
 import { jsonRecord, kernelNumber, kernelString, kernelStringArray, namedSubjectAnchors, normalizePriorKey, uniqueKernelStrings } from "./kernel-answer-primitives.js";
@@ -146,6 +146,20 @@ export function isTerminalNonAssertiveRuntimeMotionCandidate(candidate: Candidat
 }
 
 
+/**
+ * When a turn's force resolution is insufficient_support, the decline is the only speakable output, so an
+ * evidence-free dialogue continuation — the terminal runtime-motion candidate above all — must not be
+ * realized. The check is on the resolved force, not the surface shape: the motion surface is composed from
+ * the request's own anchors, so shape-based echo guards exempt exactly the fragment this refuses ("What"
+ * spoken back to "What is a creator?", live 2026-12-19, on a turn that had already resolved
+ * insufficient_support before the mouth spoke).
+ */
+export function insufficientSupportSpeechRefused(candidate: CandidateSurface, assistantForce: string): boolean {
+  if (assistantForce !== "insufficient_support") return false;
+  return isTerminalNonAssertiveRuntimeMotionCandidate(candidate)
+    || (candidate.kind === "dialogue-continuation" && candidate.evidenceIds.length === 0);
+}
+
 /** The non-assertive motion boundary: it marks a turn nothing resolved, never a selected meaning to realize. */
 export function isNonAssertiveRuntimeMotionConstruct(construct: ConstructGraph): boolean {
   return construct.nodes.some(node => jsonRecord(node.metadata).schema === "scce.runtime_motion_construct.v1");
@@ -274,11 +288,6 @@ export function explicitRuntimeDiagnosticRequest(metadata: JsonValue | undefined
 }
 
 
-export function fastRuntimeBudgetRequested(metadata: JsonValue | undefined): boolean {
-  const record = jsonRecord(metadata);
-  const runtime = jsonRecord(record.runtime);
-  return record.fastLocalEvidenceAnswer === true || runtime.fastLocalEvidenceAnswer === true;
-}
 
 
 /**
@@ -776,15 +785,15 @@ function licensedComponents(
   const refusedComponents: string[] = [];
   const refusedUnits: string[] = [];
   const authorityIds = new Set<string>();
+  const prepared = prepareCommitmentInventory({
+    evidenceTexts: licensing.evidenceTexts ?? [],
+    conversationTurns,
+    claimBases: [],
+    slotValues,
+    ...(licensing.closedClass ? { closedClass: licensing.closedClass } : {})
+  });
   for (const component of components) {
-    const inventory = candidateCommitmentInventory({
-      text: component,
-      evidenceTexts: licensing.evidenceTexts ?? [],
-      conversationTurns,
-      claimBases: [],
-      slotValues,
-      ...(licensing.closedClass ? { closedClass: licensing.closedClass } : {})
-    });
+    const inventory = prepared.inventory(component);
     for (const id of inventory.authorityIds) authorityIds.add(id);
     if (candidateCommitmentsLicensed(inventory)) {
       admitted.push(component);

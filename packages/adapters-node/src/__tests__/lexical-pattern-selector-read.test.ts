@@ -9,7 +9,7 @@ function row(id:string,lemma:string,forms:string[]=[]):LexicalSelectorRow{return
 function fixture(admitted:LexicalSelectorRow[],options:{fetchError?:boolean;closeError?:boolean;changed?:boolean}={}){
  const calls:string[]=[];let offset=0,transactions=0;
  const host:CreativeEventStorageHost={table:name=>`"fixture"."${name}"`,requireWritableInformationLabel:value=>value??label,
-  informationAccessPredicate:()=>({sql:"TRUE",params:[]}),transaction:async work=>{transactions++;return work();},
+  informationAccessPredicate:()=>({sql:"TRUE",params:[]}),internedInformationAccessPredicate:()=>({sql:"TRUE",params:[]}),transaction:async work=>{transactions++;return work();},
   query:async<T>(sql:string):Promise<T[]>=>{calls.push(sql);if(sql.startsWith("FETCH")){if(options.fetchError)throw Error("original-fetch-error");const page=admitted.slice(offset,offset+128);offset+=128;return page as T[];}
    if(sql.startsWith("CLOSE")&&options.closeError)throw Error("close-error");return[];}};
  const run=(surfaces:string[],limit=2048,maxBytes=1e7)=>readWholeFormLexicalRows({host,sql:"WITH canonical_admission AS MATERIALIZED (...) SELECT * FROM canonical_admission",params:[],surfaces:new Set(surfaces.map(normalizedLexicalSurface)),limit,maxBytes,

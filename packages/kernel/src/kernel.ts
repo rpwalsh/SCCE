@@ -12,14 +12,11 @@ import {
 import { createBenchmarkScorer } from "./benchmarks.js";
 import { createCandidateEngine } from "./candidate.js";
 import { createCausalAnalysisRuntime } from "./causal-analysis-runtime.js";
-import { createPfaceEstimator } from "./causal-estimation.js";
-import { createCcrEngine } from "./ccr.js";
 import { createConnectorGovernance } from "./connector-governance.js";
 import { createConstructSubstratePlanner } from "./construct-substrate.js";
 import { CORPUS_ROLE_IDS, createCorpusRegistry } from "./corpus-registry.js";
 import { invalidateCorpusIdentityMeasurements, prepareCorpusIdentityMetadata } from "./corpus-identity-runtime.js";
 import { createCorrectionMemory } from "./correction-memory.js";
-import { createCounterfactualCognition } from "./counterfactual-cognition.js";
 import { traceEvent } from "./debug/trace.js";
 import { createSemanticEntailmentEngine } from "./entailment.js";
 import { assertValidEvaluationCondition } from "./evaluation-flags.js";
@@ -48,7 +45,7 @@ import { languageScore } from "./learning-acquisition-runtime.js";
 import { createLearningLoop } from "./learning-loop.js";
 import { createLearningController } from "./learning.js";
 import { validationMessageKey } from "./localization.js";
-import { createDeterministicMouth, createMouth } from "./mouth.js";
+import { createMouth } from "./mouth.js";
 import { createMultilingualAcquisitionEngine } from "./multilingual-acquisition.js";
 import {
   createTypedTemporalWalkEngine
@@ -60,7 +57,8 @@ import { createEmissionEngine, createProgramGraphBuilder, createValidationGraphB
 import { createProofCarryingAnswer } from "./proof-carrying-answer.js";
 import { createRuntimeAcquisition } from "./runtime-acquisition.js";
 import {
-  positiveRuntimeInt
+  positiveRuntimeInt,
+  runtimeProofPosture
 } from "./runtime-graph-cache.js";
 import { createRuntimeGraphRetrieval } from "./runtime-graph-retrieval.js";
 import { createRuntimeMemoryControl } from "./runtime-memory-control.js";
@@ -131,7 +129,6 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
   const fieldEngine = createAlphaFieldEngine({ clock, relationPotentialModel: deps.relationPotentialModel, fieldOperatorRouting: deps.fieldOperatorRouting });
   const semanticProofSystem = createSemanticProofSystem({ hasher });
   const entailment = createSemanticEntailmentEngine({ idFactory, hasher, semanticProofSystem });
-  const ccr = createCcrEngine();
   const pca = createProofCarryingAnswer();
   const candidates = createCandidateEngine();
   const judge = createJudge();
@@ -141,14 +138,12 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
   const functionalCognitionEngine = createFunctionalCognitionEngine();
   const ssd = createSpectralSelfDistillation();
   const fcs = createFunctionalConsciousnessScore();
-  const pface = createPfaceEstimator();
   const programBuilder = createProgramGraphBuilder({ idFactory, hasher });
   const validationBuilder = createValidationGraphBuilder({ idFactory });
   const emissionEngine = createEmissionEngine({ idFactory });
   const prediction = createPredictionLayer({ idFactory });
   const alphaPersistence = createAlphaFieldPersistence({ hasher });
   const constructSubstrate = createConstructSubstratePlanner({ idFactory, hasher });
-  const counterfactual = createCounterfactualCognition({ hasher });
   const connectorGovernance = createConnectorGovernance({ hasher, now: () => clock.now() });
   const safetyRails = createSafetyRailEngine({ hasher });
   const semanticMemory = createSemanticMemoryIndex({ hasher });
@@ -157,7 +152,6 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
   const runtimeOrchestrator = createRuntimeOrchestrator({ hasher });
   const correctionMemory = createCorrectionMemory({ idFactory, hasher });
   const mouth = createMouth({ languageMemory: languageMemoryRuntime, correctionMemory, hashText: text => hasher.digestHex(text), hasher });
-  const deterministicMouth = createDeterministicMouth({ hashText: text => hasher.digestHex(text) });
   const policy: PolicyProfile = { ...DEFAULT_POLICY, ...(deps.policy ?? {}) };
   const turnState: ProductionTurnRuntimeState = {
     lastOutput: "",
@@ -176,6 +170,7 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     failedFlushDuringRunFailure: error => failures.push(`event batch persistence failed: ${error instanceof Error ? error.message : String(error)}`)
   });
   const turnProofEvidenceLimit = positiveRuntimeInt("SCCE_TURN_PROOF_EVIDENCE", 2);
+  const defaultProofPosture = runtimeProofPosture("SCCE_PROOF_POSTURE");
   const surfaceLanguageMemoryCacheMs = positiveRuntimeInt("SCCE_SURFACE_LANGUAGE_CACHE_MS", 600_000);
 
   const languageIdentityRuntime = createLanguageIdentityRuntime({ store: deps.storage.languageIdentities, hasher, now: () => clock.now(), informationLabel: deps.sourceInformationLabel, corpusRegistry: createCorpusRegistry(deps.corpusRegistry ?? []) });
@@ -272,7 +267,6 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     append,
     ingest: input => ingestionRuntime.ingest(input)
   });
-  const { learnHydrateReplan, runtimeMotionDeferredByDeadline } = runtimeAcquisition;
   const productionTurnRuntime = createProductionTurnRuntime({
     deps,
     languageIdentityRuntime,
@@ -280,6 +274,7 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     policy,
     failures,
     turnProofEvidenceLimit,
+    defaultProofPosture,
     clock,
     hasher,
     idFactory,
@@ -291,9 +286,9 @@ export function createScceKernel(deps: ScceKernelDeps): ScceKernel {
     languageMemoryRuntime,
     lifecycle: { append, withBufferedEventWrites, kernelTrace },
     engines: {
-      actionGraphBuilder, alphaPersistence, answerRevision, candidates, ccr, connectorGovernance,
-      constructSubstrate, correctionMemory, counterfactual, deterministicMouth, emissionEngine, entailment,
-      fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual, pca, pface,
+      actionGraphBuilder, alphaPersistence, answerRevision, candidates, connectorGovernance,
+      constructSubstrate, correctionMemory, emissionEngine, entailment,
+      fcs, fieldEngine, functionalCognitionEngine, judge, learningLoop, mouth, multilingual, pca,
       powerWalk, prediction, programBuilder, runtimeOrchestrator, safetyRails, semanticMemory,
       semanticProofSystem, ssd, toolCognition, trainingOrchestrator, translationEngine, validationBuilder
     }

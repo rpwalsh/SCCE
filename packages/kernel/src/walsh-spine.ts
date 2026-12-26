@@ -44,7 +44,7 @@ export function createWalshSpineReport(input: {
       rows,
       graphSignals,
       durableTables: ["sources", "source_versions", "evidence_spans", "quarantine_sources"],
-      graphKeys: ["observation_store", "dataset", "code_file"],
+      graphKeys: ["dataset", "code_file"],
       limitation: "Source truth still depends on adapter extraction quality."
     }),
     component({

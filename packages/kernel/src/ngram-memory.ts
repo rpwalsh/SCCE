@@ -30,9 +30,19 @@ import {
   type SourceLanguageArtifactDerivationReceipt
 } from "./source-language-artifact-derivation.js";
 
+export interface KnPopulation {
+  profileId: string;
+  sourceSystem: string | null;
+  languageHint: string;
+  maxOrder: number;
+}
+
 export interface NgramMemoryCompilation {
   observations: NgramObservation[];
   models: NgramModelRecord[];
+  /** Ordered symbols this chunk contributed; the batch fits one KN model over the population's full sequence. */
+  trainingSymbols: string[];
+  knPopulation: KnPopulation;
   units: LanguageUnitRecord[];
   patterns: LanguagePatternRecord[];
   semanticFrames: SemanticFrameRecord[];
@@ -56,6 +66,52 @@ export interface NgramMemoryInput {
   vocabularyLimit?: number;
   retainObservations?: boolean;
   retainSemanticFrames?: boolean;
+  /** Artifact-only chunk compile: return symbols/population, fit no KN model (the batch fits one per population). */
+  deferKneserNeyModel?: boolean;
+}
+
+/**
+ * The single Kneser-Ney fit for one population
+ * (profileId, sourceSystem, languageHint, maxOrder) over the full ordered
+ * symbol sequence of a training call. Chunk compiles never fit their own.
+ */
+export function fitSingleKneserNeyModelRecord(input: {
+  streamId: string;
+  sourceSystem?: string;
+  profile: LanguageProfile;
+  sourceVersionId: SourceVersionId;
+  symbols: readonly string[];
+  text: string;
+  createdAt: number;
+  maxOrder: number;
+  vocabularyLimit: number;
+  hasher: Hasher;
+}): NgramModelRecord {
+  const languageHint = primaryLanguageHint(input.profile);
+  const sourceSystem = input.sourceSystem;
+  const model = trainKneserNey([...input.symbols], { order: input.maxOrder, vocabularyLimit: input.vocabularyLimit });
+  const record = {
+    id: canonicalNgramModelId({ streamId: input.streamId, sourceSystem, profileId: input.profile.id, languageHint, order: model.order, sourceVersionId: input.sourceVersionId, hasher: input.hasher }),
+    streamId: input.streamId,
+    languageHint,
+    maxOrder: model.order,
+    discount: model.discount,
+    modelJson: toJsonValue({
+      sourceVersionId: input.sourceVersionId,
+      profileId: input.profile.id,
+      ...(sourceSystem ? { sourceSystem: sourceSystem } : {}),
+      languageHint,
+      knPopulation: { profileId: input.profile.id, sourceSystem: sourceSystem ?? null, languageHint, maxOrder: model.order },
+      trainingSymbols: input.symbols.length,
+      model: persistedKneserNey(model),
+      compact: compactKneserNeyForProfile(model, input.text)
+    }),
+    updatedAt: input.createdAt
+  } satisfies NgramModelRecord;
+  bindNgramModelTrainingReplay(record, captureKneserNeyTrainingReplay({
+    symbols: [...input.symbols], model, vocabularyLimit: input.vocabularyLimit, hasher: input.hasher
+  }));
+  return record;
 }
 
 export function createNgramMemoryCompiler(options: { idFactory: IdFactory; hasher: Hasher }) {
@@ -112,38 +168,18 @@ export function createNgramMemoryCompiler(options: { idFactory: IdFactory; hashe
         });
       });
       const vocabularyLimit = compilerOptions.vocabularyLimit;
-      const kneserNeyModels = [trainKneserNey(symbols, { order: maxOrder, discount: 0.75, vocabularyLimit })];
-      const models = kneserNeyModels.map(model => {
-        const record = {
-          id: canonicalNgramModelId({ streamId: input.streamId, sourceSystem, profileId: input.profile.id, languageHint, order: model.order, sourceVersionId: input.sourceVersionId, hasher: options.hasher }),
-          streamId: input.streamId,
-          languageHint,
-          maxOrder: model.order,
-          discount: model.discount,
-          modelJson: toJsonValue({
-            sourceVersionId: input.sourceVersionId,
-            profileId: input.profile.id,
-            ...(sourceSystem ? { sourceSystem: sourceSystem } : {}),
-            languageHint,
-            model: persistedKneserNey(model),
-            compact: compactKneserNeyForProfile(model, input.text)
-          }),
-          updatedAt: input.createdAt
-        } satisfies NgramModelRecord;
-        bindNgramModelTrainingReplay(record, captureKneserNeyTrainingReplay({
-          symbols,
-          model,
-          vocabularyLimit,
-          hasher: options.hasher
-        }));
-        return record;
-      });
+      const models = input.deferKneserNeyModel ? [] : [fitSingleKneserNeyModelRecord({
+        streamId: input.streamId, sourceSystem, profile: input.profile, sourceVersionId: input.sourceVersionId,
+        symbols, text: input.text, createdAt: input.createdAt, maxOrder, vocabularyLimit, hasher: options.hasher
+      })];
       const units = derivedArtifacts.units;
       const patterns = formalCode ? [] : compileLanguagePatterns({ profile: input.profile, sourceVersionId: input.sourceVersionId, sourceSystem: sourceSystem, text: input.text, symbols, evidence: input.evidence, evidenceIds, createdAt: input.createdAt, idFactory: options.idFactory, hasher: options.hasher });
       const semanticFrames = derivedArtifacts.semanticFrames;
       return {
         observations,
         models,
+        trainingSymbols: symbols,
+        knPopulation: { profileId: input.profile.id, sourceSystem: sourceSystem ?? null, languageHint, maxOrder },
         units,
         patterns,
         semanticFrames,

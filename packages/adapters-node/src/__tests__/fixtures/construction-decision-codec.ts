@@ -11,7 +11,7 @@ export function constructionDecisionCodecFixture(evidence: () => readonly Eviden
   const host: ConstructionSourceDecisionStorageHost = {
     table: name => `"component_fixture"."${name}"`, transaction: async operation => operation(),
     requireWritableInformationLabel: value => { if (!value) throw new Error("missing explicit fixture label"); return value; },
-    informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), evidence: async ids => cold(evidence().filter(span => ids.includes(String(span.id)))),
+    informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), internedInformationAccessPredicate: () => ({ sql: "TRUE", params: [] }), evidence: async ids => cold(evidence().filter(span => ids.includes(String(span.id)))),
     query: async <T>(sql: string, params: unknown[] = []): Promise<T[]> => {
       if (sql.startsWith("INSERT")) {
         for (const row of JSON.parse(String(params[0])) as Page[]) {

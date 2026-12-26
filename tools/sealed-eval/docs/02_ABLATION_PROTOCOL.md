@@ -13,7 +13,7 @@ Ablation is meaningful only when one component changes and all other relevant co
 | `no_graph` | graph traversal and graph-derived features | Compare evidence retrieval without graph reasoning |
 | `lexical_only` | learned semantics and graph features | Establish lexical retrieval floor |
 | `no_support_engine` | claim-support/contradiction assessment | Measure support layer and unsupported claims |
-| `deterministic_mouth` | learned/candidate mouth realization | Measure language realization separately from reasoning |
+| `no_learned_mouth` | learned/candidate mouth realization | Measure language realization separately from reasoning |
 | `no_language_memory` | corpus-induced language memory | Measure language-memory contribution |
 | `no_incremental_learning` | learning updates during evaluation | Prevent adaptation and measure update effect |
 | `no_shard_router` | physical routing optimization only | Performance/recovery test, not answer-quality test if corpus access differs |

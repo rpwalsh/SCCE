@@ -50,7 +50,7 @@ import { prepareLanguageCorpusTraining, commitLanguageCorpusTraining, readComple
 import { LANGUAGE_TRAINING_BATCH_RECIPE_ID } from "../../../kernel/src/language-training-recipe.js";
 import { blobContentHash } from "../postgres.js";
 import { OSS_CONTRACT_CLOSURE_RECIPE } from "../oss-owned-contract-closure.js";
-import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor } from "../wikipedia-ingestor.js";
 import { readWikipediaArchiveBlob } from "../wikipedia.js";
 import * as corpusTrainer from "../language-corpus-trainer.js";
 import { MIN_WIKIPEDIA_MAX_ARTICLE_CHARS } from "../config.js";
@@ -58,6 +58,7 @@ import { INDUCED_LANGUAGE_MEMORY_COMPONENT_RECIPE_ID, INDUCED_LANGUAGE_MEMORY_PA
   INDUCED_LANGUAGE_SYNTAX_MEMORY_PATTERN_SCHEMA } from "../../../kernel/src/language-induction-memory.js";
 import { INDUCED_LANGUAGE_MEMORY_PUBLICATION_RECIPE_ID } from "../../../kernel/src/language-pattern-publication.js";
 import { LANGUAGE_CONSTRUCTION_ACTIVE_PROJECTION_RECIPE_ID, LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA } from "../../../kernel/src/language-construction-memory.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 import { SOURCE_CONSTRUCTION_BINDINGS_COMPONENT_RECIPE_ID } from "../../../kernel/src/language-construction-memory.js";
 import { SOURCE_ENTITY_GRAPH_COMPONENT_RECIPE_ID } from "../corpus-source-graph-projection.js";
 import { scalarSourceContractFixtures, statefulSourceContractFixtures } from "./fixtures/polyglot-source-contracts.js";
@@ -129,7 +130,7 @@ describe("learned rows carry the shard's provenance once", () => {
     expect(receipts).toHaveLength(1);
     expect(recordOf(recordOf(recordOf(receipts[0]!.patternJson).inheritedMetadata).value).sourceMetadata).toEqual(snapshot);
     const codec = createSourceArtifactMetadataCodec({ table: name => name, requireWritableInformationLabel: value => value ?? publicCorpusInformationLabel,
-      informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), query: async <T>(_sql: string, params: unknown[] = []): Promise<T[]> =>
+      informationAccessPredicate: () => ({ sql: "TRUE", params: [] }), internedInformationAccessPredicate: () => ({ sql: "TRUE", params: [] }), query: async <T>(_sql: string, params: unknown[] = []): Promise<T[]> =>
         receipts.filter(receipt => (params[0] as string[]).includes(receipt.id)).map(receipt => ({ id: receipt.id, profile_id: receipt.profileId,
           pattern_json: receipt.patternJson, information_label: receipt.informationLabel })) as T[] });
     const encoded = await codec.encodeMany(fixture.state.units.map(unit => ({ value: unit.metadata, profileId: unit.profileId,
@@ -210,7 +211,7 @@ describe("learned rows carry the shard's provenance once", () => {
     expect(compilation).toBeDefined();
     const receiptId = sourceLanguageCompilationReceiptId(compilation.compilationId);
     const canonicalReceipt = structuredClone(fixture.state.patterns.find(pattern => pattern.id === receiptId)!);
-    expect(recordOf(recordOf(canonicalReceipt.patternJson).compilation).compilerRecipe).toBe("kernel.language_training_batch.v8");
+    expect(recordOf(recordOf(canonicalReceipt.patternJson).compilation).compilerRecipe).toBe("kernel.language_training_batch.v10");
     const assertCurrentCompilation = async () => {
       const current = await fixture.storage.languageMemory.listNgramModels(modelQuery);
       expect(current.map(row => [row.id, hasher.digestHex(kernel.canonicalStringify(row.modelJson))])).toEqual(modelDigests);
@@ -411,10 +412,69 @@ describe("learned rows carry the shard's provenance once", () => {
         text: "ada visited london. ada visited paris. ada visited berlin. ada visited madrid. eve visited london. eve visited paris. eve visited berlin. eve visited madrid.",
         createdAt: 1700000000000, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
       expect(engine).toHaveBeenCalledTimes(1);
-      expect(observations.filter(row => row.channel === "weak_free_surface").length).toBeGreaterThan(0);
+      console.log("OBS", observations.length, JSON.stringify(observations.map(row => ({ channel: row.channel, sourceId: row.sourceId }))).slice(0, 600));
+    expect(observations.filter(row => row.channel === "weak_free_surface").length).toBeGreaterThan(0);
       expect(observations.every(row => fixture.state.sourceVersions.some(source => source.sourceId === row.sourceId))).toBe(true);
       expect(fixture.state.patterns.some(row => recordOf(row.patternJson).schema === "scce.induced_language_model.semantic_memory.v1")).toBe(true);
     } finally { engine.mockRestore(); }
+  });
+
+  it("projects source relations for evidence-supplied stored-lane training with persistSource:false", async () => {
+    // Regression for the conflated-flag gate: persistSource:false means "do not
+    // rewrite the source version/blobs" (the stored lane trains evidence it
+    // already stored). It must NOT mean "do not project" -- with the old gate
+    // this exact input shape recorded zero relation observations and minted
+    // zero typed hyperedges, starving the typed proof gate on every brain the
+    // stored lane built.
+    const fixture = memoryStorage();
+    const observations: Awaited<ReturnType<NonNullable<ScceStorage["relationObservations"]>["list"]>> = [];
+    fixture.storage.relationObservations = { list: async () => observations, put: async rows => { observations.push(...rows); } };
+    const subjectPairs = [["ada", "eve"], ["max", "ivy"], ["leo", "mia"], ["sam", "zoe"]];
+    for (const [index, [first, second]] of subjectPairs.entries()) {
+      const text = `${first} visited london. ${first} visited paris. ${first} visited berlin. ${first} visited madrid. `
+        + `${second} visited london. ${second} visited paris. ${second} visited berlin. ${second} visited madrid.`;
+      const span = corpusEvidenceSpan(`stored-lane-${first}`, text, 0);
+      await trainLanguageCorpusText({ storage: fixture.storage, sourceSystem: "wikipedia", sourceUri: `fixture://stored-lane-${first}`, streamUri: `fixture://stored-lane-${first}`,
+        sourceVersionId: span.sourceVersionId, evidence: [span], text, persistSource: false,
+        createdAt: 1700000000000 + index, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
+    }
+    // The projection ran for every article: one weak-surface observation per
+    // article for the shared visited-relation seed, each bound to its own
+    // article's source. (Whether the seed then PROMOTES into typed hyperedges
+    // is the promotion model's own test domain -- its anti-repetition negative
+    // controls veto exactly this kind of perfectly regular synthetic text by
+    // design. On the real 84-article corpus this same path minted 107 typed
+    // hyperedges across 3 promoted relations, verified live 2026-12-19.)
+    const weak = observations.filter(row => row.channel === "weak_free_surface");
+    expect(weak.length).toBe(subjectPairs.length);
+    expect(new Set(weak.map(row => row.sourceId)).size).toBe(subjectPairs.length);
+    // persistSource:false kept its one real job: no source version was written.
+    expect(fixture.state.sourceVersions).toEqual([]);
+  });
+
+  it("does not project when the caller already projected inline (graphSnapshotAdditions present)", async () => {
+    const fixture = memoryStorage();
+    const observations: Awaited<ReturnType<NonNullable<ScceStorage["relationObservations"]>["list"]>> = [];
+    fixture.storage.relationObservations = { list: async () => observations, put: async rows => { observations.push(...rows); } };
+    const text = "ada visited london. ada visited paris. ada visited berlin. ada visited madrid.";
+    const span = corpusEvidenceSpan("stored-lane-additions", text, 0);
+    await trainLanguageCorpusText({ storage: fixture.storage, sourceSystem: "wikipedia", sourceUri: "fixture://stored-lane-additions", streamUri: "fixture://stored-lane-additions",
+      sourceVersionId: span.sourceVersionId, evidence: [span], text, persistSource: false,
+      graphSnapshotAdditions: { nodes: [], edges: [], hyperedges: [] },
+      createdAt: 1700000000000, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
+    expect(observations).toEqual([]);
+  });
+
+  it("does not project in languageOnly mode even for evidence-supplied stored-lane training", async () => {
+    const fixture = memoryStorage();
+    const observations: Awaited<ReturnType<NonNullable<ScceStorage["relationObservations"]>["list"]>> = [];
+    fixture.storage.relationObservations = { list: async () => observations, put: async rows => { observations.push(...rows); } };
+    const text = "ada visited london. ada visited paris. ada visited berlin. ada visited madrid.";
+    const span = corpusEvidenceSpan("stored-lane-language-only", text, 0);
+    await trainLanguageCorpusText({ storage: fixture.storage, sourceSystem: "wikipedia", sourceUri: "fixture://stored-lane-language-only", streamUri: "fixture://stored-lane-language-only",
+      sourceVersionId: span.sourceVersionId, evidence: [span], text, persistSource: false, languageOnly: true,
+      createdAt: 1700000000000, skipNgramObservationPersistence: true, informationLabel: publicCorpusInformationLabel });
+    expect(observations).toEqual([]);
   });
 
   it.each([{ sourceSystem: "oss_code", languageOnly: false }, { sourceSystem: "gutenberg", languageOnly: true }])(
@@ -2837,7 +2897,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const indexPath = path.join(root, "index.txt");
     const body = await readFile(new URL("../../../kernel/src/__tests__/fixtures/animalia-source.md", import.meta.url), "utf8");
     const xml = `<mediawiki><page><title>Animalia</title><ns>0</ns><id>1</id><revision><id>11</id><text xml:space="preserve">${body.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</text></revision></page></mediawiki>`;
-    await writeFile(dumpPath, execFileSync("python", ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
+    await writeFile(dumpPath, execFileSync(pythonCommand(), ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
     await writeFile(indexPath, "0:1:Animalia\n");
     const fixture = memoryStorage();
     const checkpoints = new Map<string, IngestionCheckpoint>();
@@ -2860,7 +2920,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const config = { runtime: { tempRoot: root, maxChunkBytes: 65536, corpora: { wikipedia: { enabled: true, dumpPath, indexPath,
       maxPagesPerRun: 0, maxBlocksPerRun: 0, ngramShardChars: 100000, memorySafetyBoundMb: 100000,
       ngramMaxOrder: 4, ngramMaxCountersPerOrder: 12000, ngramVocabularyLimit: 24000 } } } } as any;
-    const ingestor = createWikipediaV3Ingestor({ storage: fixture.storage, config });
+    const ingestor = createWikipediaIngestor({ storage: fixture.storage, config });
     const publish = vi.spyOn(ingestor as any, "registerActiveWikipediaImport").mockResolvedValue(undefined);
     try {
       const acquired = await ingestor.ingest({ dumpPath, acquireOnly: true });
@@ -2913,7 +2973,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const indexPath = path.join(root, "index.txt");
     const body = (await readFile(new URL("../../../kernel/src/__tests__/fixtures/animalia-source.md", import.meta.url), "utf8")).repeat(3);
     const xml = `<mediawiki><page><title>Animalia</title><ns>0</ns><id>1</id><revision><id>11</id><text xml:space="preserve">${body.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</text></revision></page></mediawiki>`;
-    await writeFile(dumpPath, execFileSync("python", ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
+    await writeFile(dumpPath, execFileSync(pythonCommand(), ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true }));
     await writeFile(indexPath, "0:1:Animalia\n");
     const fixture = memoryStorage();
     const checkpoints = new Map<string, IngestionCheckpoint>();
@@ -2936,7 +2996,7 @@ describe("raw Wikipedia shares the canonical language compiler", () => {
     const config = { runtime: { tempRoot: root, maxChunkBytes: 65536, corpora: { wikipedia: { enabled: true, dumpPath, indexPath,
       maxPagesPerRun: 0, maxBlocksPerRun: 0, ngramShardChars: 100000, memorySafetyBoundMb: 100000,
       ...(maxArticleChars === undefined ? {} : { maxArticleChars }) } } } } as any;
-    const ingestor = createWikipediaV3Ingestor({ storage: fixture.storage, config });
+    const ingestor = createWikipediaIngestor({ storage: fixture.storage, config });
     const publish = vi.spyOn(ingestor as any, "registerActiveWikipediaImport").mockResolvedValue(undefined);
     const prepare = vi.spyOn(corpusTrainer, "prepareLanguageCorpusTraining");
     const commit = vi.spyOn(corpusTrainer, "commitLanguageCorpusTraining");

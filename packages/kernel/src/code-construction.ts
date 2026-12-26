@@ -494,7 +494,7 @@ export function generateLearnedCodeRepairs(input: LearnedCodeGenerationInput): L
     // weight apply, because a held-out line is the condition it was measured under.
     const localModel = trainKneserNey(
       codeSurfaceTokens([...lines.slice(0, site.line - 1), ...lines.slice(site.line)].join("\n")),
-      { order: corpusOrder, discount: 0.75, vocabularyLimit: 8192 }
+      { order: corpusOrder, vocabularyLimit: 8192 }
     );
     for (const strategy of ["tail", "line"] as const) {
       // At column 1 a tail is the whole line, so the two strategies are the same generation run.
@@ -599,7 +599,6 @@ function composeSpanReplacements(input: {
   // and the only one that keeps the defect from teaching the model to reproduce itself.
   const localModel = trainKneserNey(codeSurfaceTokens(`${prefixText}${suffixText}`), {
     order: input.corpusOrder,
-    discount: 0.75,
     vocabularyLimit: 8192
   });
   // Two vocabularies, kept apart because they answer different questions: what may open the filling, and what
@@ -805,7 +804,7 @@ export function generateLearnedCodeSurface(input: {
   const seedTokens = codeSurfaceTokens(`${input.contextCode ?? ""}\n${input.requestText}`);
   // With no file to adapt to, the request's own tokens are the only local evidence there is. A model trained on
   // them is thin, but it is what carries the names this request is about into a distribution the corpus lacks.
-  const localModel = trainKneserNey(seedTokens.length ? seedTokens : [CODE_LINE_SYMBOL], { order: corpusOrder, discount: 0.75, vocabularyLimit: 4096 });
+  const localModel = trainKneserNey(seedTokens.length ? seedTokens : [CODE_LINE_SYMBOL], { order: corpusOrder, vocabularyLimit: 4096 });
   const boost = boostedSymbols(input.requiredSymbols ?? []);
   const maxLines = Math.max(1, Math.min(24, Math.floor(input.maxLines ?? 8)));
   const corpusWeight = clampUnit(input.corpusWeight ?? CODE_CORPUS_INTERPOLATION_WEIGHT);

@@ -9,10 +9,10 @@ import {
   type SegmentationAggregateKey
 } from "../segmentation-aggregate.js";
 import { normalizeInformationLabel } from "../information-flow.js";
-import { SEGMENTATION_SCHEMA_V2, segmentUnicodeSurfaceV2 } from "../unicode-segmentation-v2.js";
+import { SEGMENTATION_SCHEMA, buildSegmentationModel } from "../segmentation-model.js";
 
 const KEY: SegmentationAggregateKey = {
-  segmentationVersion: SEGMENTATION_SCHEMA_V2,
+  segmentationVersion: SEGMENTATION_SCHEMA,
   languageCluster: "script:Hani",
   tenantId: "tenant.fixture",
   corpusRole: "role.fixture",
@@ -21,7 +21,7 @@ const KEY: SegmentationAggregateKey = {
 
 describe("segmentation aggregate fold", () => {
   it("seeds a fresh aggregate from the first document's real boundary evidence", () => {
-    const model = segmentUnicodeSurfaceV2("我爱北京天安门广场太阳升");
+    const model = buildSegmentationModel("我爱北京天安门广场太阳升");
     const aggregate = foldSegmentationAggregate(undefined, KEY, model, 1_000);
 
     expect(aggregate.documentsObserved).toBe(1);
@@ -33,8 +33,8 @@ describe("segmentation aggregate fold", () => {
   });
 
   it("accumulates across multiple documents rather than resetting on each fold", () => {
-    const first = foldSegmentationAggregate(undefined, KEY, segmentUnicodeSurfaceV2("我爱北京天安门广场太阳升"), 1_000);
-    const second = foldSegmentationAggregate(first, KEY, segmentUnicodeSurfaceV2("我们一起去公园散步吧朋友"), 2_000);
+    const first = foldSegmentationAggregate(undefined, KEY, buildSegmentationModel("我爱北京天安门广场太阳升"), 1_000);
+    const second = foldSegmentationAggregate(first, KEY, buildSegmentationModel("我们一起去公园散步吧朋友"), 2_000);
 
     expect(second.documentsObserved).toBe(2);
     expect(second.lexicalSegmentsObserved).toBeGreaterThan(first.lexicalSegmentsObserved);
@@ -45,7 +45,7 @@ describe("segmentation aggregate fold", () => {
 
   it("only folds boundary signals matching the aggregate's own languageCluster, not other scripts present in the same document", () => {
     const mixedKey: SegmentationAggregateKey = { ...KEY, languageCluster: "script:Latn" };
-    const model = segmentUnicodeSurfaceV2("hello world 我爱北京天安门广场太阳升");
+    const model = buildSegmentationModel("hello world 我爱北京天安门广场太阳升");
     const aggregate = foldSegmentationAggregate(undefined, mixedKey, model, 1_000);
 
     const latinSignal = model.boundarySignals.find(signal => signal.scriptId === "script:Latn");
@@ -54,7 +54,7 @@ describe("segmentation aggregate fold", () => {
   });
 
   it("reports an undefined spaced ratio when no boundary observations exist yet", () => {
-    const aggregate = foldSegmentationAggregate(undefined, KEY, segmentUnicodeSurfaceV2("孤"), 1_000);
+    const aggregate = foldSegmentationAggregate(undefined, KEY, buildSegmentationModel("孤"), 1_000);
     expect(segmentationAggregateSpacedRatio(aggregate)).toBeUndefined();
   });
 });
@@ -70,17 +70,13 @@ describe("segmentationAggregateKeyId", () => {
     expect(segmentationAggregateKeyId(KEY)).toBe(segmentationAggregateKeyId({ ...KEY }));
   });
 
-  // Plan item 89. This codebase has never formally shipped a distinct "v1"
-  // schema constant (SEGMENTATION_SCHEMA_V2 is the only versioned id
-  // defined anywhere) -- so this proves the *general* guarantee item 89
-  // actually needs, not a fixed v1-vs-v2 pair that happens to exist today:
-  // any two different segmentationVersion strings must produce completely
+  // Any two different segmentationVersion strings must produce completely
   // non-colliding keys, and folding real evidence under each must never
-  // let one version's mass leak into the other's aggregate, for every
-  // other key field held identical. A real future v1->v2 (or v2->v3)
-  // migration is exactly this shape.
+  // let one schema's mass leak into the other's aggregate, for every
+  // other key field held identical. A schema migration is exactly this
+  // shape.
   it("never collides two different segmentation schema versions with every other key field identical", () => {
-    const versionA: SegmentationAggregateKey = { ...KEY, segmentationVersion: SEGMENTATION_SCHEMA_V2 };
+    const versionA: SegmentationAggregateKey = { ...KEY, segmentationVersion: SEGMENTATION_SCHEMA };
     const versionB: SegmentationAggregateKey = { ...KEY, segmentationVersion: "scce.segmentation.v3" };
     expect(segmentationAggregateKeyId(versionA)).not.toBe(segmentationAggregateKeyId(versionB));
   });
@@ -97,10 +93,10 @@ describe("segmentation-version isolation across a hydration path (plan item 89)"
     function observe(key: SegmentationAggregateKey, text: string, observedAt: number): void {
       const id = segmentationAggregateKeyId(key);
       const previous = store.get(id);
-      store.set(id, foldSegmentationAggregate(previous, key, segmentUnicodeSurfaceV2(text), observedAt));
+      store.set(id, foldSegmentationAggregate(previous, key, buildSegmentationModel(text), observedAt));
     }
 
-    const versionA: SegmentationAggregateKey = { ...KEY, segmentationVersion: SEGMENTATION_SCHEMA_V2 };
+    const versionA: SegmentationAggregateKey = { ...KEY, segmentationVersion: SEGMENTATION_SCHEMA };
     const versionB: SegmentationAggregateKey = { ...KEY, segmentationVersion: "scce.segmentation.v3" };
 
     // Two real documents observed under version A, one under version B --
@@ -118,12 +114,12 @@ describe("segmentation-version isolation across a hydration path (plan item 89)"
     // Real, distinct evidence: version A's total must be exactly the sum of
     // its own two real documents' boundary observations, never inflated by
     // version B's document, and vice versa.
-    const soloA1 = foldSegmentationAggregate(undefined, versionA, segmentUnicodeSurfaceV2("我爱北京天安门广场太阳升"), 1_000);
-    const soloA2 = foldSegmentationAggregate(soloA1, versionA, segmentUnicodeSurfaceV2("他每天早上都喝一杯咖啡今天"), 3_000);
+    const soloA1 = foldSegmentationAggregate(undefined, versionA, buildSegmentationModel("我爱北京天安门广场太阳升"), 1_000);
+    const soloA2 = foldSegmentationAggregate(soloA1, versionA, buildSegmentationModel("他每天早上都喝一杯咖啡今天"), 3_000);
     expect(aggregateA.totalBoundaryObservations).toBe(soloA2.totalBoundaryObservations);
     expect(aggregateA.lexicalSegmentsObserved).toBe(soloA2.lexicalSegmentsObserved);
 
-    const soloB = foldSegmentationAggregate(undefined, versionB, segmentUnicodeSurfaceV2("我们一起去公园散步吧朋友"), 2_000);
+    const soloB = foldSegmentationAggregate(undefined, versionB, buildSegmentationModel("我们一起去公园散步吧朋友"), 2_000);
     expect(aggregateB.totalBoundaryObservations).toBe(soloB.totalBoundaryObservations);
     expect(aggregateB.lexicalSegmentsObserved).toBe(soloB.lexicalSegmentsObserved);
 

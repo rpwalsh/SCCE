@@ -53,7 +53,6 @@ describe("typed relation propagation", () => {
       entailment: entailmentFixture(evidence.id),
       evidence: [evidence],
       field: fieldFixture(),
-      ccr: { accepted: false } as never,
       proofAnswer: "",
       learningNeeds: [],
       requestedAuthority: "reasoned",

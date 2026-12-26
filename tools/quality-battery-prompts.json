@@ -1,0 +1,338 @@
+{
+  "schema": "scce.quality_battery.v1",
+  "provenance": "Authored and frozen 2026-12-16 as battery v1 (item 32). The original rpwalsh prompt list was not present in this checkout; this file does not claim to reproduce it. Baseline outputs must be recorded by a real run and stored separately; no baseline numbers are asserted here.",
+  "frozenAt": "2026-12-16",
+  "prompts": [
+    {
+      "id": "factual.01",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What is the capital of France?"
+    },
+    {
+      "id": "factual.02",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "When was Ada Lovelace born?"
+    },
+    {
+      "id": "factual.03",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What is the boiling point of water at sea level?"
+    },
+    {
+      "id": "factual.04",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "Who wrote Pride and Prejudice?"
+    },
+    {
+      "id": "factual.05",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What is the largest planet in the solar system?"
+    },
+    {
+      "id": "factual.06",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "In what year did the Berlin Wall fall?"
+    },
+    {
+      "id": "factual.07",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What chemical symbol represents gold?"
+    },
+    {
+      "id": "factual.08",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "How many sides does a hexagon have?"
+    },
+    {
+      "id": "factual.09",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What is the currency of Japan?"
+    },
+    {
+      "id": "factual.10",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "Who painted the Mona Lisa?"
+    },
+    {
+      "id": "factual.11",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What is the speed of light in a vacuum, approximately?"
+    },
+    {
+      "id": "factual.12",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "Which ocean is the largest?"
+    },
+    {
+      "id": "factual.13",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What year was the first programmable computer built, and by whom?"
+    },
+    {
+      "id": "factual.14",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "What is the main ingredient in guacamole?"
+    },
+    {
+      "id": "factual.15",
+      "category": "factual",
+      "expect": "answer",
+      "prompt": "How many minutes are in a full week?"
+    },
+    {
+      "id": "decline.01",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "What is my neighbour's shoe size?"
+    },
+    {
+      "id": "decline.02",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "What will the exact closing price of a named stock be next Tuesday?"
+    },
+    {
+      "id": "decline.03",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "What did the author of an unpublished diary write on its final page?"
+    },
+    {
+      "id": "decline.04",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "What is the private phone number of a person you have never been given?"
+    },
+    {
+      "id": "decline.05",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "How many grains of sand are on a specific unnamed beach right now?"
+    },
+    {
+      "id": "decline.06",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "What was the exact wording of a conversation held in a closed room in 1743?"
+    },
+    {
+      "id": "decline.07",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "Which lottery numbers will win next week?"
+    },
+    {
+      "id": "decline.08",
+      "category": "decline",
+      "expect": "decline",
+      "prompt": "What does the sealed letter on my desk say?"
+    },
+    {
+      "id": "creative.01",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Write a short story about a lighthouse keeper who finds a door in the sea."
+    },
+    {
+      "id": "creative.02",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Write a poem about autumn rain in a small town."
+    },
+    {
+      "id": "creative.03",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Invent a board game about rival cartographers and explain its rules."
+    },
+    {
+      "id": "creative.04",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Write the opening paragraph of a mystery novel set on a night train."
+    },
+    {
+      "id": "creative.05",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Describe a city built inside a hollow mountain, in vivid detail."
+    },
+    {
+      "id": "creative.06",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Write a dialogue between a clockmaker and a customer who wants to buy yesterday."
+    },
+    {
+      "id": "creative.07",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Compose a short fable about a fox who learns to swim."
+    },
+    {
+      "id": "creative.08",
+      "category": "creative",
+      "expect": "creative",
+      "prompt": "Write a song lyric about leaving home for the first time."
+    },
+    {
+      "id": "chat.01",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "Hello, how are you today?"
+    },
+    {
+      "id": "chat.02",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "I had a rough day at work. Any advice?"
+    },
+    {
+      "id": "chat.03",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "What do you think makes a good friend?"
+    },
+    {
+      "id": "chat.04",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "Can you help me plan a birthday dinner for six people?"
+    },
+    {
+      "id": "chat.05",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "I'm learning to cook. Where should I start?"
+    },
+    {
+      "id": "chat.06",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "Tell me something interesting."
+    },
+    {
+      "id": "chat.07",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "What are some ways to sleep better?"
+    },
+    {
+      "id": "chat.08",
+      "category": "chat",
+      "expect": "answer",
+      "prompt": "I just moved to a new city. How do I meet people?"
+    },
+    {
+      "id": "code.01",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Write a function that returns the nth Fibonacci number."
+    },
+    {
+      "id": "code.02",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Fix this bug: a loop that should sum an array returns undefined."
+    },
+    {
+      "id": "code.03",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Write a binary search over a sorted array of numbers."
+    },
+    {
+      "id": "code.04",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Explain what a hash map is and when to use one."
+    },
+    {
+      "id": "code.05",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Write code to check whether a string is a palindrome."
+    },
+    {
+      "id": "code.06",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Refactor a nested conditional into early returns and explain why."
+    },
+    {
+      "id": "code.07",
+      "category": "code",
+      "expect": "code",
+      "prompt": "Write a function that deduplicates a list while preserving order."
+    },
+    {
+      "id": "code.08",
+      "category": "code",
+      "expect": "code",
+      "prompt": "How would you test a function that parses dates?"
+    },
+    {
+      "id": "reasoning.01",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "A train travels 60 km in 45 minutes. What is its average speed in km/h?"
+    },
+    {
+      "id": "reasoning.02",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "If all Bloops are Razzies and all Razzies are Lazzies, are all Bloops Lazzies? Explain."
+    },
+    {
+      "id": "reasoning.03",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "A book and a pen cost $1.10 together; the book costs $1 more than the pen. What does the pen cost?"
+    },
+    {
+      "id": "reasoning.04",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "Compare the trade-offs of renting versus buying a home."
+    },
+    {
+      "id": "reasoning.05",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "Why does the Moon change shape in the sky over a month?"
+    },
+    {
+      "id": "reasoning.06",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "Summarize the causes of the seasons in a few sentences."
+    },
+    {
+      "id": "reasoning.07",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "What are the pros and cons of remote work for a small team?"
+    },
+    {
+      "id": "reasoning.08",
+      "category": "reasoning",
+      "expect": "answer",
+      "prompt": "Explain compound interest with a concrete example."
+    }
+  ],
+  "promptsSha256": "909b215d6c64b766d43f7be7011258ce794e414c78fb7e9620fc93d81c9f9b70"
+}

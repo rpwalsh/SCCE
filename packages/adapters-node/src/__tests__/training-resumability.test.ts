@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { canonicalStringify, createHasher, createIdFactory, createClock } from "@scce/kernel";
 import type { IngestionCheckpoint } from "@scce/kernel";
-import { verifiedResumeOffset } from "../wikipedia-v3-ingestor.js";
+import { verifiedResumeOffset } from "../wikipedia-ingestor.js";
 
 /**
  * Plan item 245: an interrupted training run resumes from verified offsets

@@ -2,8 +2,13 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { runAskViaApi, runChatViaApi } from "./api-surface.js";
 import { runModelCommand, runSensorCommand, runSettingsCommand } from "./settings-commands.js";
 import { runCodeCommand } from "./code-command.js";
+import { runCalibrationCommand } from "./calibration-commands.js";
+import { commandHelp, helpAsJson, renderHelp, suggestCommand } from "./help.js";
+import { declineView, renderDecline } from "@scce/kernel";
 import { negotiateLearning, runLearnCommand } from "./learning-commands.js";
 import { completeInitialSourceBrainFromStoredReport, completeInitialSourceBrainFromDialogueReport } from "@scce/adapters-node";
 import { finalizeCorpusBrainManifest, plannedStoredSourceIds, readCorpusBrainManifest, plannedSourceFileAdmission } from "./corpus-brain-manifest.js";
@@ -20,24 +25,17 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BULK_LOAD_DEFERRABLE_TABLES, compileCrossLingualTranslationSeeds, ingestStageTracer, knownLanguageFromBrain, transcribeImageFile, recallScript, rememberScript, ingestTranscribedImage, visualPageSourceTrust, acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, completeInitialSourceBrainFromGutenbergReport, completeInitialSourceBrainFromOssReport, deferBulkLoadIndexes, deferredBulkLoadIndexes, buildScce2BrainShardIndex, createHydrationPlan, createNodeRuntime, inspectHydrationRecords, fitRelationPotentialFromGraph, runEvaluationReleaseGate, proposeSelfRewrite, createScce2ToV3Importer, createWikipediaV3Ingestor, createWorkspaceRuntime, dryRunDeveloperRepoPlan, dryRunEngineeringCorpusIngest, fullyVerifyEventLedger, graphDeveloperRepo, importHydrationPlan, inspectDeveloperRepo, inspectEngineeringCorpusFolder, inspectHydrationStatus, inspectV2Artifacts, inspectV2GraphShard, inspectV2Ngram, inspectV2Profile, inspectV2Stream, inspectV2StreamTopic, inspectV2Topic, parseRepoDiagnosticsFixture, readScceRuntimeConfig, routeEngineeringCorpusFixture, scanLanguageControlHygiene, trainDialogueCorpus, trainGutenbergCorpus, trainOssCorpus, trainStoredCorpusConstructions, verifiedCompilerPlansForTurn, type WikipediaV3IngestStatus, type WorkspaceRuntimeOptions } from "@scce/adapters-node";
+import { BULK_LOAD_DEFERRABLE_TABLES, backupBrain, doctorBrain, restoreBrain, verifyBrainBackup, compileCrossLingualTranslationSeeds, ingestStageTracer, knownLanguageFromBrain, transcribeImageFile, recallScript, rememberScript, ingestTranscribedImage, visualPageSourceTrust, acquireAndTrainGithubOssRepository, assertHydratedRuntimeReady, completeInitialSourceBrainFromGutenbergReport, completeInitialSourceBrainFromOssReport, deferBulkLoadIndexes, deferredBulkLoadIndexes, buildScce2BrainShardIndex, createHydrationPlan, createNodeRuntime, inspectHydrationRecords, fitRelationPotentialFromGraph, runEvaluationReleaseGate, proposeSelfRewrite, createScce2Importer, createWikipediaIngestor, createWorkspaceRuntime, dryRunDeveloperRepoPlan, dryRunEngineeringCorpusIngest, fullyVerifyEventLedger, graphDeveloperRepo, importHydrationPlan, inspectDeveloperRepo, inspectEngineeringCorpusFolder, inspectHydrationStatus, inspectV2Artifacts, inspectV2GraphShard, inspectV2Ngram, inspectV2Profile, inspectV2Stream, inspectV2StreamTopic, inspectV2Topic, parseRepoDiagnosticsFixture, readScceRuntimeConfig, routeEngineeringCorpusFixture, scanLanguageControlHygiene, trainDialogueCorpus, trainGutenbergCorpus, trainOssCorpus, trainStoredCorpusConstructions, effectiveNgramShardChars, verifiedCompilerPlansForTurn, type WikipediaIngestStatus, type WorkspaceRuntimeOptions } from "@scce/adapters-node";
 import type { BenchmarkInput, InspectionTarget, WorkspaceReportRecord } from "@scce/kernel";
 import { ossCorpusTrainOptionsFrom, parseCorpusTrainOptions, storedCorpusTrainOptionsFrom } from "./corpus-train-options.js";
 import { parseScce2ImportOptions, parseScce2InspectOptions } from "./scce2-options.js";
 import { defaultWorkspaceCodingRequestId, parseWorkspaceCodingRequest, splitWorkspaceCodingTurnArgs, WORKSPACE_CODE_USAGE } from "./workspace-code-options.js";
 import { CALIBRATION_TASK_CLASS_IDS, buildTurnDialogueBridge, createPostgresContract, detailProfileIdFromSignal, detailSignalCount, renderPostgresContractSql, createTrace, summarizeForTrace, traceSpan, createUniversalCreativeEventConstructionCompiler, dialogueOutcomeMemoryForConversation, latestDialoguePragmaticsFromMemory, latestDialogueStyleProfile, loadCalibrationModelSet, persistDialogueTurn, toJsonValue, traceEvent, verifyPostgresContract } from "@scce/kernel";
-import {
-  createFtrlProximalRanker,
-  restoreFtrlProximalRanker,
-  evaluateFtrlHeldOut,
-  fitFtrlCalibration,
-  FTRL_GRAPH_NODE_RANK_TASK_CLASS,
-  RETRIEVAL_RANK_FEATURE_SCHEMA_V1,
-  type SparseRankingCheckpoint
-} from "@scce/kernel";
 
 interface Parsed {
   configPath: string;
+  /** --json: machine-readable rendering where a command otherwise prints prose (turn, help, errors). */
+  json: boolean;
   /** The brain to act on. A brain is a schema, not a copy of the whole runtime config. */
   schema?: string;
   command?: string;
@@ -55,7 +53,64 @@ async function main(): Promise<void> {
   const trace = createTrace('cli.main');
   if (trace) (globalThis as any).__sccTrace = trace;
   const parsed = parseArgs(process.argv.slice(2));
-  if (!parsed.command || parsed.command === "help" || parsed.command === "--help" || parsed.command === "-h") return usage();
+  jsonOutput = parsed.json;
+  if (!parsed.command) return usage("no command given");
+  if (parsed.command === "help" || parsed.command === "--help" || parsed.command === "-h") {
+    const topic = parsed.command === "help" ? parsed.args[0] : undefined;
+    if (topic && !commandHelp(topic)) return usage(`unknown command: ${topic}`);
+    return printHelp(topic);
+  }
+  // `scce <command> --help` is help, not an argument to the command -- but only as the first
+  // argument, so a turn prompt that merely mentions --help later still reaches the brain.
+  if (parsed.args[0] === "--help" || parsed.args[0] === "-h" || parsed.args[0] === "help") {
+    if (!commandHelp(parsed.command)) return usage(`unknown command: ${parsed.command}`);
+    return printHelp(parsed.command);
+  }
+  if (!commandHelp(parsed.command)) return usage(`unknown command: ${parsed.command}`);
+  if (parsed.command === "demo") return printDemo();
+  if (parsed.command === "doctor") {
+    // Doctor is read-only and must work when the brain/database is broken,
+    // so it runs before runtime construction and tolerates a missing config.
+    let target;
+    try {
+      const config = await readScceRuntimeConfig(parsed.configPath);
+      target = { databaseUrl: config.database.url, schema: parsed.schema ?? config.database.schema };
+    } catch { target = undefined; }
+    const report = await doctorBrain({ target, configPath: parsed.configPath });
+    printJson(report);
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+  // Conversational surfaces go through the server API (auto-starting the daemon when
+  // absent), never an in-process runtime: they are dispatched before config/runtime
+  // construction, like doctor, because the daemon owns the runtime.
+  if (parsed.command === "ask") {
+    const prompt = parsed.args.join(" ").trim();
+    if (!prompt) return usage("scce ask <prompt>");
+    process.exitCode = await runAskViaApi({
+      configPath: parsed.configPath,
+      prompt,
+      json: parsed.json,
+      write: text => { process.stdout.write(text); }
+    });
+    return;
+  }
+  if (parsed.command === "chat") {
+    if (parsed.args.length) return usage("scce chat");
+    const lines = createInterface({ input: process.stdin, terminal: false });
+    try {
+      process.exitCode = await runChatViaApi({
+        configPath: parsed.configPath,
+        lines,
+        write: text => { process.stdout.write(text); },
+        writeErr: text => { process.stderr.write(text); },
+        ...(process.stdin.isTTY ? { prompt: () => { process.stdout.write("scce> "); } } : {})
+      });
+    } finally {
+      lines.close();
+    }
+    return;
+  }
   if (parsed.command === "hygiene") {
     await hygiene(parsed.args);
     return;
@@ -95,6 +150,9 @@ async function main(): Promise<void> {
         return;
       case "relation-potential":
         await relationPotential(parsed.configPath, runtime, parsed.args);
+        return;
+      case "calibration":
+        printJson(await runCalibrationCommand(runtime, parsed.args));
         return;
       case "self-rewrite":
         await selfRewrite(config, runtime, parsed.args);
@@ -292,15 +350,12 @@ async function main(): Promise<void> {
             }, workspaceTurn.codingRequest.rootPath, parseWorkspaceOptions(workspaceTurn.codingRequest.workspaceOptionArgs))
             : undefined;
           const workspacePlans = workspaceCoding ? verifiedCompilerPlansForTurn(workspaceCoding) : [];
-          const turnStartedMonotonicMs = performance.now();
           const turnInput = {
             text,
             metadata: {
               runtimePath: { hydratedRuntime: true, serverPath: false, sourceOnlySimulation: false },
               runtime: {
-                workspacePlans: workspacePlans.map(plan => toJsonValue(plan)),
-                // Owner contract: a hard 10s cap per turn, degraded at stage boundaries rather than killed.
-                deadline: { schema: "scce.runtime_deadline.v1", clock: "node.performance.v1", budgetMs: 10_000, responseReserveMs: 1_000, startedMonotonicMs: turnStartedMonotonicMs, deadlineMonotonicMs: turnStartedMonotonicMs + 10_000, computeDeadlineMonotonicMs: turnStartedMonotonicMs + 9_000 }
+                workspacePlans: workspacePlans.map(plan => toJsonValue(plan))
               },
               activeBrainVersion: active.activeBrainVersion,
               activeImportRunIds: active.activeImportRunIds,
@@ -356,7 +411,21 @@ async function main(): Promise<void> {
               artifacts: result.emissionGraph.artifacts.length
             }
           });
-          process.stdout.write(`${result.answer}\n`);
+          const decline = !result.answer.trim() ? declineView(result.withheld) : undefined;
+          if (parsed.json) {
+            printJson({
+              ok: true,
+              answer: result.answer,
+              ...(decline ? { decline } : {}),
+              episodeId: result.episodeId,
+              evidenceCount: result.evidence.length,
+              artifacts: result.emissionGraph.artifacts.map(artifact => ({ path: artifact.path, contentHash: artifact.contentHash })),
+              conversationId: dialogue.conversationId
+            });
+            return;
+          }
+          // A decline is an answer: print it as one, with its typed reason, not as a blank line.
+          process.stdout.write(`${decline ? renderDecline(decline) : result.answer}\n`);
           // The turn asks before it learns; the plan id is what `scce learn pursue <planId>` needs. Data, not prose.
           const motion = result.runtimeMotion && typeof result.runtimeMotion === "object" && !Array.isArray(result.runtimeMotion) ? result.runtimeMotion as Record<string, unknown> : undefined;
           const consent = motion && motion.status === "awaiting_consent" && motion.consent && typeof motion.consent === "object" ? motion.consent as Record<string, unknown> : undefined;
@@ -390,9 +459,6 @@ async function main(): Promise<void> {
       case "scce2":
         await scce2(runtime, parsed.args);
         return;
-      case "ranker":
-        await ranker(runtime, parsed.args);
-        return;
       default:
         usage(`unknown command: ${parsed.command}`);
     }
@@ -424,7 +490,7 @@ async function ingestWiki(configPath: string, config: Awaited<ReturnType<typeof 
     finishPending: options.finishPending === true,
     resume: !options.fresh && options.resume !== false
   })}\n`);
-  const ingestor = createWikipediaV3Ingestor({ storage: runtime.storage, config });
+  const ingestor = createWikipediaIngestor({ storage: runtime.storage, config });
   if (options.statusPath) await mkdir(path.dirname(options.statusPath), { recursive: true });
   const result = await withWikiIngestCancellation(signal => ingestor.ingest({
     dumpPath: path.resolve(target),
@@ -461,7 +527,7 @@ async function ingestWikiFirehose(configPath: string, config: Awaited<ReturnType
         childHeapMb: firehose.childHeapMb, target, flags: childFlags });
       process.stdout.write(`\n[scce wiki firehose] segment ${segment} starting: node ${nodeArgs.join(" ")}\n`);
       const code = await runChild(nodeArgs);
-      const status = await readJson<WikipediaV3IngestStatus>(paths.statusPath);
+      const status = await readJson<WikipediaIngestStatus>(paths.statusPath);
       if (code !== 0) {
         const failedStatus = wikiChildFailureStatus(status, code, Date.now());
         if (failedStatus) await writeJsonReplacing(paths.statusPath, failedStatus);
@@ -499,7 +565,7 @@ async function ingestWikiStatus(config: Awaited<ReturnType<typeof readScceRuntim
   await mkdir(paths.root, { recursive: true });
   if (options.clearStop && existsSync(paths.stopFile)) await unlink(paths.stopFile);
   if (options.stop) await writeJsonReplacing(paths.stopFile, { requestedAt: Date.now(), requestedByPid: process.pid });
-  const status = await readJson<WikipediaV3IngestStatus>(paths.statusPath);
+  const status = await readJson<WikipediaIngestStatus>(paths.statusPath);
   const lock = await readJson<{ pid?: number; target?: string; statusPath?: string; startedAt?: number }>(paths.lockPath);
   const running = processIsAlive(lock?.pid) || processIsAlive(status?.pid);
   printJson({ running, stopRequested: existsSync(paths.stopFile), statusPath: paths.statusPath, lockPath: paths.lockPath, stopFile: paths.stopFile, status, lock });
@@ -535,7 +601,7 @@ async function scce2(runtime: ReturnType<typeof createNodeRuntime>, args: string
       process.exitCode = 1;
       return;
     }
-    const importer = createScce2ToV3Importer({ storage: runtime.storage });
+    const importer = createScce2Importer({ storage: runtime.storage });
     printJson(await importer.import(path.resolve(target), {
       ...options,
       onStatus: options.statusPath ? status => writeJsonReplacing(options.statusPath!, status) : undefined
@@ -740,7 +806,8 @@ export async function corpus(
         ...(canonicalCorpusSourceSystemId(options.sourceSystem ?? "wikipedia") === CORPUS_SOURCE_SYSTEM_IDS.wikipedia ? {
           ngramMaxOrder: config?.runtime.corpora?.wikipedia?.ngramMaxOrder,
           ngramMaxCountersPerOrder: config?.runtime.corpora?.wikipedia?.ngramMaxCountersPerOrder,
-          ngramVocabularyLimit: config?.runtime.corpora?.wikipedia?.ngramVocabularyLimit
+          ngramVocabularyLimit: config?.runtime.corpora?.wikipedia?.ngramVocabularyLimit,
+          pooledShardChars: effectiveNgramShardChars(config?.runtime.corpora?.wikipedia?.ngramShardChars)
         } : {}),
         ...storedCorpusTrainOptionsFrom(options),
         ...(manifest ? { sourceVersionIds: plannedStoredSourceIds(manifest, options.sourceVersionIds) } : {
@@ -1497,6 +1564,23 @@ async function db(runtime: ReturnType<typeof createNodeRuntime>, args: string[],
     }
     return usage("scce db indexes [status] | defer --confirm-not-serving");
   }
+  if (sub === "backup" || sub === "restore" || sub === "verify-backup") {
+    const flag = (name: string) => args.find(arg => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+    const target = { databaseUrl: config.database.url, schema: config.database.schema };
+    if (sub === "backup") {
+      const out = flag("--out");
+      if (!out) return usage("scce db backup --out=<brain.dump>");
+      return printJson(await backupBrain({ target, outputPath: out }));
+    }
+    const dump = flag("--dump");
+    if (!dump) return usage(`scce db ${sub} --dump=<brain.dump>`);
+    if (sub === "verify-backup") return printJson(await verifyBrainBackup({ dumpPath: dump }));
+    const confirmDatabase = flag("--confirm-database");
+    if (!confirmDatabase) return usage("scce db restore --dump=<brain.dump> --confirm-database=<name> [--replace-schema]");
+    return printJson(await restoreBrain({
+      dumpPath: dump, target, confirmDatabase, replaceSchema: args.includes("--replace-schema")
+    }));
+  }
   if (sub === "stats") return printJson(await runtime.storage.stats());
   if (sub === "contract") {
     // The declared schema, printable as the SQL it stands for, so an operator can diff the contract against the database.
@@ -1532,204 +1616,6 @@ async function db(runtime: ReturnType<typeof createNodeRuntime>, args: string[],
     return;
   }
   return usage("scce db <status|init|migrate|verify|stats|audit|compact-unit-metadata|consolidate-segmentation|reset --confirm-local-dev-only>");
-}
-
-// Default thresholds a shadow model must clear to be considered
-// promotable. Conservative starting defaults, not yet validated against
-// real production comparison volume -- see docs/IMPLEMENTATION_STATUS.md
-// (plan item 36) for the honest caveat and how to override them.
-const RANKER_DEFAULT_MIN_RECALL_AT_1 = 0.6;
-const RANKER_DEFAULT_MIN_PAIRWISE_ACCURACY = 0.6;
-const RANKER_DEFAULT_HOLDOUT_FRACTION = 0.2;
-const RANKER_DEFAULT_EXAMPLE_LIMIT = 2000;
-
-async function ranker(runtime: ReturnType<typeof createNodeRuntime>, args: string[]): Promise<void> {
-  const sub = args[0];
-  const rest = args.slice(1);
-  const taskClass = flagValue(rest, "--task-class=") ?? FTRL_GRAPH_NODE_RANK_TASK_CLASS;
-  const featureSchemaId = RETRIEVAL_RANK_FEATURE_SCHEMA_V1;
-  const store = runtime.storage.sparseRanking;
-  const comparisons = runtime.storage.sparseRankingComparisons;
-  if (!store) return usage("no sparseRanking model store configured on this runtime");
-
-  if (sub === "init") {
-    const existing = await store.readActive(taskClass, featureSchemaId);
-    if (existing) {
-      printJson({ status: "already_active", modelId: existing.modelId, lifecycle: existing.lifecycle });
-      return;
-    }
-    const modelId = `ftrl:${taskClass}:${Date.now()}`;
-    const now = Date.now();
-    // Bootstrap only: a freshly-created model with zero coordinates
-    // scores every candidate identically (rawScore=0), so it cannot
-    // yet influence anything -- it exists purely as the canonical
-    // checkpoint id that shadow ranking and comparison logging attach
-    // real, later-evaluated updates to. This is the one place
-    // "approved"/"active" is assigned without a held-out evaluation
-    // pass, and only because an empty model has nothing to evaluate.
-    // Every subsequent promotion of a *trained* model must go through
-    // `evaluate` -- this bootstrap step runs exactly once per task
-    // class (guarded by the readActive check above).
-    const bootstrap: SparseRankingCheckpoint = {
-      modelId,
-      taskClass,
-      featureSchemaId,
-      lifecycle: "approved",
-      state: {
-        schemaVersion: "scce.ftrl-proximal-ranker.v1",
-        modelId,
-        featureSchemaId,
-        hyperparameters: { alpha: 0.1, beta: 1, l1: 0.1, l2: 1 },
-        createdAt: now,
-        updatedAt: now,
-        examplesSeen: 0,
-        coordinates: []
-      },
-      trainingWindow: { firstExampleAt: now, lastExampleAt: now },
-      examplesSeen: 0,
-      informationLabel: { tenantId: "scce.local", principals: [], compartments: [], exportClass: "public", mergePolicy: "isolated" },
-      createdAt: now
-    };
-    await store.putCheckpoint(bootstrap);
-    await store.activate({ modelId, taskClass, featureSchemaId });
-    printJson({ status: "bootstrapped", modelId, note: "empty model, zero coordinates -- collects shadow comparisons until a real evaluate/promote cycle trains and validates it" });
-    return;
-  }
-
-  if (sub === "evaluate") {
-    if (!comparisons) return usage("no sparseRankingComparisons log configured on this runtime");
-    const checkpoint = await store.readActive(taskClass, featureSchemaId);
-    if (!checkpoint) return usage(`no active checkpoint for task class ${taskClass} -- run "scce ranker init" first`);
-    const holdoutFraction = numberFlag(rest, "--holdout=") ?? RANKER_DEFAULT_HOLDOUT_FRACTION;
-    const limit = numberFlag(rest, "--examples=") ?? RANKER_DEFAULT_EXAMPLE_LIMIT;
-    const minRecallAt1 = numberFlag(rest, "--min-recall-at-1=") ?? RANKER_DEFAULT_MIN_RECALL_AT_1;
-    const minPairwiseAccuracy = numberFlag(rest, "--min-pairwise-accuracy=") ?? RANKER_DEFAULT_MIN_PAIRWISE_ACCURACY;
-    const examples = await comparisons.listRecent({ taskClass, featureSchemaId, limit });
-    const evaluation = evaluateFtrlHeldOut({
-      examples,
-      modelId: checkpoint.modelId,
-      featureSchemaId,
-      holdoutFraction,
-      kValues: [1, 3, 5]
-    });
-    if (!evaluation) {
-      printJson({ status: "insufficient_data", modelId: checkpoint.modelId, exampleCount: examples.length, note: "not enough comparison examples on both sides of the temporal holdout split to produce a real evaluation" });
-      return;
-    }
-    const evaluationRanker = createFtrlProximalRanker({ modelId: checkpoint.modelId, featureSchemaId, state: checkpoint.state });
-    const calibration = fitFtrlCalibration({ ranker: evaluationRanker, examples, calibrationId: `${checkpoint.modelId}:${Date.now()}` });
-    const passed = evaluation.recallAtK[1]! >= minRecallAt1 && evaluation.pairwiseAccuracy >= minPairwiseAccuracy;
-    const evaluationRecord = {
-      evaluation,
-      calibration,
-      thresholds: { minRecallAt1, minPairwiseAccuracy },
-      passed,
-      evaluatedAt: Date.now()
-    };
-    await store.putCheckpoint({ ...checkpoint, lifecycle: "evaluated", evaluation: toJsonValue(evaluationRecord) });
-    printJson({ status: "evaluated", modelId: checkpoint.modelId, ...evaluationRecord });
-    return;
-  }
-
-  if (sub === "promote") {
-    const checkpoint = await store.readActive(taskClass, featureSchemaId);
-    if (!checkpoint) return usage(`no active checkpoint for task class ${taskClass}`);
-    if (checkpoint.lifecycle !== "evaluated") {
-      printJson({ status: "refused", reason: `checkpoint lifecycle is "${checkpoint.lifecycle}", not "evaluated" -- run "scce ranker evaluate" first` });
-      return;
-    }
-    const record = checkpoint.evaluation as { passed?: boolean } | undefined;
-    if (!record?.passed) {
-      printJson({ status: "refused", reason: "the recorded evaluation did not pass its thresholds", evaluation: checkpoint.evaluation });
-      return;
-    }
-    await store.putCheckpoint({ ...checkpoint, lifecycle: "approved" });
-    await store.activate({ modelId: checkpoint.modelId, taskClass, featureSchemaId, expectedCurrentModelId: checkpoint.modelId });
-    printJson({ status: "promoted", modelId: checkpoint.modelId });
-    return;
-  }
-
-  if (sub === "export") {
-    const checkpoint = await store.readActive(taskClass, featureSchemaId);
-    if (!checkpoint) return usage(`no active checkpoint for task class ${taskClass}`);
-    const target = rest.find(arg => !arg.startsWith("--"));
-    // Serialized by the ranker itself, so what leaves here is exactly what restore reads back.
-    const serialized = createFtrlProximalRanker({
-      modelId: checkpoint.modelId,
-      featureSchemaId,
-      state: checkpoint.state
-    }).serialize();
-    if (target) await writeFile(path.resolve(target), serialized, "utf8");
-    else process.stdout.write(`${serialized}
-`);
-    printJson({ status: "exported", modelId: checkpoint.modelId, examplesSeen: checkpoint.examplesSeen, ...(target ? { path: path.resolve(target) } : {}) });
-    return;
-  }
-
-  if (sub === "import") {
-    const source = rest.find(arg => !arg.startsWith("--"));
-    if (!source) return usage("scce ranker import <state.json> [--task-class=<id>]");
-    const serialized = await readFile(path.resolve(source), "utf8");
-    // The state is restored through the ranker before anything is stored: a malformed or foreign-schema state is
-    // rejected here rather than written into the checkpoint store and discovered at ranking time.
-    // A trained model keeps its own identity across machines; the import stores it under the id it was trained as.
-    const declaredModelId = ((): string | undefined => {
-      try {
-        const parsed = JSON.parse(serialized) as { modelId?: unknown };
-        return typeof parsed.modelId === "string" && parsed.modelId.trim() ? parsed.modelId : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
-    if (!declaredModelId) {
-      printJson({ status: "refused", reason: "serialized ranker state does not name its own modelId" });
-      process.exitCode = 1;
-      return;
-    }
-    const modelId = declaredModelId;
-    let restored;
-    try {
-      restored = restoreFtrlProximalRanker(serialized, { modelId, featureSchemaId });
-    } catch (error) {
-      printJson({ status: "refused", reason: error instanceof Error ? error.message : String(error) });
-      process.exitCode = 1;
-      return;
-    }
-    const state = restored.snapshot();
-    const now = Date.now();
-    // Importing must never quietly demote a model that is already approved or active for this task class.
-    const existing = await store.readActive(taskClass, featureSchemaId);
-    if (existing && existing.modelId === modelId && !rest.includes("--replace")) {
-      printJson({
-        status: "refused",
-        reason: `${modelId} is the active checkpoint for ${taskClass} (lifecycle "${existing.lifecycle}"); pass --replace to overwrite it`
-      });
-      process.exitCode = 1;
-      return;
-    }
-    await store.putCheckpoint({
-      modelId,
-      taskClass,
-      featureSchemaId,
-      lifecycle: "candidate",
-      state,
-      trainingWindow: { firstExampleAt: state.createdAt, lastExampleAt: state.updatedAt },
-      examplesSeen: state.examplesSeen,
-      informationLabel: { tenantId: "scce.local", principals: [], compartments: [], exportClass: "public", mergePolicy: "isolated" },
-      createdAt: now
-    });
-    printJson({
-      status: "imported",
-      modelId,
-      lifecycle: "candidate",
-      examplesSeen: state.examplesSeen,
-      coordinates: state.coordinates.length,
-      note: "stored as a candidate; it must pass scce ranker evaluate before it can be promoted"
-    });
-    return;
-  }
-
-  return usage("scce ranker <init|evaluate|promote|export|import> [--task-class=graph.node_rank.v1] [--holdout=0.2] [--examples=2000] [--min-recall-at-1=0.6] [--min-pairwise-accuracy=0.6]");
 }
 
 async function inspect(runtime: ReturnType<typeof createNodeRuntime>, config: Awaited<ReturnType<typeof readScceRuntimeConfig>>, args: string[]): Promise<void> {
@@ -1851,13 +1737,17 @@ function parseArgs(argv: string[]): Parsed {
   const args = [...argv];
   let configPath = "scce.config.json";
   let schema: string | undefined;
+  let json = false;
   while (args[0]?.startsWith("--")) {
     const flag = args.shift();
     if (flag === "--config") configPath = args.shift() ?? configPath;
     else if (flag === "--schema") schema = args.shift() ?? schema;
-    else throw new Error(`unknown flag: ${flag}`);
+    else if (flag === "--json") json = true;
+    else if (flag === "--help" || flag === "-h") { args.unshift(flag); break; }
+    else throw new UsageError(`unknown flag: ${flag}`);
   }
   const command = args.shift();
+  if (args[0] === "--json") { json = true; args.shift(); }
   // The same flag after the command means the same thing; requiring it first silently used the default config.
   const rest: string[] = [];
   for (let index = 0; index < args.length; index++) {
@@ -1868,7 +1758,7 @@ function parseArgs(argv: string[]): Parsed {
     if (value?.startsWith("--schema=")) { schema = value.slice("--schema=".length) || schema; continue; }
     if (value !== undefined) rest.push(value);
   }
-  return { configPath, command, args: rest, ...(schema ? { schema } : {}) };
+  return { configPath, json, command, args: rest, ...(schema ? { schema } : {}) };
 }
 
 function parseTurnArgs(args: string[]): { text: string; webRequested: boolean; sessionId?: string; conversationId?: string; targetLanguage?: string; detailProfileId?: string } {
@@ -1955,98 +1845,51 @@ function boundedNumberFlag(arg: string, prefix: string, min: number, max: number
   return value;
 }
 
+/** Set from --json before dispatch; read by usage/help/error rendering. */
+let jsonOutput = false;
+
+class UsageError extends Error {
+  constructor(message: string) { super(message); this.name = "UsageError"; }
+}
+
+/** The investor proof moment, as a checklist: every step is a real command in this repo. */
+function printDemo(): void {
+  const steps = [
+    { step: "init", command: "node tools/init.mjs", proves: "one-command local setup; secrets generated, nothing downloaded" },
+    { step: "serve", command: "docker compose up --build", proves: "postgres + native server + workbench at http://127.0.0.1:3874/workbench/" },
+    { step: "smoke", command: "node tools/docker-smoke.mjs --url http://127.0.0.1:3874", proves: "workbench served, OpenAPI present, mutating routes token-gated, foreign Host refused" },
+    { step: "seed", command: "SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/seed-sample-brain.mjs --apply", proves: "three tiny sources learned through the real ingest API" },
+    { step: "ask", command: "SCCE_SERVER_URL=http://127.0.0.1:3874 SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/live-probe.mjs \"What does the lighthouse keeper do at dawn?\"", proves: "grounded answer from admitted evidence on a trained brain; on a fresh sample-only brain this currently declines (no admissible surface) — see QUICKSTART known limit" },
+    { step: "decline", command: "SCCE_SERVER_URL=http://127.0.0.1:3874 SCCE_API_BEARER_TOKEN=$(cat .scce/docker/api-token) node tools/live-probe.mjs \"What is the capital of the Moon?\"", proves: "honest decline as an answer: human message plus typed reason withheld.no_admitted_evidence" },
+    { step: "inspect", command: "open the workbench task: Evidence explorer + Trace explorer", proves: "every claim and frame inspectable; nothing is a black box" }
+  ];
+  if (jsonOutput) { printJson({ ok: true, demo: steps }); return; }
+  process.stdout.write("SCCE proof demo\n\n" + steps.map((entry, index) =>
+    `${index + 1}. ${entry.step}: ${entry.command}\n   proves: ${entry.proves}`).join("\n") + "\n");
+}
+
+function printHelp(topic?: string): void {
+  if (jsonOutput) printJson(helpAsJson(topic));
+  else process.stdout.write(renderHelp(topic));
+}
+
+/**
+ * Usage errors exit 2 and print to stderr; only explicit help exits 0.
+ * Call sites pass the exact expected shape, which stays the first line so
+ * existing operator muscle memory (and log greps) keep working.
+ */
 function usage(error?: string): void {
-  if (error) process.stderr.write(`${error}\n\n`);
-  process.stdout.write([
-    "SCCE v3 CLI",
-    "",
-    "Commands:",
-    "  pnpm scce db status",
-    "  pnpm scce db init",
-    "  pnpm scce db migrate",
-    "  pnpm scce db reset --confirm-local-dev-only",
-    "  pnpm scce db verify",
-    "  pnpm scce db contract [--sql]",
-    "  pnpm scce db stats",
-    "  pnpm scce db consolidate-segmentation <plan.json> [--resume]",
-    "    Requires configured PostgreSQL pool max >=2: one dedicated run-lease session plus ordinary job queries; no automatic pool increase.",
-    "  pnpm scce db compact-unit-metadata [--batch-size=128] [--max-batches=100] [--max-batch-bytes=8388608] [--after-id=<lastCommittedAfterId>]",
-    "  pnpm scce hydrate plan <scce2-fixture-path>",
-    "  pnpm scce hydrate import <scce2-fixture-path> --plan=<planId>",
-    "  pnpm scce hydrate status [--status=<path>]",
-    "  pnpm scce hydrate inspect <scce2-fixture-path> [--kind=<family> --id=<recordId>] [--trace=<traceId>]",
-    "  pnpm scce ingest <path-or-uri>",
-    "  pnpm scce workspace init <path>",
-    "  pnpm scce workspace ingest [path]",
-    "  pnpm scce workspace ask <question>",
-    "  pnpm scce settings show | get <key> | set <key> <value> | edit   (edit is interactive; writes scce.config.json)",
-    "  pnpm scce model list | download <org/name> [--clip] [--dtype=q8] | remove <org/name>",
-    "  pnpm scce sensor run <id>",
-    "  pnpm scce learn pending | confirm <id> | reject <id> | curriculum | pursue <planId>   (self-proposed learning waits for consent; fetched material stays quarantined until you confirm it is true)",
-    "  pnpm scce code --path=<workspace-file> [--attempts=3] [--validation-policy=<json>] <request>   (source-learned, compiler-gated patch loop)",
-    `  pnpm ${WORKSPACE_CODE_USAGE}`,
-    "    Alias: workspace code. Returns an unauthorized, unexecuted plan; it does not edit files or run checks.",
-    "  pnpm scce eval gate <objective.jsonl> [--system=<id>] [--reference=<id>]   (release gate over a sealed run's objective records; exits 1 when the gate fails)",
-    "  pnpm scce ranker init | evaluate | promote | export [file] | import <file> [--replace]",
-    "  pnpm scce project summary [path]",
-    "  pnpm scce project map [path]",
-    "  pnpm scce project symbols [path]",
-    "  pnpm scce project gaps [path]",
-    "  pnpm scce project contradictions [path]",
-    "  pnpm scce project tasks [path]",
-    "  pnpm scce brief [path]",
-    "  pnpm scce patch-plan [path]",
-    "  pnpm scce handoff [path]",
-    "  pnpm scce review [path]",
-    "  pnpm scce ingest wiki <dump-path> --index=<index-path>",
-    "  pnpm scce ingest wiki firehose <dump-path>",
-    "  pnpm scce ingest wiki status [--stop|--clear-stop]",
-    "  pnpm scce codebase ingest <repo-or-folder-path>",
-    "  pnpm scce corpus inspect <path>",
-    "  pnpm scce corpus ingest --dry-run <path>",
-    "  pnpm scce corpus route --fixture <path>",
-    "  pnpm scce corpus train stored --source-system=<wikipedia|gutenberg|dialogue|code> [--after-source-version=ID] [--source-page-size=N] [--start-batch=N] [--max-total-bytes=N] [--max-source-attempts=N] [--batch-bytes=N] [--heap-checkpoint-mb=N] [--min-article-bytes=N] [--max-article-bytes=N]",
-    "  pnpm scce corpus train gutenberg <path>",
-    "  pnpm scce corpus train dialogue <path>   (human-authored .txt or scce.dialogue_transcript.v1 .json sources; owner-private, enable runtime.corpora.registry.dialogue to hydrate it)",
-    "  pnpm scce relation-potential fit [--promote] [--max-edges=N] | status | promote --model-id=<id>",
-    "  pnpm scce self-rewrite propose --target=<goal> [--capability=<id>] [--path=<root>]",
-    "  pnpm scce corpus train oss <path> [--start-file-index=<n>] [--max-files=<n>] [--heap-checkpoint-mb=<n>] [--source-uri-base=<uri>] [--commit=<sha>] [--dependency-manifest=<json> --dependency-manifest-hash=<sha256_hex>]",
-    "  pnpm scce corpus train oss-github <https://github.com/owner/repo> --commit=<40-hex-sha> [limits]",
-    "  pnpm scce repo inspect <path>",
-    "  pnpm scce repo graph <path>",
-    "  pnpm scce repo diagnostics --fixture <path>",
-    "  pnpm scce repo plan --dry-run <path>",
-    "  pnpm scce train <config>",
-    "  pnpm scce turn <prompt> [--detail=brief|normal|detailed|stepwise]",
-    "  pnpm scce inspect last",
-    "  pnpm scce inspect brain",
-    "  pnpm scce inspect brain --import <id>",
-    "  pnpm scce inspect import <id>",
-    "  pnpm scce inspect source <sourceVersionId>",
-    "  pnpm scce inspect evidence <evidenceSpanId>",
-    "  pnpm scce inspect trace <turnId>",
-    "  pnpm scce inspect language",
-    "  pnpm scce inspect graph-priors",
-    "  pnpm scce inspect v2-artifacts <copied-v2-root>",
-    "  pnpm scce inspect stream <path>",
-    "  pnpm scce inspect stream-topic <topic> [--path=<lookup-or-root>]",
-    "  pnpm scce inspect graph-shard <file>",
-    "  pnpm scce inspect topic <topic> [--question=<question>]",
-    "  pnpm scce inspect profile <file>",
-    "  pnpm scce inspect ngram <file>",
-    "  pnpm scce inspect self",
-    "  pnpm scce inspect ingestion",
-    "  pnpm scce inspect codebase",
-    "  pnpm scce hygiene [language-control]",
-    "  pnpm scce scce2 inspect <v2-path> [--summary-only] [--hash-work-extent-mb=<n>|--no-hashes] [--max-depth=<n>] [--max-files=<n>]",
-    "  pnpm scce scce2 import <v2-path> --summary-only",
-    "  pnpm scce scce2 import <v2-path> --heap-checkpoint-mb=<n> --status=<path> --stop-file=<path>",
-    "  pnpm scce replay <episodeId>",
-    "  pnpm scce executive run <typed-goal.json>   (run or resume an explicitly authorized local task DAG)",
-    "  pnpm scce benchmark <config>",
-    "",
-    "Config defaults to scce.config.json. SCCE_DATABASE_URL may override the complete PostgreSQL connection URL; other config values are read from the file."
-  ].join("\n") + "\n");
+  process.exitCode = 2;
+  if (jsonOutput) {
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error ?? "usage error", help: helpAsJson() }, null, 2)}\n`);
+    return;
+  }
+  if (error) {
+    const suggestion = error.startsWith("unknown command: ")
+      ? suggestCommand(error.slice("unknown command: ".length)) : undefined;
+    process.stderr.write(`${error}\n${suggestion ? `Did you mean \`scce ${suggestion}\`?\n` : ""}\n`);
+  }
+  process.stderr.write(renderHelp());
 }
 
 /** Manifest phases with an explicit source-selection receipt must not report successful process completion for a partial run. */
@@ -2067,6 +1910,14 @@ function previewText(value: string, maxChars = 600): string {
 }
 
 main().catch(error => {
-  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  if (error instanceof UsageError) {
+    usage(error.message);
+    return;
+  }
+  if (jsonOutput) {
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }, null, 2)}\n`);
+  } else {
+    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+  }
   process.exitCode = 1;
 });

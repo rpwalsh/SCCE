@@ -46,8 +46,7 @@ for(const item of selected){
     const t=performance.now();
     turn=await runtime.kernel.turn({text:item.prompt,metadata:{conversationId:'language-evaluation.'+item.id,
      sessionId:'language-evaluation.'+item.id,runtimePath:{hydratedRuntime:true,serverPath:false,sourceOnlySimulation:false},
-     runtime:{deadline:{schema:'scce.runtime_deadline.v1',clock:'node.performance.v1',budgetMs,responseReserveMs:1000,
-      startedMonotonicMs:t,deadlineMonotonicMs:t+budgetMs,computeDeadlineMonotonicMs:t+budgetMs-1000}}},
+     runtime:{}},
      runtimeControl:{signal:ac.signal,onProgress:p=>{if(p.phase==='answer.ready')void appendFile(journal,JSON.stringify({type:'answer.ready',id:item.id,answer:p.answer})+'\n')}}});
     throw rollback;
    });

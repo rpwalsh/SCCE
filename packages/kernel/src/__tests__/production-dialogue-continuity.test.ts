@@ -1,36 +1,36 @@
 import { describe, expect, it } from "vitest";
 import {
-  createDiscoursePlanningHandoffV2,
-  deriveDialogueCognitiveStateIdV2,
-  type DialogueCognitiveStateV2
+  createDiscoursePlanningHandoff,
+  deriveDialogueCognitiveStateId,
+  type DialogueCognitiveState
 } from "../discourse-state.js";
 import { createHasher } from "../primitives.js";
-import { preferDialogueCognitiveStateV2 } from "../dialogue-cognitive-memory.js";
-import { typedDialoguePreselectionV2 } from "../production-turn-runtime.js";
-import { createDialogueCognitiveMemoryV2 } from "../dialogue-cognitive-memory.js";
+import { preferDialogueCognitiveState } from "../dialogue-cognitive-memory.js";
+import { typedDialoguePreselection } from "../production-turn-runtime.js";
+import { createDialogueCognitiveMemory } from "../dialogue-cognitive-memory.js";
 import { createInMemoryDialogueMemoryStore } from "../dialogue-learning.js";
 
 describe("production dialogue continuity", () => {
   it("keeps a typed expansion handoff causal across a cold restart", async () => {
     const state = cognitiveState();
     const store = createInMemoryDialogueMemoryStore();
-    const warmMemory = createDialogueCognitiveMemoryV2({ store, hasher: createHasher() });
+    const warmMemory = createDialogueCognitiveMemory({ store, hasher: createHasher() });
     await warmMemory.persist(state, 10, null);
-    const warm = createDiscoursePlanningHandoffV2({
+    const warm = createDiscoursePlanningHandoff({
       state,
       dialogueDependence: 0.86,
       inferentialDepth: 0.8
     });
     // A fresh memory instance models a process restart; only the durable
     // interaction-state record is available to rebuild the handoff.
-    const coldMemory = createDialogueCognitiveMemoryV2({ store, hasher: createHasher() });
+    const coldMemory = createDialogueCognitiveMemory({ store, hasher: createHasher() });
     const coldState = await coldMemory.latest(state.conversationId);
-    const resolved = preferDialogueCognitiveStateV2({
+    const resolved = preferDialogueCognitiveState({
       conversationId: state.conversationId,
       durableState: coldState,
       hasher: createHasher()
     });
-    const cold = createDiscoursePlanningHandoffV2({
+    const cold = createDiscoursePlanningHandoff({
       state: resolved,
       dialogueDependence: 0.86,
       inferentialDepth: 0.8
@@ -39,12 +39,12 @@ describe("production dialogue continuity", () => {
     expect(cold).toEqual(warm);
     expect(resolved).toEqual(state);
     expect(cold?.expansionMass).toBeGreaterThanOrEqual(0.72);
-    expect(createDiscoursePlanningHandoffV2({ state: undefined })).toBeUndefined();
+    expect(createDiscoursePlanningHandoff({ state: undefined })).toBeUndefined();
   });
 
   it("resolves a restored referent by stable evidence when graph node ids are new", () => {
     const state = cognitiveState();
-    const result = typedDialoguePreselectionV2({
+    const result = typedDialoguePreselection({
       conversationId: state.conversationId,
       turnId: "turn.followup",
       turnIndex: 2,
@@ -82,8 +82,8 @@ describe("production dialogue continuity", () => {
   });
 });
 
-function cognitiveState(): DialogueCognitiveStateV2 {
-  const content: Omit<DialogueCognitiveStateV2, "schema" | "id" | "audit"> = {
+function cognitiveState(): DialogueCognitiveState {
+  const content: Omit<DialogueCognitiveState, "schema" | "id" | "audit"> = {
     conversationId: "conversation.continuity",
     observationId: "observation.prior",
     turnId: "turn.prior",
@@ -133,7 +133,7 @@ function cognitiveState(): DialogueCognitiveStateV2 {
   };
   return {
     schema: "scce.dialogue_cognitive_state.v2",
-    id: deriveDialogueCognitiveStateIdV2(content),
+    id: deriveDialogueCognitiveStateId(content),
     ...content,
     audit: {}
   };

@@ -48,6 +48,8 @@ export interface TurnStreamFrame {
   error?: string;
   /** Typed runtime data behind a non-2xx terminal frame -- a withheld-surface record, never wording. */
   detail?: unknown;
+  /** Human rendering of a decline (scce.decline.v1), alongside the typed `detail`. */
+  decline?: unknown;
   value?: unknown;
   /** Present only on the "answer.ready" progress frame -- the turn's final answer, streamed early. */
   answer?: string;
@@ -143,7 +145,8 @@ export class ScceWithheldTurnError extends ScceHttpError {
 }
 
 function turnStreamFailure(frame: TurnStreamFrame): Error {
-  const withheld = parseWithheldSurface(frame.detail);
+  const parsed = parseWithheldSurface(frame.detail);
+  const withheld = parsed && frame.decline !== undefined ? { ...parsed, decline: frame.decline } : parsed;
   const message = frame.error ?? "SCCE turn stream failed";
   return withheld ? new ScceWithheldTurnError(frame.status ?? 422, message, withheld) : new ScceHttpError(frame.status ?? 500, message);
 }
@@ -563,6 +566,7 @@ interface GraphqlTurnFrame {
   elapsedMs?: number | null;
   value?: unknown;
   detail?: unknown;
+  decline?: unknown;
   assistantForce?: string | null;
 }
 
@@ -572,6 +576,7 @@ interface GraphqlTurnResult {
   httpStatus?: number | null;
   value?: unknown;
   detail?: unknown;
+  decline?: unknown;
 }
 
 class GraphqlProtocolError extends Error {
@@ -633,7 +638,8 @@ function graphqlExecutionFailure(value: unknown, httpStatus: number): ScceHttpEr
   const code = typeof extensions?.code === "string" ? extensions.code : "GRAPHQL_ERROR";
   const status = httpStatus >= 400 ? httpStatus : graphqlStatus(code);
   const message = typeof error?.message === "string" && error.message.trim() ? error.message : "local operation failed";
-  const withheld = parseWithheldSurface(extensions?.detail);
+  const parsed = parseWithheldSurface(extensions?.detail);
+  const withheld = parsed && extensions?.decline !== undefined ? { ...parsed, decline: extensions.decline } : parsed;
   if (withheld) return new ScceWithheldTurnError(status, message, withheld);
   return new ScceHttpError(status, `SCCE GraphQL ${code}: ${message}`);
 }
@@ -673,6 +679,7 @@ function taskUpdateFrame(task: GraphqlTurnTask, frame: GraphqlTurnFrame): TurnSt
     ...(typeof (frame.status ?? result?.httpStatus) === "number" ? { status: (frame.status ?? result?.httpStatus) as number } : {}),
     ...(typeof (frame.error ?? result?.error) === "string" ? { error: (frame.error ?? result?.error) as string } : {}),
     ...((frame.detail ?? result?.detail ?? valueRecord?.detail) === undefined ? {} : { detail: frame.detail ?? result?.detail ?? valueRecord?.detail }),
+    ...((frame.decline ?? result?.decline ?? valueRecord?.decline) === undefined ? {} : { decline: frame.decline ?? result?.decline ?? valueRecord?.decline }),
     ...((frame.kind === "result" ? result?.value : frame.value) === undefined ? {} : { value: frame.kind === "result" ? result?.value : frame.value }),
     ...(typeof frame.answer === "string" ? { answer: frame.answer } : {}),
     ...(typeof frame.assistantForce === "string" ? { assistantForce: frame.assistantForce } : {})

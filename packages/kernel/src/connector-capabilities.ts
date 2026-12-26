@@ -54,7 +54,9 @@ export function createConnectorCapabilityOperations(input: {
   const operations: CapabilityOperation[] = [];
   const add = (id: string, fields: Fields, execute: CapabilityOperation["execute"], extra: Partial<CapabilityOperation> = {}) => {
     const capability = capabilities.get(id);
-    if (!capability) return;
+    // A family the config did not enable is absent from the catalog, not present-but-unconfigured:
+    // every consumer of catalog()/operations() should see only operations that can actually run.
+    if (!capability?.configured) return;
     operations.push({ capability, phase: capability.mutates ? "commit" : "read", inputSchema: toJsonValue(fields),
       validate: value => validate(value, fields), execute, outputRefs: resourceId, ...extra });
   };

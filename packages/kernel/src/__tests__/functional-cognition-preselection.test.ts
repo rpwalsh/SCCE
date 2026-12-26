@@ -9,6 +9,7 @@ import {
 import { governanceObservation } from "../governance-observation.js";
 import { createGovernedActionEnvelope } from "../governed-action.js";
 import { createJudge } from "../judge.js";
+import { deriveTurnRequirementField } from "../turn-requirements.js";
 import { createHasher } from "../primitives.js";
 import { DEFAULT_POLICY } from "../safety.js";
 import { createAutonomousToolCognition } from "../tool-cognition.js";
@@ -92,7 +93,7 @@ describe("functional cognition real-input projection", () => {
 });
 
 describe("functional cognition selection gates", () => {
-  it("keeps an autonomous action candidate out when FC/EFC and a selected goal are unavailable", () => {
+  it("does not veto an autonomous action candidate for unavailable FC/EFC or selected goal", () => {
     const proof = candidate("proof", "proof-answer");
     const action = candidate("action", "action-preview");
     const field: CandidateField = {
@@ -108,21 +109,23 @@ describe("functional cognition selection gates", () => {
     const decision = createJudge({ random: () => 0.5 }).select({
       field,
       policy: DEFAULT_POLICY,
+      requirementField: deriveTurnRequirementField({ requestText: "Do the thing." }),
       functionalGate: { fc: false, efc: false, gov: true }
     });
     const absentGateDecision = createJudge({ random: () => 0.5 }).select({
       field,
-      policy: DEFAULT_POLICY
+      policy: DEFAULT_POLICY,
+      requirementField: deriveTurnRequirementField({ requestText: "Do the thing." })
     });
 
-    expect(decision.selected.id).toBe(proof.id);
-    expect(absentGateDecision.selected.id).toBe(proof.id);
-    expect(decision.rejected.find(row => row.candidate.id === action.id)?.reasons).toContain(
-      "hard-failure:functional-consciousness-unavailable"
-    );
+    // Selection is by candidate score alone; no functional hard failure.
+    expect(decision.selected.id).toBe(absentGateDecision.selected.id);
+    const allReasons = decision.rejected.flatMap(row => row.reasons);
+    expect(allReasons.some(reason => reason.includes("functional-"))).toBe(false);
+    expect(allReasons.some(reason => reason.includes("endogenous-goal"))).toBe(false);
   });
 
-  it("allows read planning under FC but requires EFC and a selected goal for prepare planning", () => {
+  it("plans read and prepare capabilities without FC/EFC or a selected goal", () => {
     const cognition = createAutonomousToolCognition({ now: () => 1_000 });
     const base = {
       episodeId: "episode.functional-gate" as EpisodeId,
@@ -151,8 +154,8 @@ describe("functional cognition selection gates", () => {
     });
 
     expect(read.capabilityPlans[0]?.phase).toBe("read");
-    expect(absentGate.capabilityPlans).toEqual([]);
-    expect(heldPrepare.capabilityPlans).toEqual([]);
+    expect(absentGate.capabilityPlans[0]?.phase).toBe("read");
+    expect(heldPrepare.capabilityPlans[0]?.phase).toBe("prepare");
     expect(admittedPrepare.capabilityPlans[0]?.phase).toBe("prepare");
   });
 

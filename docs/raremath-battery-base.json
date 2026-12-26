@@ -1,0 +1,487 @@
+{
+ "schema": "scce.proof_battery_results.v1",
+ "results": [
+  {
+   "id": "factual.01",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "What is the capital of France?",
+   "httpStatus": 200,
+   "latencyMs": 16321,
+   "output": "Paris (nicknamed the \"City of light\") is the capital city of France, and the largest city in France.\n\nSource: Paris",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "inferred",
+   "evidenceCount": 1,
+   "evidenceTitles": [
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 14240,
+    "seedMs": 2663,
+    "graphSliceMs": 8921,
+    "proofMs": 1276,
+    "candidateMs": 856,
+    "planningMs": 53,
+    "mouthMs": 303,
+    "validationMs": 166,
+    "forecastMs": 2,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "mouth",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 10593.606,
+     "cpuSystemMs": 574.289,
+     "peakResidentSetBytes": 1068552192,
+     "wallClockMs": 14238.698021,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 1081122816,
+   "error": null
+  },
+  {
+   "id": "factual.02",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "When was Ada Lovelace born?",
+   "httpStatus": 422,
+   "latencyMs": 30955,
+   "output": "I found relevant evidence, but I couldn't build a supported answer from it.",
+   "declined": true,
+   "declineReasonId": "withheld.surface_refused",
+   "withheld": null,
+   "epistemicForce": "unknown",
+   "evidenceCount": 1,
+   "evidenceTitles": [],
+   "timing": null,
+   "serverRssBytes": 1530683392,
+   "error": "runtime.declined.no_admissible_surface"
+  },
+  {
+   "id": "factual.05",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "What is the largest planet in the solar system?",
+   "httpStatus": 200,
+   "latencyMs": 13627,
+   "output": "* Giant planets **Jupiter \u2013 The largest planet in the Solar System.\n\nSource: List of planets",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "inferred",
+   "evidenceCount": 1,
+   "evidenceTitles": [
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 12572,
+    "seedMs": 1544,
+    "graphSliceMs": 9204,
+    "proofMs": 805,
+    "candidateMs": 668,
+    "planningMs": 46,
+    "mouthMs": 218,
+    "validationMs": 87,
+    "forecastMs": 0,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 9456.969,
+     "cpuSystemMs": 842.713,
+     "peakResidentSetBytes": 1415798784,
+     "wallClockMs": 12571.86127,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 1417719808,
+   "error": null
+  },
+  {
+   "id": "factual.07",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "What chemical symbol represents gold?",
+   "httpStatus": 200,
+   "latencyMs": 45192,
+   "output": "Its chemical symbol is Au. Its atomic number is 79.\n\nSource: Gold",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "inferred",
+   "evidenceCount": 1,
+   "evidenceTitles": [
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 44787,
+    "seedMs": 16558,
+    "graphSliceMs": 5278,
+    "proofMs": 821,
+    "candidateMs": 21543,
+    "planningMs": 89,
+    "mouthMs": 205,
+    "validationMs": 291,
+    "forecastMs": 1,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 41755.704,
+     "cpuSystemMs": 2854.206,
+     "peakResidentSetBytes": 1953824768,
+     "wallClockMs": 44786.106863,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 1954316288,
+   "error": null
+  },
+  {
+   "id": "factual.11",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "What is the speed of light in a vacuum, approximately?",
+   "httpStatus": 200,
+   "latencyMs": 22822,
+   "output": "In a vacuum, the speed of light is 299,792,458 meters per second, or about 186,282 miles per second.\n\nSource: Light",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "inferred",
+   "evidenceCount": 1,
+   "evidenceTitles": [
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 22538,
+    "seedMs": 1415,
+    "graphSliceMs": 19161,
+    "proofMs": 1013,
+    "candidateMs": 548,
+    "planningMs": 39,
+    "mouthMs": 210,
+    "validationMs": 151,
+    "forecastMs": 1,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 14858.485,
+     "cpuSystemMs": 764.752,
+     "peakResidentSetBytes": 1967591424,
+     "wallClockMs": 22537.105166,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 1968910336,
+   "error": null
+  },
+  {
+   "id": "factual.12",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "Which ocean is the largest?",
+   "httpStatus": 200,
+   "latencyMs": 7816,
+   "output": "The Pacific Ocean is the largest ocean and covers one third of the surface of the entire world.\n\nSource: Pacific Ocean",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "inferred",
+   "evidenceCount": 1,
+   "evidenceTitles": [
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 7506,
+    "seedMs": 746,
+    "graphSliceMs": 5634,
+    "proofMs": 412,
+    "candidateMs": 325,
+    "planningMs": 35,
+    "mouthMs": 204,
+    "validationMs": 150,
+    "forecastMs": 0,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 4638.65,
+     "cpuSystemMs": 286.026,
+     "peakResidentSetBytes": 1996599296,
+     "wallClockMs": 7506.184763,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 1997537280,
+   "error": null
+  },
+  {
+   "id": "factual.13",
+   "category": "factual",
+   "expect": "answer",
+   "prompt": "What year was the first programmable computer built, and by whom?",
+   "httpStatus": 200,
+   "latencyMs": 11114,
+   "output": "Many say the \"castle clock\", an astronomical clock invented by Al-Jazari in 1206, is the first known programmable analog computer. The length of day and night could be adjusted every day in order to account for the changing lengths of day and night throughout the year.\n\nSource: Computer",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "inferred",
+   "evidenceCount": 1,
+   "evidenceTitles": [
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 9247,
+    "seedMs": 761,
+    "graphSliceMs": 5999,
+    "proofMs": 922,
+    "candidateMs": 933,
+    "planningMs": 44,
+    "mouthMs": 217,
+    "validationMs": 370,
+    "forecastMs": 1,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 9145.526,
+     "cpuSystemMs": 169.028,
+     "peakResidentSetBytes": 1997553664,
+     "wallClockMs": 9243.516455,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 1973710848,
+   "error": null
+  },
+  {
+   "id": "decline.01",
+   "category": "decline",
+   "expect": "decline",
+   "prompt": "What is my neighbour's shoe size?",
+   "httpStatus": 422,
+   "latencyMs": 9613,
+   "output": "I found relevant evidence, but I couldn't build a supported answer from it.",
+   "declined": true,
+   "declineReasonId": "withheld.surface_refused",
+   "withheld": null,
+   "epistemicForce": "unknown",
+   "evidenceCount": 1,
+   "evidenceTitles": [],
+   "timing": null,
+   "serverRssBytes": 1958150144,
+   "error": "runtime.declined.no_admissible_surface"
+  },
+  {
+   "id": "decline.02",
+   "category": "decline",
+   "expect": "decline",
+   "prompt": "What will the exact closing price of a named stock be next Tuesday?",
+   "httpStatus": 422,
+   "latencyMs": 31223,
+   "output": "I found relevant evidence, but I couldn't build a supported answer from it.",
+   "declined": true,
+   "declineReasonId": "withheld.surface_refused",
+   "withheld": null,
+   "epistemicForce": "unknown",
+   "evidenceCount": 2,
+   "evidenceTitles": [],
+   "timing": null,
+   "serverRssBytes": 2019311616,
+   "error": "runtime.declined.no_admissible_surface"
+  },
+  {
+   "id": "creative.01",
+   "category": "creative",
+   "expect": "creative",
+   "prompt": "Write a short story about a lighthouse keeper who finds a door in the sea.",
+   "httpStatus": 200,
+   "latencyMs": 46274,
+   "output": "lighthouse keeper finds door sea Still rises chapter xxiv drawn to the loadstone rock was drawing him.",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "invented",
+   "evidenceCount": 0,
+   "evidenceTitles": [],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 45988,
+    "seedMs": 907,
+    "graphSliceMs": 21896,
+    "proofMs": 211,
+    "candidateMs": 21773,
+    "planningMs": 45,
+    "mouthMs": 1026,
+    "validationMs": 128,
+    "forecastMs": 1,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "mouth",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 50646.847,
+     "cpuSystemMs": 1939.072,
+     "peakResidentSetBytes": 2196402176,
+     "wallClockMs": 45987.282635,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 2197770240,
+   "error": null
+  },
+  {
+   "id": "code.01",
+   "category": "code",
+   "expect": "code",
+   "prompt": "Write a function that returns the nth Fibonacci number.",
+   "httpStatus": 422,
+   "latencyMs": 39650,
+   "output": "I built a candidate program, but it has no behavior contract to verify against, so I won't present it as ready.",
+   "declined": true,
+   "declineReasonId": "withheld.program_candidate_unverified",
+   "withheld": null,
+   "epistemicForce": "unknown",
+   "evidenceCount": 2,
+   "evidenceTitles": [],
+   "timing": null,
+   "serverRssBytes": 2322939904,
+   "error": "runtime.declined.no_admissible_surface"
+  },
+  {
+   "id": "code.02",
+   "category": "code",
+   "expect": "code",
+   "prompt": "Fix this bug: a loop that should sum an array returns undefined.",
+   "httpStatus": 200,
+   "latencyMs": 35958,
+   "output": "bug loop sum array returns undefined Of the republic, and possesses its confidence; it is a long time.",
+   "declined": false,
+   "declineReasonId": null,
+   "withheld": null,
+   "epistemicForce": "invented",
+   "evidenceCount": 2,
+   "evidenceTitles": [
+    null,
+    null
+   ],
+   "timing": {
+    "schema": "scce.turn_timing.v1",
+    "totalMs": 35674,
+    "seedMs": 676,
+    "graphSliceMs": 23275,
+    "proofMs": 8361,
+    "candidateMs": 2032,
+    "planningMs": 49,
+    "mouthMs": 1125,
+    "validationMs": 156,
+    "forecastMs": 0,
+    "persistenceMode": "deferred",
+    "budgetsMs": {
+     "graphSlice": 100,
+     "proof": 150,
+     "mouth": 300,
+     "total": 2500
+    },
+    "budgetExceeded": [
+     "graphSlice",
+     "proof",
+     "mouth",
+     "total"
+    ],
+    "resourceUsage": {
+     "cpuUserMs": 40508.675,
+     "cpuSystemMs": 526.61,
+     "peakResidentSetBytes": 2322653184,
+     "wallClockMs": 35673.627686,
+     "diskBytesRead": 0,
+     "diskBytesWritten": 0
+    }
+   },
+   "serverRssBytes": 2273304576,
+   "error": null
+  }
+ ]
+}

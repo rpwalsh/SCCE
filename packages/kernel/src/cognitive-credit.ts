@@ -96,7 +96,6 @@ export interface CreditRuntimeSignals {
   /** Denominator for the discharge ratio; without it `unresolvedObligationCount` cannot be read as a quality. */
   obligationCount: number;
   unresolvedObligationCount: number;
-  budgetExceededCount: number;
   evidenceCount: number;
 }
 
@@ -201,7 +200,6 @@ function runtimeSignals(view: CognitiveCreditTurnView): CreditRuntimeSignals {
     contradictionMass: clamp01(num(scores.contradiction) || num(entailment.contradiction)),
     obligationCount: obligations.length,
     unresolvedObligationCount: obligations.filter(row => str(rec(row).status) !== "satisfied").length,
-    budgetExceededCount: arr(rec(view.timing).budgetExceeded).length,
     evidenceCount: (view.evidenceIds ?? []).length
   };
 }
@@ -209,7 +207,7 @@ function runtimeSignals(view: CognitiveCreditTurnView): CreditRuntimeSignals {
 /**
  * Unit-interval qualities the turn already measured about itself. Unweighted on purpose: each measured term
  * counts once, because any weighting here would be a hand-set coefficient. Only terms with a real denominator
- * qualify -- `budgetExceededCount` and `evidenceCount` have none and would need an invented scale.
+ * qualify -- `evidenceCount` has none and would need an invented scale.
  */
 export function runtimeRewardTerms(signals: CreditRuntimeSignals): Record<string, number> {
   if (signals.obligationCount <= 0) return {};

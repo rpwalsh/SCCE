@@ -10,7 +10,7 @@ const scope = { informationLabel: { tenantId: "owner",principals:["owner"],compa
 function fixture(state = "fitting") {
   const calls: Array<{sql:string;params:unknown[]}> = [];
   const storage = {
-    table: (name:string) => `"fixture"."${name}"`, informationAccessPredicate: (alias:string,index:number) => ({sql:`${alias}.information_label->>'tenantId'=$${index}`,params:["owner"]}),
+    table: (name:string) => `"fixture"."${name}"`, informationAccessPredicate: (alias:string,index:number) => ({sql:`${alias}.information_label->>'tenantId'=$${index}`,params:["owner"]}), internedInformationAccessPredicate: (alias:string,index:number) => ({sql:`${alias}.information_label_id IN (SELECT id FROM graph_information_labels WHERE information_label->>'tenantId'=$${index})`,params:["owner"]}),
     query: async <T>(sql:string,params:unknown[]=[]):Promise<T[]> => { calls.push({sql,params});
       if (sql.includes("SELECT r.state")) return [{state}] as T[];
       if (sql.includes("RETURNING order_key")) return (JSON.parse(String(params[2])) as Array<{orderKey:string}>).map(row=>({order_key:row.orderKey})) as T[];

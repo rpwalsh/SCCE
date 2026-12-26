@@ -8,7 +8,6 @@ import { uniqueKernelStrings } from "./kernel-answer-primitives.js";
 import { assertSearchLeadIsNotEvidence, searchLeadToFetchPlan, type SearchResultLead } from "./ingestion-lanes.js";
 import { canonicalStringify, createHasher, redactSecrets, sourceTextSurface, toJsonValue } from "./primitives.js";
 import { POLICY_OBJECTIVE_SCHEMA_ID, policyFingerprint, policyObjectiveVector, type PolicyEvaluation } from "./policy-evolution.js";
-import { type RuntimeDeadlineDecision } from "./runtime-deadline.js";
 import type {
   PriorRejectedHypothesis,
   RuntimeAcquisitionProgress,
@@ -88,7 +87,7 @@ async function dispatchAcquisitionCapability(input: {
     taskId: `task_${input.capabilityId}_${inputHash}`,
     ownerId: input.deps.informationAccess?.principalId ?? "scce-runtime",
     policyVersionId: `policy_${input.hasher.digestHex(canonicalStringify(input.deps.policy ?? {}))}`,
-    capabilityId: input.capabilityId, payload: input.payload, approved: true
+    capabilityId: input.capabilityId, payload: input.payload, approved: false
   });
   if (input.deps.storage.policyEvolution) await recordConnectorDispatchPolicyEvaluation({
     deps: input.deps, hasher: input.hasher, disposition: dispatched.disposition,
@@ -672,93 +671,5 @@ export function createRuntimeAcquisition(options: {
   }
 
 
-  /**
-   * Registers the owner-consent request for a search, without performing one.
-   *
-   * Asking costs one bounded plan write and touches no network -- the search itself only runs once consent exists --
-   * so it is affordable on a turn that cannot afford the search. Same plan id as the acquisition path derives, so an
-   * owner approving this request satisfies the later attempt rather than being asked twice.
-   */
-  async function proposeSearchConsent(episodeId: EpisodeId, requestText: string): Promise<RuntimeReplanMotion["consent"]> {
-    if (!deps.connectors) return undefined;
-    const consentInput = learningConsentInput(requestText, hasher);
-    if (deps.approvals?.isApproved({ capabilityId: "network.search", input: consentInput }) === true) return undefined;
-    if (deps.approvals?.isRejected?.({ capabilityId: "network.search", input: consentInput }) === true) return undefined;
-    const queryHash = hasher.digestHex(requestText);
-    const planId = `capability_network.search_${hasher.digestHex(`${queryHash}consent`).slice(0, 32)}`;
-    const plan: CapabilityPlan = {
-      id: planId as CapabilityPlan["id"],
-      episodeId,
-      capabilityId: "network.search",
-      phase: "prepare",
-      status: "planned",
-      input: consentInput,
-      riskVector: { risk: 0.32, mutates: false },
-      permission: { allowed: false, dryRun: true, requiresExplicitApproval: true, reason: "owner-consent-required" },
-      createdAt: now()
-    };
-    await deps.storage.capabilities.putPlan(plan);
-    await deps.approvals?.observePending(plan);
-    return { capabilityId: "network.search", planId, granted: false };
-  }
-
-  /**
-   * The turn could not afford to go and look, so it asks instead of going quiet.
-   *
-   * Every API turn runs under the fast budget, so the acquisition checkpoint's five-second reservation is refused
-   * and this deferred path is what a served request actually takes. It reported status "unavailable" and registered
-   * nothing, so a question the engine had no evidence for returned an empty answer and no request to go find any --
-   * measured on "What is DNA?" against a configured, enabled web connector. The reservation protects the SEARCH,
-   * which needs consent this turn does not have; recording the request needs neither the network nor the budget.
-   */
-  async function runtimeMotionDeferredByDeadline(input: {
-    episodeId: EpisodeId;
-    requestedAuthority: RequestedAuthority;
-    trigger: RuntimeReplanTrigger;
-    requestText: string;
-    connectorConfigured: boolean;
-    decision?: RuntimeDeadlineDecision;
-  }): Promise<RuntimeReplanMotion> {
-    const consentInput = learningConsentInput(input.requestText, hasher);
-    const gateDisabled = deps.approvals?.disabledReason?.({ capabilityId: "network.search", input: consentInput });
-    const consentRefused = !gateDisabled && deps.approvals?.isRejected?.({ capabilityId: "network.search", input: consentInput }) === true;
-    const consent = gateDisabled || consentRefused ? undefined : await proposeSearchConsent(input.episodeId, input.requestText).catch(() => undefined);
-    const queryHash = hasher.digestHex(input.requestText);
-    const guardId = `runtime-motion:${hasher.digestHex(`${String(input.episodeId)}\u001f${queryHash}\u001f${input.trigger}\u001fdeadline`).slice(0, 32)}`;
-    const reason = input.decision
-      ? `deadline_guard:not_started:${input.decision.phase}:${input.decision.reason}`
-      : "deadline_guard:not_started";
-    return {
-      schema: "scce.runtime_motion.learn_hydrate_replan.v1",
-      motionId: "motion.learn_hydrate_replan",
-      guardId,
-      attempt: 1,
-      trigger: input.trigger,
-      requestedAuthority: input.requestedAuthority,
-      parentEpisodeId: String(input.episodeId),
-      queryHash,
-      connectorConfigured: input.connectorConfigured,
-      status: gateDisabled ? "disabled_explicitly" : consentRefused ? "refused" : consent ? "awaiting_consent" : "unavailable",
-      ...(gateDisabled ? { disabled: gateDisabled } : {}),
-      ...(consent ? { consent } : {}),
-      searchResultCount: 0,
-      fetchedSourceCount: 0,
-      ingestedSourceCount: 0,
-      ingestedEvidenceCount: 0,
-      sourceUris: [],
-      sourceSurfaces: [],
-      failures: [reason, ...(gateDisabled ? [gateDisabled.reason] : consentRefused ? ["owner-consent-refused"] : [])],
-      priorRejectedHypotheses: []
-    };
-  }
-
-  /** Whether the owner has already consented to searching for this request, so the turn need not ask again. */
-  function searchConsentGranted(requestText: string): boolean {
-    return deps.approvals?.isApproved({
-      capabilityId: "network.search",
-      input: learningConsentInput(requestText, hasher)
-    }) === true;
-  }
-
-  return { learnHydrateReplan, runtimeMotionDeferredByDeadline, searchConsentGranted };
+  return { learnHydrateReplan };
 }

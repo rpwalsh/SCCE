@@ -2,10 +2,16 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import {
   CORPUS_SOURCE_SYSTEM_IDS,
+  LANGUAGE_TRAINING_BATCH_RECIPE_ID,
   canonicalCorpusSourceSystemId,
   corpusSourceAlias,
+  createClock,
+  createIdFactory,
+  createLanguageAcquisitionEngine,
   createUniversalCreativeEventConstructionCompiler,
+  evidenceSourceFamilyId,
   joinInformationLabels,
+  preparePooledLanguageProfileBinding,
   type CreativeEventConstructionCompiler,
   type EvidenceSpan,
   type EvidenceBackedSourceVersionQuery,
@@ -23,6 +29,8 @@ import { persistDialogueRequestEditComponent } from "./dialogue-request-edit-com
 import { canonicalStringify, createHasher, type InformationLabel, type TranscriptTurn } from "@scce/kernel";
 
 import { sourceBrainBuildReceipt, type SourceBrainBuildReceipt, type SourceBrainBuildResult } from "./source-brain-build.js";
+import { DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS } from "./config.js";
+import { planWikipediaLanguageSubShards, WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS } from "./wikipedia-ingestor.js";
 
 export interface StoredCorpusConstructionTrainingOptions {
   onSourceBrainTrainingComplete?: (report: StoredCorpusConstructionTrainingReport) => Promise<SourceBrainBuildResult | SourceBrainBuildReceipt | void>;
@@ -50,6 +58,16 @@ export interface StoredCorpusConstructionTrainingOptions {
   maxArticleBytes?: number;
   creativeEventCompiler?: CreativeEventConstructionCompiler;
   languageOnly?: boolean;
+  /**
+   * Pooled shard training for initial language learning (wikipedia languageOnly lane, the builder's
+   * wiki lane): acquired articles accumulate to this many characters (the ingestor's shard budget,
+   * default DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS) and train as durable sub-shards instead of one
+   * profile/model/unit inventory per article. Per-article evidence and graph rows are untouched;
+   * reports stay per article and share the sub-shard profile/model artifacts.
+   */
+  pooledShardChars?: number;
+  /** Durable commit unit inside a pooled shard (default the ingestor's sub-shard target). */
+  pooledSubShardChars?: number;
   /** Publish contextual-QA constructions from retained dialogue archives without invoking corpus training. */
   contextualQaOnly?: boolean;
   contextualQaJointPool?: { rootUri: string; sourceVersionIds: readonly string[] };
@@ -94,6 +112,7 @@ export interface StoredCorpusConstructionTrainingReport {
     completedSourceVersionIds: string[];
     languageTrainingComplete: boolean;
   };
+  pooledShards?: { shardsTrained: number; subShardsTrained: number; articlesPooled: number; pooledChars: number };
   sourceBrainBuild?: SourceBrainBuildReceipt;
   contextualQa?: { reports: DialogueContextualQaReport[]; deferred: Array<{ sourceVersionId: string; reason: string }> };
 }
@@ -101,11 +120,22 @@ export interface StoredCorpusConstructionTrainingReport {
 interface ReplaySource {
   source: SourceVersion;
   profile?: LanguageProfile;
+  /** A pooled sub-shard profile whose parents already include this source (initial learning done). */
+  pooledProfile?: LanguageProfile;
   evidence: EvidenceSpan[];
   text: string;
   bytes: number;
   transcriptTurns?: readonly TranscriptTurn[];
   transcriptRetainedBytes?: number;
+}
+
+interface QueuedPooledSource {
+  item: ReplaySource;
+  sourceId: string;
+  byteLength: number;
+  batchIndex: number;
+  informationLabel: InformationLabel;
+  groupKey: string;
 }
 
 /** Recompile existing promoted documents, keeping the graph, evidence, profile and labels under their original owners. */
@@ -170,10 +200,31 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
     sourceUri: string; text: string; sourceVersionId: string; transcriptTurns: readonly TranscriptTurn[] }>; deferred: Array<{ sourceVersionId: string; reason: string }> }>();
   const contextualQa: NonNullable<StoredCorpusConstructionTrainingReport["contextualQa"]> = { reports: [], deferred: [] };
   let qaRetainedBytes = 0;
+  // Pooled shard training (builder wiki lane): initial-learning wikipedia articles accumulate to the
+  // ingestor's shard budget and commit as sub-shards, instead of publishing a profile, KN model,
+  // pattern set and unit inventory per article. Evidence/graph acquisition stays per article.
+  const pooledEnabled = input.languageOnly === true && sourceSystem === CORPUS_SOURCE_SYSTEM_IDS.wikipedia
+    && !input.corpusSegmentation && !contextualQaOnly && !jointPool;
+  const pooledShardChars = Math.max(1, Math.floor(input.pooledShardChars ?? DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS));
+  const pooledSubShardChars = Math.max(1, Math.floor(input.pooledSubShardChars ?? WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS));
+  let pooledQueue: QueuedPooledSource[] = [];
+  let pooledQueueChars = 0;
+  let pooledUnresolved = false;
+  const pooledStats = { shardsTrained: 0, subShardsTrained: 0, articlesPooled: 0, pooledChars: 0 };
+  let enumCursor = input.afterSourceVersionId ?? null;
+  let enumerationExhausted = false;
+  let scheduledBatchIndex = 0;
+  let scheduledBatchBytes = 0;
+  const resolveSource = (sourceId: string, byteLength: number): void => {
+    nextSourceVersionId = sourceId;
+    sourcesConsidered++;
+    currentBatchBytes += byteLength;
+    if (currentBatchBytes >= batchBytes) { batchIndex++; currentBatchBytes = 0; }
+  };
 
-  const trainSource = async (item: ReplaySource): Promise<void> => {
-    if (!contextualQaOnly && segmentationBatch?.index !== batchIndex) segmentationBatch = {
-      index: batchIndex, selection: await prepareLanguageTrainingSegmentationInput(input.storage, input.corpusSegmentation)
+  const trainSource = async (item: ReplaySource, sourceBatchIndex: number = batchIndex): Promise<void> => {
+    if (!contextualQaOnly && segmentationBatch?.index !== sourceBatchIndex) segmentationBatch = {
+      index: sourceBatchIndex, selection: await prepareLanguageTrainingSegmentationInput(input.storage, input.corpusSegmentation)
     };
     const initialLearning = item.profile === undefined;
     let trainingLabel: InformationLabel | undefined;
@@ -243,7 +294,7 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
       reports.push(report);
       articlesTrained++;
       bytesTrained += item.bytes;
-      successfulBatches.add(batchIndex);
+      successfulBatches.add(sourceBatchIndex);
       if (qaEnabled && item.transcriptTurns) {
         qaRetainedBytes += item.transcriptRetainedBytes!;
         qaPool(item.source, informationLabel).sources.push({ sourceUri: item.source.canonicalUri,
@@ -252,9 +303,237 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
     } catch (error) {
       if (qaEnabled && item.transcriptTurns && trainingLabel) qaPool(item.source, trainingLabel).deferred.push({
         sourceVersionId: String(item.source.sourceVersionId), reason: "base_source_training_failed" });
-      batchesFailed.push({ batchIndex, sourceVersionId: String(item.source.sourceVersionId), reason: errorText(error) });
+      batchesFailed.push({ batchIndex: sourceBatchIndex, sourceVersionId: String(item.source.sourceVersionId), reason: errorText(error) });
       markStorageFailure(error, String(item.source.sourceVersionId));
     }
+  };
+
+  const pooledCheckpointRootUri = (): string =>
+    `scce://stored-corpus-replay/${sourceSystem}/${LANGUAGE_CORPUS_TRAINING_RECIPE_ID}/initial-language-learning/pooled-shard.v1`;
+  const pooledShardDigest = (members: readonly { sourceVersionId: string; contentHash: string; byteLength: number }[]): string =>
+    createHasher().digestHex(canonicalStringify([...members]
+      .sort((left, right) => left.sourceVersionId.localeCompare(right.sourceVersionId))));
+  const pooledMemberReport = (shardReport: LanguageCorpusTrainingReport, member: QueuedPooledSource,
+    shardUri: string, shardSourceVersionId: string, shardChars: number, memberIndex: number, memberCount: number,
+    extraWarnings: readonly string[] = []): LanguageCorpusTrainingReport => {
+    const metadata = recordOf(member.item.source.metadata);
+    const first = memberIndex === 0;
+    return {
+      ...shardReport,
+      streamUri: typeof metadata.streamUri === "string" ? metadata.streamUri : member.item.source.canonicalUri,
+      originalSourceVersionId: member.sourceId,
+      sourceVersionId: member.sourceId,
+      artifacts: {
+        languageProfileId: shardReport.artifacts.languageProfileId,
+        evidenceIds: member.item.evidence.map(span => String(span.id)),
+        ngramModelIds: [...shardReport.artifacts.ngramModelIds]
+      },
+      sourceContentHash: String(member.item.source.contentHash).replace(/^sha256_/u, ""),
+      sourceByteLength: member.item.bytes,
+      languageProfiles: 1,
+      evidence: member.item.evidence.length,
+      ngramObservations: 0,
+      ngramModels: shardReport.ngramModels,
+      languageUnits: first ? shardReport.languageUnits : 0,
+      languagePatterns: first ? shardReport.languagePatterns : 0,
+      semanticFrames: first ? shardReport.semanticFrames : 0,
+      alignmentPromotionObservations: first ? shardReport.alignmentPromotionObservations : [],
+      alignmentCalibrationObservations: first ? shardReport.alignmentCalibrationObservations : [],
+      constructionCandidates: first ? shardReport.constructionCandidates : 0,
+      languageConstructions: first ? shardReport.languageConstructions : 0,
+      graphSurfaceAlignments: first ? shardReport.graphSurfaceAlignments : 0,
+      rejectedLanguageConstructions: first ? shardReport.rejectedLanguageConstructions : 0,
+      pooledShard: {
+        schema: "scce.pooledStoredCorpusShard.v1",
+        shardUri,
+        shardSourceVersionId,
+        memberCount,
+        memberIndex,
+        shardChars,
+        shardLanguageUnits: shardReport.languageUnits,
+        shardLanguagePatterns: shardReport.languagePatterns,
+        shardSemanticFrames: shardReport.semanticFrames
+      },
+      warnings: [...new Set([...shardReport.warnings, ...extraWarnings])].sort()
+    };
+  };
+
+  const trainPooledSubShard = async (group: readonly QueuedPooledSource[]): Promise<boolean> => {
+    const firstBatch = group[0]!.batchIndex;
+    if (segmentationBatch?.index !== firstBatch) segmentationBatch = {
+      index: firstBatch, selection: await prepareLanguageTrainingSegmentationInput(input.storage, input.corpusSegmentation)
+    };
+    try {
+      const parts: string[] = [];
+      const ranges: Array<{ start: number; end: number; sourceVersionId: SourceVersion["sourceVersionId"]; sourceFamilyId: string }> = [];
+      let offset = 0;
+      for (const member of group) {
+        if (parts.length) { parts.push("\n\n"); offset += 2; }
+        ranges.push({ start: offset, end: offset + member.item.text.length,
+          sourceVersionId: member.item.source.sourceVersionId,
+          sourceFamilyId: evidenceSourceFamilyId(member.item.evidence[0]!) });
+        parts.push(member.item.text);
+        offset += member.item.text.length;
+      }
+      const text = parts.join("");
+      const evidence = group.flatMap(member => member.item.evidence);
+      const informationLabel = group[0]!.informationLabel;
+      const shardDigest = pooledShardDigest(group.map(member => ({
+        sourceVersionId: member.sourceId, contentHash: String(member.item.source.contentHash), byteLength: member.item.bytes
+      })));
+      const shardUri = `scce://stored-corpus-pooled-shard/wikipedia/${shardDigest}`;
+      const hasher = createHasher();
+      const ids = createIdFactory({ clock: createClock(), hasher, namespace: "stored-corpus-pooled-shard", deterministicReplay: true });
+      const shardSourceVersionId = ids.sourceVersionId(`${shardUri}\u001f${text}`);
+      const createdAt = group.reduce((max, member) => Math.max(max, member.item.source.observedAt), 0);
+      const profile = {
+        ...createLanguageAcquisitionEngine({ idFactory: ids }).acquire({ sourceVersionId: shardSourceVersionId, text, createdAt }),
+        informationLabel
+      };
+      const profileBinding = preparePooledLanguageProfileBinding({ profile, text, sourceVersionId: shardSourceVersionId,
+        parentSourceVersionIds: group.map(member => member.sourceId), evidence, sourceFamilyRanges: ranges, hasher });
+      const languageAliases = [...new Set(group.flatMap(member => {
+        const aliases = recordOf(member.item.source.metadata).languageAliases;
+        return Array.isArray(aliases) ? aliases.filter((alias): alias is string => typeof alias === "string") : [];
+      }))].sort();
+      const shardReport = await trainLanguageCorpusText({
+        sourceInductionExecution: input.sourceInductionExecution,
+        sourceInductionExecutionOwner: input.sourceInductionExecutionOwner,
+        ...(segmentationBatch ? { preparedCorpusSegmentation: segmentationBatch.selection } : {}),
+        storage: input.storage,
+        sourceSystem,
+        streamUri: shardUri,
+        sourceUri: shardUri,
+        sourceVersionId: shardSourceVersionId,
+        evidence,
+        profile,
+        profileBinding,
+        sourceFamilyRanges: ranges,
+        text,
+        mediaType: group[0]!.item.source.mediaType,
+        namespace: group[0]!.item.source.namespace,
+        createdAt,
+        informationLabel,
+        ...(languageAliases.length ? { languageAliases } : {}),
+        persistSource: false,
+        persistProfile: true,
+        skipNgramPersistence: false,
+        skipNgramObservationPersistence: true,
+        languageOnly: true,
+        ngramMaxOrder: input.ngramMaxOrder,
+        ngramMaxCountersPerOrder: input.ngramMaxCountersPerOrder,
+        ngramVocabularyLimit: input.ngramVocabularyLimit,
+        creativeEventCompiler: compiler,
+        graphSnapshotSourceVersionIds: group.map(member => member.sourceId),
+        corpusCheckpoint: {
+          rootUri: pooledCheckpointRootUri(),
+          itemUri: shardUri,
+          contentHash: shardDigest,
+          byteLength: group.reduce((sum, member) => sum + member.item.bytes, 0)
+        },
+        // sourceVersionIds is stripped from per-row metadata by the trainer; it lives on the learned event.
+        corpusMetadata: { lane: "stored-corpus-construction-replay", replayRecipeId: LANGUAGE_CORPUS_TRAINING_RECIPE_ID,
+          pooledShard: { schema: "scce.pooledStoredCorpusShard.v1", shardUri, pages: group.length, chars: text.length },
+          sourceVersionIds: group.map(member => member.sourceId) } as JsonValue
+      });
+      group.forEach((member, index) => {
+        reports.push(pooledMemberReport(shardReport, member, shardUri, String(shardSourceVersionId), text.length, index, group.length));
+        successfulBatches.add(member.batchIndex);
+      });
+      articlesTrained += group.length;
+      bytesTrained += group.reduce((sum, member) => sum + member.item.bytes, 0);
+      pooledStats.subShardsTrained++;
+      pooledStats.articlesPooled += group.length;
+      pooledStats.pooledChars += text.length;
+      return true;
+    } catch (error) {
+      for (const member of group) batchesFailed.push({ batchIndex: member.batchIndex, sourceVersionId: member.sourceId, reason: errorText(error) });
+      markStorageFailure(error, group[0]!.sourceId);
+      return false;
+    }
+  };
+
+  /**
+   * An article already covered by a pooled profile (regrouped replay, crash after commit, changed
+   * selection) must not retrain into a second shard: recover its per-article report from the durable
+   * sub-shard checkpoint the profile's parents identify. Recipe or batch-recipe drift misses the
+   * checkpoint and falls through to fresh pooled training, as a per-article replay would recompile.
+   */
+  const replayPooledCovered = async (item: ReplaySource, sourceBatchIndex: number, byteLength: number): Promise<boolean> => {
+    const profile = item.pooledProfile;
+    const ownership = profile?.pooledSourceBinding;
+    if (!profile || !ownership || ownership.parents.length < 2) return false;
+    try {
+      if (segmentationBatch?.index !== sourceBatchIndex) segmentationBatch = {
+        index: sourceBatchIndex, selection: await prepareLanguageTrainingSegmentationInput(input.storage, input.corpusSegmentation)
+      };
+      const parents = await input.storage.evidence.sourceVersionsForEvidence(ownership.evidence.map(row => row.id));
+      const members = ownership.parents.map(parentId => parents.find(row => String(row.sourceVersionId) === parentId));
+      if (members.some(member => !member)) return false;
+      const shardDigest = pooledShardDigest(members.map(member => ({
+        sourceVersionId: String(member!.sourceVersionId), contentHash: String(member!.contentHash), byteLength: member!.byteLength
+      })));
+      const shardUri = `scce://stored-corpus-pooled-shard/wikipedia/${shardDigest}`;
+      const checkpointId = corpusCheckpointId({
+        storage: input.storage, sourceSystem, streamUri: shardUri, text: "", evidence: item.evidence, persistSource: false,
+        ...(segmentationBatch ? { preparedCorpusSegmentation: segmentationBatch.selection } : {}),
+        corpusCheckpoint: { rootUri: pooledCheckpointRootUri(), itemUri: shardUri }
+      })!;
+      const checkpoint = await input.storage.ingestion.get(checkpointId);
+      if (!checkpoint || checkpoint.status !== "complete") return false;
+      const metadata = recordOf(checkpoint.metadata);
+      const shardReport = metadata.report as unknown as LanguageCorpusTrainingReport | undefined;
+      if (metadata.compilerRecipe !== LANGUAGE_CORPUS_TRAINING_RECIPE_ID
+        || metadata.batchRecipe !== LANGUAGE_TRAINING_BATCH_RECIPE_ID
+        || !shardReport || shardReport.schema !== "scce.languageCorpusTrainingReport.v1"
+        || shardReport.artifacts?.languageProfileId !== profile.id
+        || !(shardReport.ngramModels > 0)
+        || !item.evidence.every(span => shardReport.artifacts.evidenceIds.includes(String(span.id)))) return false;
+      const informationLabel = joinInformationLabels([
+        ...(item.source.informationLabel ? [item.source.informationLabel] : []),
+        ...item.evidence.map(span => span.informationLabel!)
+      ], { explicitMergeAuthority: false });
+      const member: QueuedPooledSource = { item, sourceId: String(item.source.sourceVersionId), byteLength,
+        batchIndex: sourceBatchIndex, informationLabel, groupKey: "" };
+      reports.push(pooledMemberReport(shardReport, member, shardUri, shardReport.sourceVersionId,
+        shardReport.sourceByteLength, ownership.parents.indexOf(member.sourceId), ownership.parents.length,
+        ["pooled_shard_replay"]));
+      articlesTrained++;
+      bytesTrained += item.bytes;
+      successfulBatches.add(sourceBatchIndex);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Commit one accumulated shard as sequential sub-shards, each in its own trainer transaction with
+   * its own checkpoint: a kill redoes at most one sub-shard, committed sub-shards replay from their
+   * checkpoints, and the committed cursor only advances over resolved members. A lone member trains
+   * through the ordinary per-article path, keeping its canonical compilation receipt.
+   */
+  const flushPooledQueue = async (): Promise<void> => {
+    if (!pooledQueue.length) return;
+    const members = pooledQueue;
+    pooledQueue = [];
+    pooledQueueChars = 0;
+    const subShards = planWikipediaLanguageSubShards(members, member => member.item.text.length, pooledSubShardChars);
+    let pooledSuccess = false;
+    for (const group of subShards) {
+      if (interrupted() || storageFailure) { pooledUnresolved = true; return; }
+      if (group.length === 1) {
+        await trainSource(group[0]!.item, group[0]!.batchIndex);
+        if (storageFailure) { pooledUnresolved = true; return; }
+        resolveSource(group[0]!.sourceId, group[0]!.byteLength);
+        continue;
+      }
+      const trained = await trainPooledSubShard(group);
+      if (storageFailure) { pooledUnresolved = true; return; }
+      if (trained) pooledSuccess = true;
+      for (const member of group) resolveSource(member.sourceId, member.byteLength);
+    }
+    if (pooledSuccess) pooledStats.shardsTrained++;
   };
 
   pages: while (true) {
@@ -262,34 +541,87 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
     if (bytesScheduled >= maxTotalBytes || sourcesAttempted >= maxSourceAttempts) break;
     if (heapCheckpointMb !== undefined && heapMiB() >= heapCheckpointMb) { stoppedByHeapSafetyBound = true; break; }
     const versions = await list.call(input.storage.evidence, { ...query,
-      ...(nextSourceVersionId !== null ? { afterSourceVersionId: nextSourceVersionId } : {}) });
+      ...(enumCursor !== null ? { afterSourceVersionId: enumCursor } : {}) });
     if (versions.length > sourcePageSize) throw new Error("storage replay page exceeded its requested bound");
-    if (!versions.length) { exhausted = true; break; }
+    if (!versions.length) { enumerationExhausted = true; break; }
     sourcesEnumerated += versions.length;
-    let previous = nextSourceVersionId;
+    let previous = enumCursor;
     for (const version of versions) {
       if (interrupted()) break pages;
       const sourceId = String(version.sourceVersionId);
       if (previous !== null && Buffer.compare(Buffer.from(sourceId), Buffer.from(previous)) <= 0) throw new Error("storage replay page did not advance in source-version order");
       previous = sourceId;
+      enumCursor = sourceId;
       if (bytesScheduled >= maxTotalBytes || sourcesAttempted >= maxSourceAttempts) break pages;
       if (heapCheckpointMb !== undefined && heapMiB() >= heapCheckpointMb) { stoppedByHeapSafetyBound = true; break pages; }
-      if (batchIndex < startBatchIndex) {
+      const sourceBatchIndex = scheduledBatchIndex;
+      scheduledBatchBytes += version.byteLength;
+      if (scheduledBatchBytes >= batchBytes) { scheduledBatchIndex++; scheduledBatchBytes = 0; }
+      if (sourceBatchIndex < startBatchIndex) {
         legacyBatchSourcesSkipped++;
-      } else {
-        bytesScheduled += version.byteLength;
-        sourcesAttempted++;
-        if (!await loadAndTrain(version)) break pages;
-        if (storageFailure) break pages;
+        resolveSource(sourceId, version.byteLength);
+        continue;
       }
-      nextSourceVersionId = sourceId;
-      sourcesConsidered++;
-      currentBatchBytes += version.byteLength;
-      if (currentBatchBytes >= batchBytes) { batchIndex++; currentBatchBytes = 0; }
+      bytesScheduled += version.byteLength;
+      sourcesAttempted++;
+      const loaded = await loadSource(version, sourceBatchIndex);
+      if (loaded === "interrupted") break pages;
+      if (storageFailure) break pages;
+      if (loaded === "resolved") { resolveSource(sourceId, version.byteLength); continue; }
+      const item = loaded;
+      if (pooledEnabled && !item.profile && !item.transcriptTurns) {
+        if (item.pooledProfile && await replayPooledCovered(item, sourceBatchIndex, version.byteLength)) {
+          resolveSource(sourceId, version.byteLength);
+          continue;
+        }
+        let informationLabel: InformationLabel;
+        try {
+          informationLabel = joinInformationLabels([
+            ...(item.source.informationLabel ? [item.source.informationLabel] : []),
+            ...item.evidence.map(span => span.informationLabel!)
+          ], { explicitMergeAuthority: false });
+        } catch (error) {
+          batchesFailed.push({ batchIndex: sourceBatchIndex, sourceVersionId: sourceId, reason: errorText(error) });
+          if (markStorageFailure(error, sourceId)) break pages;
+          resolveSource(sourceId, version.byteLength);
+          continue;
+        }
+        const groupKey = canonicalStringify({ informationLabel, namespace: item.source.namespace, mediaType: item.source.mediaType });
+        const addedChars = item.text.length + (pooledQueue.length ? 2 : 0);
+        if (pooledQueue.length && (pooledQueue[0]!.groupKey !== groupKey || pooledQueueChars + addedChars > pooledShardChars)) {
+          await flushPooledQueue();
+          if (storageFailure || stoppedByInterruption) break pages;
+        }
+        pooledQueue.push({ item, sourceId, byteLength: version.byteLength, batchIndex: sourceBatchIndex, informationLabel, groupKey });
+        pooledQueueChars += item.text.length + (pooledQueue.length > 1 ? 2 : 0);
+        if (pooledQueueChars >= pooledShardChars) {
+          await flushPooledQueue();
+          if (storageFailure || stoppedByInterruption) break pages;
+        }
+        continue;
+      }
+      if (pooledQueue.length) {
+        await flushPooledQueue();
+        if (storageFailure || stoppedByInterruption) break pages;
+      }
+      await trainSource(item, sourceBatchIndex);
+      if (storageFailure) break pages;
+      resolveSource(sourceId, version.byteLength);
     }
-    if (versions.length < sourcePageSize) { exhausted = true; break; }
+    if (versions.length < sourcePageSize) { enumerationExhausted = true; break; }
   }
-  if (inventory && sourcesConsidered >= inventory.eligibleSources) exhausted = true;
+  // A bounded stop (budget, attempts, exhaustion) flushes the accumulated partial shard; a heap,
+  // interruption or storage stop drops it untrained with the committed cursor retained before it,
+  // so resume regroups the same pending articles deterministically.
+  if (pooledQueue.length && !storageFailure && !stoppedByInterruption && !stoppedByHeapSafetyBound) {
+    await flushPooledQueue();
+  } else {
+    if (pooledQueue.length) pooledUnresolved = true;
+    pooledQueue = [];
+    pooledQueueChars = 0;
+  }
+  exhausted = enumerationExhausted && !pooledUnresolved;
+  if (inventory && sourcesConsidered >= inventory.eligibleSources && !pooledUnresolved) exhausted = true;
   const batchesTrained = successfulBatches.size;
   const nextBatchIndex = batchIndex + (exhausted && currentBatchBytes > 0 ? 1 : 0);
   // Publish compact, explicitly qualified cohorts before broad dialogue priors. This keeps one large
@@ -341,6 +673,7 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
     batchesTrained, articlesTrained, bytesTrained, nextBatchIndex, stoppedByHeapSafetyBound,
     heapMiBAtExit: heapMiB(), stoppedByStorageFailure: storageFailure !== null, stoppedByInterruption, storageFailure, batchesFailed, sourcesSkipped, reports,
     selection: { schema: "scce.storedCorpusSourceSelection.v1", selectedSourceVersionIds, completedSourceVersionIds, languageTrainingComplete },
+    ...(pooledEnabled ? { pooledShards: pooledStats } : {}),
     ...(qaEnabled ? { contextualQa } : {}) };
   const sourceBrainBuild = languageTrainingComplete ? await input.onSourceBrainTrainingComplete?.(result) : undefined;
   if (sourceBrainBuild) result.sourceBrainBuild = "lifecycle" in sourceBrainBuild ? sourceBrainBuildReceipt(sourceBrainBuild) : sourceBrainBuild;
@@ -361,16 +694,16 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
     return stoppedByInterruption;
   }
 
-  async function loadAndTrain(version: Awaited<ReturnType<NonNullable<typeof list>>>[number]): Promise<boolean> {
+  async function loadSource(version: Awaited<ReturnType<NonNullable<typeof list>>>[number], sourceBatchIndex: number): Promise<ReplaySource | "resolved" | "interrupted"> {
     try {
       const found = await input.storage.evidence.searchEvidence({ sourceVersionId: version.sourceVersionId, status: "promoted", limit: 4096 });
-      if (interrupted()) return false;
+      if (interrupted()) return "interrupted";
       const evidence = found.map(row => row.span).filter(span => String(span.sourceVersionId) === String(version.sourceVersionId) && span.status === "promoted")
         .sort((left, right) => left.charStart - right.charStart || String(left.id).localeCompare(String(right.id)));
       if (!evidence.length || evidence.some(span => !span.informationLabel)) throw new Error("promoted source evidence or information label is missing");
       if (version.promotedSpanCount > evidence.length) throw new Error("source evidence exceeds bounded replay read");
       const sources = await input.storage.evidence.sourceVersionsForEvidence(evidence.map(span => span.id));
-      if (interrupted()) return false;
+      if (interrupted()) return "interrupted";
       const source = sources.find(row => String(row.sourceVersionId) === String(version.sourceVersionId));
       if (!source) throw new Error("original source version is missing");
       const metadata = recordOf(source.metadata);
@@ -379,20 +712,23 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
         || metadata.lane === "stored-corpus-construction-training" || metadata.sourceClass === "generated"
         || recordOf(metadata.sourceAdmission ?? null).sourceClass === "generated") {
         sourcesSkipped.push({ sourceVersionId: String(version.sourceVersionId), reason: "derived_training_source" });
-        return true;
+        return "resolved";
       }
       const declaredSystem = metadata.sourceSystemId ?? metadata.sourceSystem;
       if (typeof declaredSystem !== "string" || canonicalCorpusSourceSystemId(declaredSystem) !== sourceSystem) {
         sourcesSkipped.push({ sourceVersionId: String(version.sourceVersionId), reason: "different_or_undeclared_source_system" });
-        return true;
+        return "resolved";
       }
       const profiles = await input.storage.model.listLanguageProfiles({ sourceVersionIds: [source.sourceVersionId], limit: 4096 });
-      if (interrupted()) return false;
+      if (interrupted()) return "interrupted";
       const profile = profiles.filter(row => String(row.sourceVersionId) === String(source.sourceVersionId))
+        .sort((left, right) => (right.updatedAt ?? right.createdAt) - (left.updatedAt ?? left.createdAt) || left.id.localeCompare(right.id))[0];
+      const pooledProfile = profile ? undefined : profiles
+        .filter(row => row.pooledSourceBinding?.parents.includes(String(source.sourceVersionId)))
         .sort((left, right) => (right.updatedAt ?? right.createdAt) - (left.updatedAt ?? left.createdAt) || left.id.localeCompare(right.id))[0];
       if (String(source.contentHash) !== String(version.contentHash) || source.byteLength !== version.byteLength) throw new Error("source content ownership changed during replay");
       const bytes = await input.storage.blobs.get(source.contentHash);
-      if (interrupted()) return false;
+      if (interrupted()) return "interrupted";
       const text = Buffer.from(bytes).toString("utf8");
       const points = [...text];
       if (bytes.byteLength !== source.byteLength || evidence.some(span => points.slice(span.charStart, span.charEnd).join("") !== span.text)) throw new Error("stored source/evidence coordinates do not match");
@@ -408,20 +744,19 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
         if (!transcriptTurns && metadata.transcriptSchema === "scce.dialogue_transcript.v1") {
           qaPool(source, informationLabel).deferred.push({ sourceVersionId: String(source.sourceVersionId), reason: "transcript_annotations_unavailable" });
           sourcesSkipped.push({ sourceVersionId: String(source.sourceVersionId), reason: "transcript_annotations_unavailable" });
-          return true;
+          return "resolved";
         }
         if (transcriptTurns) transcriptRetainedBytes = bytes.byteLength + Number(recordOf(metadata.transcriptArchive ?? null).archiveByteLength)
           + transcriptTurns.reduce((total, turn) => total + Buffer.byteLength(turn.surface, "utf8")
             + (turn.supportingSourceRanges ?? []).reduce((total, range) => total + Buffer.byteLength(range.surface, "utf8"), 0), 0);
       }
-      await trainSource({ source, profile, evidence, text, bytes: bytes.byteLength,
-        ...(transcriptTurns ? { transcriptTurns, transcriptRetainedBytes } : {}) });
-      interrupted();
+      return { source, profile, ...(pooledProfile ? { pooledProfile } : {}), evidence, text, bytes: bytes.byteLength,
+        ...(transcriptTurns ? { transcriptTurns, transcriptRetainedBytes } : {}) };
     } catch (error) {
-      if (markStorageFailure(error, String(version.sourceVersionId))) batchesFailed.push({ batchIndex, sourceVersionId: String(version.sourceVersionId), reason: errorText(error) });
+      if (markStorageFailure(error, String(version.sourceVersionId))) batchesFailed.push({ batchIndex: sourceBatchIndex, sourceVersionId: String(version.sourceVersionId), reason: errorText(error) });
       else sourcesSkipped.push({ sourceVersionId: String(version.sourceVersionId), reason: errorText(error) });
+      return "resolved";
     }
-    return true;
   }
 
   function markStorageFailure(error: unknown, sourceVersionId: string): boolean {

@@ -16,7 +16,7 @@ export interface EvaluationCondition {
   lexicalOnly: boolean;
   disableLearnedSemantics: boolean;
   disableSupportEngine: boolean;
-  deterministicMouth: boolean;
+  disableLearnedMouth: boolean;
   disableLanguageMemory: boolean;
   disableIncrementalLearning: boolean;
   disableShardRouter: boolean;

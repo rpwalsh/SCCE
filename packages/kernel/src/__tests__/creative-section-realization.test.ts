@@ -3,6 +3,9 @@ import { creativeRequestContentSurface, realizeCreativeSection } from "../creati
 import { createLanguageMemoryRuntime, renderContinuationSentences, type LanguageGenerationInput } from "../language-memory-runtime.js";
 import type { LanguageUnitRecord } from "../storage.js";
 import { sourceDerivedCasingHints } from "../surface-linguistics.js";
+import { persistedKneserNey, trainKneserNey } from "../kneser-ney.js";
+import { toJsonValue } from "../primitives.js";
+import { semanticFrameSurfaces } from "../language-memory-runtime.js";
 import type { NarrativeConditioning } from "../document-generation-session.js";
 
 describe("creative section realization handoff", () => {
@@ -178,5 +181,65 @@ describe("source-derived continuation casing", () => {
     const hints = sourceDerivedCasingHints(["x Ю y. z ю w."]);
     expect(hints).not.toHaveProperty("ю");
     expect(renderContinuationSentences([["x", "constructor", "."]], {})).toBe("X constructor.");
+  });
+});
+
+describe("KN continuation wiring at normal generation extents", () => {
+  const corpus = [
+    "the lighthouse keeper walked along the shore before dawn and watched the sea.",
+    "the keeper lit the lamp above the harbour and counted the ships in the rain.",
+    "a door stood open in the water where the tide had left the dark stones.",
+    "the old keeper carried oil up the narrow stairs and trimmed the wick by hand.",
+    "gulls circled the tower while the waves broke white against the harbour wall.",
+    "at night the light turned over the sea and the keeper wrote in his book.",
+    "the town below the cliff slept early and the rain softened every roof.",
+    "she found a brass key in the sand and held it against the morning light."
+  ].join(" ").repeat(24);
+
+  function hydratedState() {
+    const runtime = createLanguageMemoryRuntime();
+    const model = trainKneserNey(corpus, { order: 4, discount: 0.75, vocabularyLimit: 8192 });
+    const state = runtime.hydrateFromImportedBrain({
+      importRunId: "kn-wiring",
+      models: [{
+        id: "model.kn-wiring", streamId: "stream.kn-wiring", languageHint: "script:Latn",
+        maxOrder: 4, discount: 0.75, updatedAt: 0,
+        modelJson: toJsonValue({ profileId: "profile.kn-wiring", model: persistedKneserNey(model) as never })
+      }],
+      observations: [], units: [], patterns: [], semanticFrames: []
+    });
+    return { runtime, state };
+  }
+
+  it("generates non-empty prose at extent 80 instead of empty", () => {
+    const { runtime, state } = hydratedState();
+    expect(state.models).toHaveLength(1);
+    const generation = runtime.generate({
+      state, contextSymbols: [], requiredTerms: [],
+      frames: [{ id: "frame.creative", role: "answer", force: "creative", topicVocabulary: ["lighthouse", "keeper", "sea"] }],
+      generationExtent: 80, choiceSeed: "lighthouse story"
+    });
+    expect(generation.text.trim().length).toBeGreaterThan(0);
+    expect(generation.text.split(/\s+/u).length).toBeGreaterThanOrEqual(12);
+  });
+
+  it("accepts a creative section anchored on a content term without demanding every request token", () => {
+    const { runtime, state } = hydratedState();
+    const requestText = "Write a short story about a lighthouse keeper who finds a door in the sea.";
+    const terms = [...new Set(requestText.split(/\W+/u).filter(word => word.length >= 3))];
+    const realized = realizeCreativeSection({
+      languageMemory: runtime, state, requestText, sectionGoal: requestText,
+      requiredContentTerms: terms, topicVocabulary: terms, generationExtent: 160
+    });
+    expect(realized.accepted).toBe(true);
+    expect(terms.some(term => realized.text.toLocaleLowerCase().includes(term.toLocaleLowerCase()))).toBe(true);
+  });
+
+  it("reads the preview surface semantic frames actually persist", () => {
+    const surfaces = semanticFrameSurfaces({
+      id: "frame.preview", evidenceIds: [], alpha: 0.7, createdAt: 0,
+      frameJson: toJsonValue({ preview: "the keeper lit the lamp above the harbour.", profileId: "profile.kn-wiring" })
+    } as never);
+    expect(surfaces).toContain("the keeper lit the lamp above the harbour.");
   });
 });

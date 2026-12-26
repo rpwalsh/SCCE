@@ -7,10 +7,10 @@ import type { PostgresCorpusSegmentationRun } from "./corpus-segmentation-store.
 interface Derivation {sourceVersionId:string;sourceId:string;parentSourceVersionId:string|null;sourceRole:string|null;informationLabel:InformationLabel}
 const key=(value:string)=>createHash("sha256").update(value).digest("hex");
 async function sourceRows(storage:PostgresStorageAdapter,run:PostgresCorpusSegmentationRun,ids:readonly string[]):Promise<Derivation[]> {
-  const access=storage.informationAccessPredicate("sv",3);
+  const access=storage.internedInformationAccessPredicate("sv",3);
   const rows=await storage.query<{value:JsonValue|null;fits:boolean}>(`WITH selected AS (
-    SELECT sv.id,jsonb_build_object('sourceVersionId',sv.id,'sourceId',sv.source_id,'sourceRole',sv.metadata_json#>'{_scceSourceVersion,role}','parentSourceVersionId',sv.metadata_json#>'{_scceSourceVersion,derivation,derivedFromSourceVersionId}','informationLabel',sv.information_label) AS value
-    FROM ${storage.table("source_versions")} sv WHERE sv.id=ANY($1::text[]) AND ${access.sql}
+    SELECT sv.id,jsonb_build_object('sourceVersionId',sv.id,'sourceId',sv.source_id,'sourceRole',sv.metadata_json#>'{_scceSourceVersion,role}','parentSourceVersionId',sv.metadata_json#>'{_scceSourceVersion,derivation,derivedFromSourceVersionId}','informationLabel',sv_label.information_label) AS value
+    FROM ${storage.table("source_versions")} sv JOIN ${storage.table("graph_information_labels")} sv_label ON sv_label.id=sv.information_label_id WHERE sv.id=ANY($1::text[]) AND ${access.sql}
   ), measured AS (SELECT *,SUM(octet_length(convert_to(value::text,'UTF8'))) OVER(ORDER BY id COLLATE "C") AS decoded_bytes FROM selected)
     SELECT decoded_bytes <= $2 AS fits,CASE WHEN decoded_bytes <= $2 THEN value ELSE NULL END AS value FROM measured`,[ids,run.bounds.maxPageBytes,...access.params]);
   return rows.map(row=>{

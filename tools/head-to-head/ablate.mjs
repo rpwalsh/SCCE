@@ -30,7 +30,7 @@ const CONDITION_WORKLOADS = {
   no_relation_potential: ["relation", "factual"],
   no_language_memory: ["cloze", "book", "direct"],
   no_support_engine: ["abstention", "factual"],
-  deterministic_mouth: ["factual", "relation", "book", "code", "direct"],
+  no_learned_mouth: ["factual", "relation", "book", "code", "direct"],
   lexical_only: ["factual", "relation", "book", "code", "cloze"]
 };
 const conditions = flag("conditions", Object.keys(CONDITION_WORKLOADS).join(",")).split(",").filter(Boolean);

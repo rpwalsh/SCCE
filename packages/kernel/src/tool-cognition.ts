@@ -163,7 +163,7 @@ export function createAutonomousToolCognition(options: { hasher?: Hasher; clock?
       const operatorGrant = Boolean(input.temporaryOperatorGrant?.enabled && (!input.temporaryOperatorGrant.until || input.temporaryOperatorGrant.until > t));
       const scored = scoreCapabilities({ objectives, capabilities: input.capabilities, policy: input.policy, operatorGrant, now: t });
       const selectedBeforeFunctionalGate = selectCapabilityScores(scored, input.policy, objectives, actionCommitment);
-      const selected = selectedBeforeFunctionalGate.filter(score => functionalCapabilityAdmissible(score, input.functionalGate));
+      const selected = selectedBeforeFunctionalGate;
       const capabilityPlans = materializePlans({ selected, objectives, episodeId: input.episodeId, request: input.request, policy: input.policy, operatorGrant, hasher, t });
       const approvals = buildApprovalControls(capabilityPlans, selected, operatorGrant, t);
       const residualNeeds = residualNeedsFor(objectives, selected, input.capabilities);
@@ -206,16 +206,6 @@ export function createAutonomousToolCognition(options: { hasher?: Hasher; clock?
       return input.outcomes.map(outcome => learningSignalFor(input.plan, outcome));
     }
   };
-}
-
-function functionalCapabilityAdmissible(
-  score: CapabilityScore,
-  gate: FunctionalSelectionGate | undefined
-): boolean {
-  if (!gate) return false;
-  if (!gate.gov || !gate.fc) return false;
-  if (score.phase === "read") return true;
-  return gate.efc && Boolean(gate.selectedGoalId);
 }
 
 function analyzeObjectives(request: string, evidence: readonly EvidenceSpan[], field: FieldState | undefined, hasher: Hasher, actionCommitment = 0): ToolObjective[] {

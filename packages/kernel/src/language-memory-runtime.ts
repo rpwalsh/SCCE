@@ -6,8 +6,8 @@ import type { NarrativeConditioning } from "./document-generation-session.js";
 import { deriveClosedClassWords } from "./closed-class-words.js";
 import { calibrated } from "./calibrations/prod-calibrations.js";
 import type { BeamSentenceContinuation, KneserNeyModel } from "./kneser-ney.js";
-import { KNESER_NEY_SCHEMA, beamContinueSentence, compileKneserNeyRuntimeIndexes, continueBoundedProse, materializeKneserNey, kneserNeyProbability, predictKneserNey } from "./kneser-ney.js";
-import { createNgramMemoryCompiler, type NgramMemoryCompilation } from "./ngram-memory.js";
+import { estimateKneserNeyDiscount, KNESER_NEY_SCHEMA, beamContinueSentence, compileKneserNeyRuntimeIndexes, continueBoundedProse, materializeKneserNey, kneserNeyProbability, predictKneserNey } from "./kneser-ney.js";
+import { createNgramMemoryCompiler, fitSingleKneserNeyModelRecord, type NgramMemoryCompilation } from "./ngram-memory.js";
 import { buildLanguageProfileClusters, type LanguageProfileCluster } from "./language.js";
 import { clamp01, featureSet, mean, symbolizeData, toJsonValue, weightedJaccard } from "./primitives.js";
 import type { EvidenceSpan, Hasher, JsonValue, LanguageCompetenceVector, LanguageProfile, SourceVersionId } from "./types.js";
@@ -308,7 +308,7 @@ export interface LanguageGenerationResult {
   averageInformation: number;
   confidence: number;
   competence: LanguageCompetenceVector;
-  stoppedBy: "empty" | "generation_extent" | "source_exhausted";
+  stoppedBy: "empty" | "generation_extent" | "source_exhausted" | "coverage_satisfied";
   audit: JsonValue;
 }
 
@@ -549,7 +549,21 @@ export interface LanguageMemoryRuntime {
     vocabularyLimit?: number;
     retainObservations?: boolean;
     retainSemanticFrames?: boolean;
+    /** Chunk compile only: no KN fit; the caller fits one model per population over all chunk symbols. */
+    deferKneserNeyModel?: boolean;
   }): NgramMemoryCompilation;
+  /** The one KN fit for a population over a training call's full symbol sequence. */
+  fitKneserNeyModel(input: {
+    streamId: string;
+    sourceSystem?: string;
+    profile: LanguageProfile;
+    sourceVersionId: SourceVersionId;
+    symbols: readonly string[];
+    text: string;
+    createdAt: number;
+    maxOrder: number;
+    vocabularyLimit: number;
+  }): NgramModelRecord;
   score(input: { state: LanguageMemoryRuntimeState; text: string; contextText?: string }): LanguageMemoryScore;
   suggest(input: { state: LanguageMemoryRuntimeState; context: string | readonly string[]; limit?: number }): LanguageMemorySuggestion[];
   generate(input: LanguageGenerationInput): LanguageGenerationResult;
@@ -769,6 +783,11 @@ export function createLanguageMemoryRuntime(options: { idFactory?: IdFactory; ha
 
     train(input) {
       return trainWithOptions(input, options);
+    },
+
+    fitKneserNeyModel(input) {
+      if (!options.hasher) throw new Error("language memory training requires idFactory and hasher");
+      return fitSingleKneserNeyModelRecord({ ...input, hasher: options.hasher });
     },
 
     score(input) {
@@ -1166,7 +1185,7 @@ function generateFromLanguageMemory(input: LanguageGenerationInput): LanguageGen
     .map(piece => piece.id ?? piece.source));
   const compressionApplied = selectedSemanticPieces.some(piece => Boolean(piece.compressionApplied));
   const discourseShapeId = selectedSemanticPieces.find(piece => piece.discourseShapeId)?.discourseShapeId ?? semanticRhetoricalPlan?.id;
-  const stoppedBy: LanguageGenerationResult["stoppedBy"] = text ? (symbols.length >= generationExtent ? "generation_extent" : "source_exhausted") : "empty";
+  const stoppedBy: LanguageGenerationResult["stoppedBy"] = text ? discourse.stopReason : "empty";
   const averageInformation = orderUsage.length ? mean(orderUsage.map(row => row.averageInformation)) : 0;
   const importedUseMass = importedLanguageUnitIdsUsed.length
     + importedPhrasePatternIdsUsed.length
@@ -2924,12 +2943,16 @@ function stopReasonForDiscourse(input: {
   frameAtoms: readonly LanguageGenerationAtom[];
 }): LanguageDiscourseTrace["stopReason"] {
   if (!input.text.trim() || !input.moves.length) return "empty";
-  if (input.symbolCount >= input.generationExtent) return "generation_extent";
   const required = input.requiredTerms.filter(term => (term.weight ?? 0) >= 0.45);
   const atoms = input.frameAtoms.filter(atom => atom.kind === "claim" || atom.kind === "surface" || atom.kind === "caveat" || atom.kind === "artifact" || atom.kind === "program");
   const requiredCovered = required.length === 0 || input.requiredTermIdsCovered.length >= required.length;
   const atomCovered = atoms.length === 0 || input.propositionAtomIdsCovered.length >= Math.max(1, Math.ceil(atoms.length * 0.5));
-  return requiredCovered && atomCovered ? "coverage_satisfied" : "source_exhausted";
+  // Coverage decides finished-ness: a discourse that covered everything required is complete even
+  // when it used its full extent (the extent is a target size, not a truncation line). Only an
+  // under-covering discourse that reached the extent was actually cut by it.
+  if (requiredCovered && atomCovered) return "coverage_satisfied";
+  if (input.symbolCount >= input.generationExtent) return "generation_extent";
+  return "source_exhausted";
 }
 
 function discourseMoves(input: {
@@ -3553,9 +3576,12 @@ function learnedContinuationDiscourse(input: {
     score: LanguageMemoryScore;
     continuationAverageLogProbability: number;
   }> = [];
-  // Last-resort single-sentence fallback. Multi-sentence assembly is the
-  // existing discourse beam's job (weaveDiscourse over synthesized
-  // suggestion pieces); this lane never arranges, it only continues.
+  // Last-resort continuation fallback: chain beam sentences, each feeding
+  // the next, until the requested extent is approached. A single sentence
+  // could never clear discourseSurfaceAdequate's extent-scaled lexical
+  // minimum (12 at extent >= 60), so every creative/chat generation at a
+  // normal extent returned empty despite live KN models -- measured on the
+  // 166-article slice: extent 24 spoke, extent 80 was empty.
   const model = bestProseContinuationModel(input.state);
   const requiredSeed = renderLearnedSequence(uniqueStrings(input.requiredTerms
     .filter(term => (term.weight ?? 0) >= 0.7)
@@ -3564,15 +3590,41 @@ function learnedContinuationDiscourse(input: {
     .slice(0, 4), runtimeSurfaceSources(input.state));
   if (model) {
     const seedSymbols = requiredSeed ? symbolizeData(requiredSeed) : [];
-    const beam = beamContinueSentence(model, [...symbolizeData(input.contextText), ...seedSymbols].slice(-32), {
-      beamWidth: 6,
-      maxSymbols: 30,
-      minSymbols: 6,
-      blockedSymbols: nonSpeechGlyphSymbols(model),
-      boostSymbols: beamGuidanceSymbols(input.state, [...seedSymbols, ...(input.topicVocabulary ?? [])]),
-      choiceSeed: `${input.choiceSeed ?? ""}\u0001${input.contextText}\u0001${requiredSeed}`
-    });
-    const text = beam?.endedAtBoundary ? renderContinuationSentences([[...seedSymbols, ...beam.symbols]], input.properNounCasing) : "";
+    const blockedSymbols = nonSpeechGlyphSymbols(model);
+    const baseBoost = beamGuidanceSymbols(input.state, [...seedSymbols, ...(input.topicVocabulary ?? [])]);
+    const sentences: string[][] = [];
+    const usedWordCounts = new Map<string, number>();
+    let working = [...symbolizeData(input.contextText), ...seedSymbols];
+    let totalSymbols = 0;
+    let logProbabilityMass = 0;
+    const targetSymbols = Math.max(12, Math.min(input.generationExtent, 160));
+    for (let index = 0; index < 8 && totalSymbols < targetSymbols; index++) {
+      const boostSymbols = new Map(baseBoost);
+      for (const [word, count] of usedWordCounts) {
+        if (count < 1) continue;
+        boostSymbols.set(word, (boostSymbols.get(word) ?? 1) * Math.pow(0.3, count));
+      }
+      const beam = beamContinueSentence(model, working.slice(-32), {
+        beamWidth: 6,
+        maxSymbols: 30,
+        minSymbols: 6,
+        blockedSymbols,
+        boostSymbols,
+        choiceSeed: `${input.choiceSeed ?? ""}\u0001${input.contextText}\u0001${requiredSeed}\u0001${index}`
+      });
+      if (!beam?.endedAtBoundary || !beam.symbols.length) break;
+      // A short seed is a cast name the sentence may open with; a long seed is the request itself and stays context-only, never echoed.
+      const sentence = index === 0 && seedSymbols.length && seedSymbols.length <= 4 ? [...seedSymbols, ...beam.symbols] : beam.symbols;
+      sentences.push(sentence);
+      totalSymbols += sentence.length;
+      logProbabilityMass += beam.averageLogProbability * beam.symbols.length;
+      for (const symbol of beam.symbols) usedWordCounts.set(symbol, (usedWordCounts.get(symbol) ?? 0) + 1);
+      working = [...working, ...beam.symbols];
+    }
+    const beam = sentences.length
+      ? { averageLogProbability: logProbabilityMass / Math.max(1, totalSymbols) }
+      : undefined;
+    const text = sentences.length ? renderContinuationSentences(sentences, input.properNounCasing) : "";
     if (beam && text && speechBearingSurface(text) && isDiscourseBearingPriorSurface(text)) {
       const score = scoreText(input.state, text, input.contextText);
       const sourcePieceIds = input.pieces
@@ -3831,7 +3883,7 @@ function synthesizeBeamSentencePieces(input: {
       if (seedSet.has(symbol)) continue;
       usedWordCounts.set(symbol, (usedWordCounts.get(symbol) ?? 0) + 1);
     }
-    emit(seedSymbols.length ? [...seedSymbols, ...beam.symbols] : beam.symbols, beam.averageLogProbability);
+    emit(seedSymbols.length && seedSymbols.length <= 4 ? [...seedSymbols, ...beam.symbols] : beam.symbols, beam.averageLogProbability);
     working = [...working, ...seedSymbols, ...beam.symbols];
   }
   return out;
@@ -4590,7 +4642,8 @@ function trainWithOptions(input: Parameters<LanguageMemoryRuntime["train"]>[0], 
     maxCountersPerOrder: input.maxCountersPerOrder,
     vocabularyLimit: input.vocabularyLimit,
     retainObservations: input.retainObservations,
-    retainSemanticFrames: input.retainSemanticFrames
+    retainSemanticFrames: input.retainSemanticFrames,
+    deferKneserNeyModel: input.deferKneserNeyModel
   });
 }
 
@@ -4765,7 +4818,8 @@ export function semanticFrameSurfaces(frame: SemanticFrameRecord): string[] {
       return;
     }
     if (!isRecord(value)) return;
-    for (const key of ["surface", "text", "excerpt", "proposition", "claim", "phrase", "title", "summary"]) visit(value[key], depth + 1);
+    // "preview" is the surface semanticFrameForSpan actually persists; without it slice frames contributed no surfaces at all.
+    for (const key of ["surface", "text", "excerpt", "preview", "proposition", "claim", "phrase", "title", "summary"]) visit(value[key], depth + 1);
     for (const key of ["frame", "content", "metadata", "source", "originalSource"]) visit(value[key], depth + 1);
   };
   visit(frame.frameJson, 0);
@@ -4827,7 +4881,7 @@ function modelsFromObservations(observations: readonly NgramObservation[]): Knes
     const totalContinuationTypes = [...continuationContexts.values()].reduce((sum, contexts) => sum + contexts.size, 0);
     const core = {
       order,
-      discount: 0.75,
+      discount: estimateKneserNeyDiscount(counts, order),
       observedSymbolCount: rows.reduce((sum, row) => sum + row.count, 0),
       vocabularySize: vocabulary.length,
       counts: Object.fromEntries(counts),

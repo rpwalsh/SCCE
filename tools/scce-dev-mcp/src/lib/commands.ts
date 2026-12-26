@@ -22,7 +22,7 @@ export const COMMAND_REGISTRY: Record<string, CommandSpec> = {
     args: ['build'],
     timeoutMs: 300_000,
     filterable: false,
-    description: 'pnpm build (tsc -b across kernel/adapters-node/ui/server/cli/vscode)'
+    description: 'pnpm build (tsc -b across kernel/adapters-node/server/cli/vscode)'
   },
   unit: {
     command: 'pnpm',

@@ -11,6 +11,7 @@ import {compileSourceOwnedContracts} from "../source-owned-contract-compiler.js"
 import {grammarSourceOwnedNativeDeclarations} from "../grammar-source-owned-test-contracts.js";
 import {publishWorkspaceOwnedContracts} from "../workspace-owned-contracts.js";
 import {findCodeVerifierCapability} from "../code-verifier-discovery.js";
+import {requireNativeToolchain} from "./fixtures/native-toolchain.js";
 import {NodeBuildTestAdapter} from "../process.js";
 import type {ScceRuntimeConfig} from "../config.js";
 import {sourceOwnedProgramBehaviorFromDocumentation,projectSourceOwnedProgramBehavior,codeRequestSignal,programIntentForTurn,COGNITIVE_OPERATOR_IDS,createHasher,createClock,createIdFactory,createProgramGraphBuilder,replanOwnerBehaviorProgramIntent,ownedNativeCallableAbi,nativeCallableAbiId,readWorkspaceOwnedProgramContracts,type ScceStorage,type WorkspaceRecord,type WorkspaceSourceFileRecord,type SourceVersion,type EvidenceSpan,type SemanticEntailmentResult} from "@scce/kernel";
@@ -63,7 +64,8 @@ describe("source-owned public declaration ABI",()=>{
   const moved=declaration.replace("x0(records: &mut std::collections::HashMap<String, String>, key: &str, value: &str)","x0(key: &str, records: &mut std::collections::HashMap<String, String>, value: &str)");
   expect((await grammarSourceOwnedNativeDeclarations(source(moved)))[0]!.stateParameter?.index).toBe(1);
  });
- it("publishes cached original doc bytes once and cold-reads only exact accessible owners without new model profiles",async()=>{
+ it("publishes cached original doc bytes once and cold-reads only exact accessible owners without new model profiles",async testContext=>{
+  await requireNativeToolchain(testContext,"rust");
   const file=source(),contentHash=`sha256_${file.sourceHash.slice(7)}`,blobs=new Map<string,Uint8Array>([[contentHash,Buffer.from(file.text)]]);
   const label={tenantId:"fixture",principals:["owner"],compartments:[],exportClass:"confidential",mergePolicy:"same_owner"} as const;
   const version={sourceId:"source.public",sourceVersionId:file.sourceVersionId,contentHash,byteLength:Buffer.byteLength(file.text),namespace:"public-workspace",informationLabel:label,metadata:{workspace:{id:"workspace.public"},workspaceFile:{path:file.path}}} as unknown as SourceVersion;
@@ -87,7 +89,8 @@ describe("source-owned public declaration ABI",()=>{
   const copied={...declarations[0]!,owner:{...declarations[0]!.owner,sourceVersionId:"other-public-version"}};copied.id=nativeCallableAbiId(copied);
   const ambiguous=item.build({...item.programIntent,nativeDeclarations:[...declarations,copied]});expect(ambiguous.program).toBeUndefined();
  });
- it("refuses a selected write through an immutable source-declared state port after a real probe failure",async()=>{
+ it("refuses a selected write through an immutable source-declared state port after a real probe failure",async context=>{
+  await requireNativeToolchain(context,"rust");
   const item=await acquired(declaration.replace("x0(records: &mut", "x0(records: &")),root=await mkdtemp(path.join(tmpdir(),"scce-immutable-native-map-"));
   try{
    const probe=item.build(),native=new NodeBuildTestAdapter({runtime:{tempRoot:root}} as ScceRuntimeConfig);
@@ -97,7 +100,8 @@ describe("source-owned public declaration ABI",()=>{
    expect(refused.nodes.find(node=>node.kind==="program_emission_unavailable")?.metadata).toMatchObject({reasonIds:["program.emission.rust.state_port_unsupported"]});
   }finally{await rm(root,{recursive:true,force:true});}
  });
- it.each([false,true])("executes genuine external Rust ABI through native fail/retry, raw keys and independent stores (non-leading port=%s)",async moved=>{
+ it.for([false,true])("executes genuine external Rust ABI through native fail/retry, raw keys and independent stores (non-leading port=%s)",async (moved,context)=>{
+  await requireNativeToolchain(context,"rust");
   const text=moved?declaration.replace("x0(records: &mut std::collections::HashMap<String, String>, key: &str, value: &str)","x0(key: &str, records: &mut std::collections::HashMap<String, String>, value: &str)").replace("x1(records: &std::collections::HashMap<String, String>, key: &str)","x1(key: &str, records: &std::collections::HashMap<String, String>)"):declaration;
   const acquired_=await acquired(text),root=await mkdtemp(path.join(tmpdir(),"scce-external-rust-"));
   try{

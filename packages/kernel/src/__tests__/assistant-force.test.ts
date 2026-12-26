@@ -25,8 +25,8 @@ describe("assistant force classes", () => {
     expect(assistantForceClass({ epistemicForce: "observed", constructForces: ["TranslationConstruct"], targetLanguageChanged: true })).toBe("translation_answer");
   });
 
-  it("routes contradiction and missing support to insufficient_support", () => {
-    expect(assistantForceClass({ epistemicForce: "proved", proofVerdict: "contradicted", contradiction: 0.86 })).toBe("insufficient_support");
+  it("routes contradiction to premise_contradicted and missing support to insufficient_support", () => {
+    expect(assistantForceClass({ epistemicForce: "proved", proofVerdict: "contradicted", contradiction: 0.86 })).toBe("premise_contradicted");
     expect(assistantForceClass({ epistemicForce: "unknown", proofVerdict: "insufficient_evidence", support: 0.02 })).toBe("insufficient_support");
   });
 

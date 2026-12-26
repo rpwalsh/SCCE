@@ -13,7 +13,6 @@ import {
   type CognitiveOperatorId,
   type TurnRequirementField
 } from "../turn-requirements.js";
-import type { CcrResult } from "../ccr.js";
 import type {
   AlphaTrace,
   ClaimId,
@@ -620,6 +619,122 @@ describe("general-cognition candidate and judge contracts", () => {
     expect(decision.scores.find(row => row.candidateId === invention.id)?.reasons)
       .not.toContain("hard-failure:unsupported_externally_factual_claim");
   });
+
+  it("gives causal and temporal conclusions over real premises honest support instead of an unsupported rate", () => {
+    const premise = evidence("evidence.synthesis-premise", "The reservoir level fell through the dry summer.");
+    for (const basis of ["causal_inference", "temporal_inference"] as const) {
+      const proposal = cognitiveProposal({
+        id: `proposal.${basis}`,
+        claims: [
+          claim("claim.premise", "The reservoir level fell through the dry summer.", "direct_evidence",
+            { evidenceIds: [premise.id], externallyFactual: true }),
+          claim("claim.conclusion", "The summer drought lowered the reservoir.", basis,
+            { graphEdgeIds: ["edge.drought-reservoir"], externallyFactual: true })
+        ],
+        evidenceIds: [premise.id]
+      });
+      const field = createCandidateEngine().generate({
+        ...engineFixture([premise]),
+        requirementField: requirements({ externalTruthAuthority: 0.9, inferentialDepth: 0.9 }),
+        cognitiveProposals: [proposal]
+      });
+      const candidate = proposalCandidate(field, proposal.id);
+      expect(candidate.quality?.unsupportedFactRate, basis).toBe(0);
+      expect(candidate.scores.support, basis).toBeGreaterThan(0.9);
+    }
+  });
+
+  it("scores graph-backed synthesis claims whose evidence rides on the proposal, not the claim", () => {
+    // Topology/composition shape: reasoned claims carry graph edges, the
+    // resolved evidence sits on the proposal and its relation, and no
+    // claim is externally factual. This scored support exactly 0.
+    const left = evidence("evidence.topology-left", "The north gate opens at dawn.");
+    const right = evidence("evidence.topology-right", "The south gate opens at dusk.");
+    const proposal = cognitiveProposal({
+      id: "proposal.topology-synthesis",
+      claims: [
+        claim("claim.north", "The north gate opens at dawn.", "reasoned_inference",
+          { graphEdgeIds: ["edge.north"], externallyFactual: false }),
+        claim("claim.south", "The south gate opens at dusk.", "reasoned_inference",
+          { graphEdgeIds: ["edge.south"], externallyFactual: false })
+      ],
+      relations: [{
+        id: "relation.gates", sourceClaimId: "claim.north", targetClaimId: "claim.south",
+        relationId: "relation.comparison", basis: "reasoned_inference",
+        graphEdgeIds: ["edge.north", "edge.south"], evidenceIds: [left.id, right.id], trace: {}
+      }],
+      evidenceIds: [left.id, right.id]
+    });
+    const field = createCandidateEngine().generate({
+      ...engineFixture([left, right]),
+      requirementField: requirements({ inferentialDepth: 0.9 }),
+      cognitiveProposals: [proposal]
+    });
+    const candidate = proposalCandidate(field, proposal.id);
+    expect(candidate.scores.support).toBeGreaterThan(0.9);
+    expect(candidate.quality?.sourceFidelity).toBeGreaterThan(0.9);
+  });
+
+  it("lets multi-source synthesis outrank the verbatim lead when the request demands synthesis", () => {
+    const first = evidence("evidence.synthesis-first", "Maren climbs the ninety-four steps at dawn.");
+    const second = evidence("evidence.synthesis-second", "At dawn she trims the lamp wick and feeds the harbour cat.");
+    const proposal = cognitiveProposal({
+      id: "proposal.multi-source-synthesis",
+      claims: [
+        claim("claim.synthesis", "At dawn Maren climbs the ninety-four steps, trims the lamp wick, and feeds the harbour cat.",
+          "source_synthesis", { evidenceIds: [first.id, second.id], externallyFactual: true })
+      ],
+      evidenceIds: [first.id, second.id]
+    });
+    const field = createCandidateEngine().generate({
+      ...engineFixture([first, second]),
+      requestedAuthority: "factual",
+      requirementField: requirements({ externalTruthAuthority: 0.9, sourceDependence: 0.9, inferentialDepth: 0.9 }),
+      cognitiveProposals: [proposal]
+    });
+    const synthesis = proposalCandidate(field, proposal.id);
+    const verbatim = field.candidates.find(row => row.kind === "proof-answer");
+    expect(verbatim).toBeDefined();
+    expect(synthesis.scores.support).toBeGreaterThan(verbatim!.scores.support);
+    const decision = createJudge().select({
+      field,
+      policy: policy(),
+      requirementField: requirements({ externalTruthAuthority: 0.9, sourceDependence: 0.9, inferentialDepth: 0.9 }),
+      deterministicReplay: true
+    });
+    expect(decision.selected.id).toBe(synthesis.id);
+  });
+
+  it("keeps unsupported and unresolved-citation claims at zero support", () => {
+    const observed = evidence("evidence.honest-support", "The observed pressure remained in range.");
+    const proposals = [
+      cognitiveProposal({
+        id: "proposal.unsupported-claim",
+        claims: [claim("claim.unsupported", "The pressure will double tomorrow.", "unsupported", { externallyFactual: true })]
+      }),
+      cognitiveProposal({
+        id: "proposal.unresolved-citation",
+        claims: [claim("claim.unresolved", "The pressure remained in range.", "source_synthesis",
+          { evidenceIds: ["evidence.never-admitted" as EvidenceId], externallyFactual: true })]
+      }),
+      cognitiveProposal({
+        id: "proposal.invented-claim",
+        claims: [claim("claim.invented-only", "A reversible checkpoint can make the trial easier to inspect.", "invented")]
+      })
+    ];
+    const field = createCandidateEngine().generate({
+      ...engineFixture([observed]),
+      requirementField: requirements({ externalTruthAuthority: 0.9, inferentialDepth: 0.9 }),
+      cognitiveProposals: proposals
+    });
+    for (const proposal of proposals) {
+      const candidate = proposalCandidate(field, proposal.id);
+      expect(candidate.scores.support, proposal.id).toBe(0);
+    }
+    const unresolved = proposalCandidate(field, "proposal.unresolved-citation");
+    expect(unresolved.quality?.unsupportedFactRate).toBe(1);
+    expect(unresolved.quality?.fakeFactualAuthority).toBe(1);
+  });
 });
 
 function candidate(
@@ -874,7 +989,6 @@ function engineFixture(evidenceRows: EvidenceSpan[]) {
     entailment,
     evidence: evidenceRows,
     field: fieldState(),
-    ccr: ccr(),
     proofAnswer: evidenceIds.length ? "The observed source supports the claim." : "No certified answer is available.",
     learningNeeds: [] as TurnLearningNeed[],
     functionalGate: {
@@ -931,20 +1045,6 @@ function fieldState(): FieldState {
     ppf: [],
     causalMass: [{ nodeId: "node.fixture" as FieldState["causalMass"][number]["nodeId"], mass: 0.8, reason: "fixture relation support" }],
     alphaTrace
-  };
-}
-
-function ccr(): CcrResult {
-  const davisKahan: DavisKahanEnvelope = { perturbationNorm: 0, spectralGap: 1, sinTheta: 0, stable: true, reason: "fixture" };
-  const chernoff: ChernoffResult = { information: 0, tStar: 0.5, affinity: 1, iterations: 0 };
-  const sde: SubspaceDriftEntropy = { drift: 0, entropy: 0, margin: 1, converged: true, adversarialPlateau: false, reason: "fixture" };
-  const minimumCover: MinimumCoverResult = { selectedEvidenceIds: [], selectedFeatures: [], coverage: 0, codeLength: 0, uncoveredFeatures: [], audit: {} };
-  return {
-    l1: { candidates: [], queryFeatures: [], audit: {} },
-    l2: { survivors: [], prunedEdges: 0, davisKahan, chernoff, sde, minimumCover, audit: {} },
-    l3: { sentences: [], answer: "", abstentions: [], audit: {} },
-    accepted: false,
-    audit: {}
   };
 }
 

@@ -97,6 +97,51 @@ export function compileAutomaticAlignmentEvaluation(input: {
   const artifacts: AlignmentHeldoutEvaluationArtifact[] = [];
   const promotionObservations: AlignmentPromotionObservation[] = [];
   const calibrationObservations: AlignmentCalibrationObservation[] = [];
+  // Per-support and per-target structures the cross-fit loop reads are
+  // functions of ONE support (or ONE target) but were rebuilt inside the
+  // innermost (hypothesis x family) loop: with H hypotheses and F families
+  // every support's candidate set, reference-plan selection, lattice surface
+  // set and anchor list was reconstructed H times, and every target's
+  // surface-key set once per selected-target scan. That recomputation --
+  // not the cross-fit itself -- was the quadratic term. Each bundle below is
+  // built exactly once; the loop body only does set lookups against them,
+  // and every produced value is identical to the rebuilt version.
+  const targetSurfaceKeys = new Map<string, ReadonlySet<string>>();
+  for (const target of input.targetIndex.targets) {
+    targetSurfaceKeys.set(target.id, new Set([
+      ...(target.observableSurfaceKeys ?? []),
+      ...(target.observableSurfaceUnitKeys ?? [])
+    ]));
+  }
+  interface SupportBundle {
+    candidateTargets: ReadonlySet<string>;
+    exactAnchorCandidates: SparseAlignmentCandidateSupport["candidates"];
+    latticeSurfaceSet: ReadonlySet<string> | undefined;
+    latticeEvidence: ReadonlySet<string> | undefined;
+    selectedTargets: ReadonlySet<string> | undefined;
+    selectedCandidateIds: ReadonlySet<string> | undefined;
+  }
+  const supportBundles = new Map<string, SupportBundle>();
+  for (const support of oneSupportPerFamily) {
+    const referencePlan = referenceBySupportId.get(support.id);
+    const lattice = latticeById.get(support.latticeId);
+    supportBundles.set(support.id, {
+      candidateTargets: new Set(support.candidates.map(candidate =>
+        candidate.graphTargetId)),
+      exactAnchorCandidates: support.candidates.filter(candidate =>
+        candidate.supportKinds.includes("exact_observable_anchor")),
+      latticeSurfaceSet: lattice ? new Set(latticeSurfaces(lattice)) : undefined,
+      latticeEvidence: lattice ? latticeEvidenceIds(lattice) : undefined,
+      selectedTargets: referencePlan
+        ? new Set(selectedGraphTargetIds(referencePlan))
+        : undefined,
+      selectedCandidateIds: referencePlan
+        ? new Set(referencePlan.cells
+          .filter(cell => cell.mass > 1e-12)
+          .map(cell => cell.candidateId))
+        : undefined
+    });
+  }
 
   for (const set of [...input.alternativeSets].sort((left, right) =>
     left.id.localeCompare(right.id))) {
@@ -112,49 +157,53 @@ export function compileAutomaticAlignmentEvaluation(input: {
       const required = new Set(requiredGraphTargetIds);
       const requiredHyperedges = new Set(requiredGraphTargetIds.map(id =>
         targetById.get(id)?.hyperedgeId).filter(Boolean));
+      // Union of surface keys per required hyperedge, built once per
+      // hypothesis: the addition scan below is then a set intersection per
+      // selected target instead of a required-list scan with per-target set
+      // construction inside the family loop.
+      const requiredKeysByHyperedge = new Map<string, Set<string>>();
+      for (const requiredId of requiredGraphTargetIds) {
+        const hyperedgeId = targetById.get(requiredId)?.hyperedgeId;
+        if (!hyperedgeId) continue;
+        const keys = requiredKeysByHyperedge.get(hyperedgeId) ?? new Set<string>();
+        for (const key of targetSurfaceKeys.get(requiredId) ?? []) keys.add(key);
+        requiredKeysByHyperedge.set(hyperedgeId, keys);
+      }
       const heldout: AlignmentHeldoutFamilyResult[] = [];
       for (const support of oneSupportPerFamily) {
         if (support.sourceFamilyId === inductionSupport.sourceFamilyId) continue;
         const referencePlan = referenceBySupportId.get(support.id);
         if (!referencePlan) continue;
-        const candidateTargets = new Set(support.candidates.map(candidate =>
-          candidate.graphTargetId));
-        const lattice = latticeById.get(support.latticeId);
-        const expressible = lattice
-          ? expressibleTargetIds(requiredGraphTargetIds, targetById, candidateTargets, latticeSurfaces(lattice), latticeEvidenceIds(lattice))
+        const bundle = supportBundles.get(support.id)!;
+        const selectedTargets = bundle.selectedTargets!;
+        const expressible = bundle.latticeSurfaceSet
+          ? expressibleTargetIds(requiredGraphTargetIds, targetById, bundle.candidateTargets, bundle.latticeSurfaceSet, bundle.latticeEvidence!)
           : requiredGraphTargetIds;
         if (!expressible.length) continue;
         const expressibleSet = new Set(expressible);
         const unrealizedGraphTargetIds = requiredGraphTargetIds.filter(id => !expressibleSet.has(id));
-        const selectedTargets = new Set(selectedGraphTargetIds(referencePlan));
         const candidateRecoveredGraphTargetCount = expressible.filter(id =>
-          candidateTargets.has(id)).length;
+          bundle.candidateTargets.has(id)).length;
         const finalRecoveredGraphTargetCount = expressible.filter(id =>
           selectedTargets.has(id)).length;
         const candidateRecall =
           candidateRecoveredGraphTargetCount / expressible.length;
         const finalRecall =
           finalRecoveredGraphTargetCount / expressible.length;
-        const heldoutExactAnchors = support.candidates.filter(candidate =>
-          candidate.supportKinds.includes("exact_observable_anchor")
-          && expressibleSet.has(candidate.graphTargetId));
-        const selectedCandidateIds = new Set(referencePlan.cells
-          .filter(cell => cell.mass > 1e-12)
-          .map(cell => cell.candidateId));
+        const heldoutExactAnchors = bundle.exactAnchorCandidates.filter(candidate =>
+          expressibleSet.has(candidate.graphTargetId));
         const exactAnchorsPreserved = heldoutExactAnchors.every(candidate =>
-          selectedCandidateIds.has(candidate.id));
+          bundle.selectedCandidateIds!.has(candidate.id));
         // A sibling port of a required hyperedge that shows the same surface is the same alignment seen twice, not an addition.
         const unsupportedAdditionCount = [...selectedTargets].filter(id => {
           if (required.has(id)) return false;
-          const target = targetById.get(id);
-          const hyperedgeId = target?.hyperedgeId;
+          const hyperedgeId = targetById.get(id)?.hyperedgeId;
           if (!hyperedgeId || !requiredHyperedges.has(hyperedgeId)) return false;
-          const surfaces = new Set([...(target?.observableSurfaceKeys ?? []), ...(target?.observableSurfaceUnitKeys ?? [])]);
-          return !requiredGraphTargetIds.some(requiredId => {
-            const other = targetById.get(requiredId);
-            return other?.hyperedgeId === hyperedgeId
-              && [...(other.observableSurfaceKeys ?? []), ...(other.observableSurfaceUnitKeys ?? [])].some(key => surfaces.has(key));
-          });
+          const requiredKeys = requiredKeysByHyperedge.get(hyperedgeId);
+          if (!requiredKeys) return true;
+          const surfaces = targetSurfaceKeys.get(id);
+          if (!surfaces) return true;
+          return ![...surfaces].some(key => requiredKeys.has(key));
         }).length;
         heldout.push({
           sourceFamilyId: support.sourceFamilyId,
@@ -318,11 +367,10 @@ function expressibleTargetIds(
   required: readonly string[],
   targetById: ReadonlyMap<string, SparseAlignmentTargetIndex["targets"][number]>,
   candidateTargets: ReadonlySet<string>,
-  surfaces: readonly string[],
+  surfaceSet: ReadonlySet<string>,
   evidenceIds: ReadonlySet<string>
 ): string[] {
   // Same rule the candidate postings use: a unit surface equal to an observable surface key.
-  const surfaceSet = new Set(surfaces);
   const mentioned = (keys: readonly string[]) => keys.some(key => key.length > 0 && surfaceSet.has(key));
   const expressible = new Set(required.filter(id => {
     if (candidateTargets.has(id)) return true;

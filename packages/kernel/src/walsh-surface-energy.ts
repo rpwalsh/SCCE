@@ -134,6 +134,8 @@ export interface SurfaceEnergyContext {
   directQuoteBindings?: readonly DirectQuoteBinding[];
   learnedPriorEvidenceIds?: readonly string[];
   directEvidenceIds?: readonly string[];
+  /** Admitted evidence. A control-id shape the corpus itself contains is that source's own text, not a leak. */
+  evidenceTexts?: readonly string[];
   calibrationModels?: CalibrationModelSet;
   calibrationTaskClass?: string;
 }
@@ -187,42 +189,37 @@ interface SurfaceStats {
   boundaryTexts: string[];
 }
 
+/**
+ * Neutral surface composition: every component weighs 1. The previous
+ * lambda table (semantic 1.35, proof 1.75, contradiction 1.3, style 0.42,
+ * ...) and the general/creative coefficient sets below were hand-set and
+ * never fitted; hard violations and calibration of the resulting utility
+ * are unchanged.
+ */
 const LAMBDA = {
-  semantic: 1.35,
-  proof: 1.75,
-  force: 0.9,
-  contradiction: 1.3,
-  repetition: 0.72,
-  fragment: 0.82,
-  caveat: 1.16,
-  correction: 0.86,
-  style: 0.42,
-  detail: 0.58,
-  boundary: 0.68,
-  language: 0.86,
-  action: 0.36,
-  compression: 0.44,
-  learnedPriorCitation: 1.1
+  semantic: 1, proof: 1, force: 1, contradiction: 1, repetition: 1,
+  fragment: 1, caveat: 1, correction: 1, style: 1, detail: 1,
+  boundary: 1, language: 1, action: 1, compression: 1, learnedPriorCitation: 1
 } as const;
 
 export const GENERAL_COGNITION_SURFACE_BOOTSTRAP = Object.freeze({
   schema: "scce.surface_general_cognition.bootstrap.v1" as const,
-  version: "surface-general-cognition.bootstrap.2026-07-12.v1",
+  version: "surface-general-cognition.neutral.v2",
   objective: "surface.general_cognition.bootstrap.v1",
   coefficients: Object.freeze({
-    meaningPreservation: 0.22,
-    requirementCoverage: 0.16,
-    coherence: 0.13,
-    learnedLanguageFit: 0.12,
-    directness: 0.10,
-    structure: 0.09,
-    styleFit: 0.07,
-    surfaceNovelty: 0.06,
-    rhythm: 0.05,
-    repetition: -0.24,
-    contradictionLeak: -0.28,
-    telemetryLeak: -0.32,
-    fakeFactualAuthority: -0.70
+    meaningPreservation: 1,
+    requirementCoverage: 1,
+    coherence: 1,
+    learnedLanguageFit: 1,
+    directness: 1,
+    structure: 1,
+    styleFit: 1,
+    surfaceNovelty: 1,
+    rhythm: 1,
+    repetition: -1,
+    contradictionLeak: -1,
+    telemetryLeak: -1,
+    fakeFactualAuthority: -1
   })
 });
 
@@ -241,11 +238,14 @@ export function scoreSurfaceEnergy(candidate: SurfaceEnergyCandidate, context: S
   const surfaceScore = Number((support - loss).toFixed(8));
   const hardPenalty = hardViolations.length * 100;
   const rawEnergy = Number((loss - support + hardPenalty).toFixed(8));
-  const rawUtility = requirementAware
-    ? clamp01((surfaceScore + 1.54) / 2.54)
-    : creative
-      ? clamp01((surfaceScore + 1.04) / 2.04)
-      : clamp01(1 / (1 + Math.max(0, rawEnergy)));
+  // Utility rescaled by the actual component counts (each raw term is in
+  // [0,1] at lambda 1), replacing the hand-set (score+1.54)/2.54 and
+  // (score+1.04)/2.04 constants that encoded the old coefficient sums.
+  const supportCount = components.filter(item => item.polarity === "support").length;
+  const lossCount = components.length - supportCount;
+  const rawUtility = requirementAware || creative
+    ? clamp01((surfaceScore + lossCount) / Math.max(1, supportCount + lossCount))
+    : clamp01(1 / (1 + Math.max(0, rawEnergy)));
   const calibratedUtility = calibrateRuntimeScore({
     raw: rawUtility,
     calibrationId: CALIBRATION_IDS.mouthSurfaceFit,
@@ -309,15 +309,15 @@ export function scoreSurfaceEnergy(candidate: SurfaceEnergyCandidate, context: S
       objective: requirementAware ? GENERAL_COGNITION_SURFACE_BOOTSTRAP.objective : creative ? "surface.creative.bootstrap.v1" : "surface.walsh.default.v1",
       bootstrapVersion: requirementAware ? GENERAL_COGNITION_SURFACE_BOOTSTRAP.version : null,
       coefficientSchema: requirementAware ? GENERAL_COGNITION_SURFACE_BOOTSTRAP.coefficients : creative ? {
-        meaningPreservation: 0.30,
-        constraintCoverage: 0.20,
-        knFluency: 0.16,
-        styleFit: 0.14,
-        surfaceNovelty: 0.12,
-        actionability: 0.08,
-        repetition: -0.24,
-        contradictionLeak: -0.30,
-        fakeFactualAuthority: -0.50
+        meaningPreservation: 1,
+        constraintCoverage: 1,
+        knFluency: 1,
+        styleFit: 1,
+        surfaceNovelty: 1,
+        actionability: 1,
+        repetition: -1,
+        contradictionLeak: -1,
+        fakeFactualAuthority: -1
       } : null,
       hardViolations: hardViolations.map(item => item.id),
       rawEnergy,
@@ -385,24 +385,24 @@ function generalCognitionSurfaceComponents(candidate: SurfaceEnergyCandidate, co
   const rhythm = generalRhythm(stats);
   const repetition = repetitionCost(candidate, context, stats);
   const contradiction = contradictionLeak(candidate, context, stats);
-  const telemetry = telemetryLeak(candidate);
+  const telemetry = telemetryLeak(candidate, context);
   const fakeFactual = generalFakeFactualAuthority(candidate, context, stats);
   const learnedPriorCitation = learnedPriorCitationRisk(candidate, context);
   return [
-    component("surface.general.meaning_preservation", 0.22, meaning, "support"),
-    component("surface.general.requirement_coverage", 0.16, requirement, "support"),
-    component("surface.general.coherence", 0.13, coherence, "support"),
-    component("surface.general.learned_language_fit", 0.12, language, "support"),
-    component("surface.general.directness", 0.10, directness, "support"),
-    component("surface.general.structure", 0.09, structure, "support"),
-    component("surface.general.style_fit", 0.07, style, "support"),
-    component("surface.general.surface_novelty", 0.06, novelty, "support"),
-    component("surface.general.rhythm", 0.05, rhythm, "support"),
-    component("surface.general.repetition", 0.24, repetition),
-    component("surface.general.contradiction_leak", 0.28, contradiction),
-    component("surface.general.telemetry_leak", 0.32, telemetry),
-    component("surface.general.fake_factual_authority", 0.70, fakeFactual),
-    component("surface.general.learned_prior_citation_risk", 0.60, learnedPriorCitation)
+    component("surface.general.meaning_preservation", 1, meaning, "support"),
+    component("surface.general.requirement_coverage", 1, requirement, "support"),
+    component("surface.general.coherence", 1, coherence, "support"),
+    component("surface.general.learned_language_fit", 1, language, "support"),
+    component("surface.general.directness", 1, directness, "support"),
+    component("surface.general.structure", 1, structure, "support"),
+    component("surface.general.style_fit", 1, style, "support"),
+    component("surface.general.surface_novelty", 1, novelty, "support"),
+    component("surface.general.rhythm", 1, rhythm, "support"),
+    component("surface.general.repetition", 1, repetition),
+    component("surface.general.contradiction_leak", 1, contradiction),
+    component("surface.general.telemetry_leak", 1, telemetry),
+    component("surface.general.fake_factual_authority", 1, fakeFactual),
+    component("surface.general.learned_prior_citation_risk", 1, learnedPriorCitation)
   ];
 }
 
@@ -418,16 +418,16 @@ function creativeSurfaceComponents(candidate: SurfaceEnergyCandidate, context: S
   const fakeFactual = fakeFactualAuthority(candidate, context, stats);
   const learnedPriorCitation = learnedPriorCitationRisk(candidate, context);
   return [
-    component("surface.creative.meaning_preservation", 0.30, meaning, "support"),
-    component("surface.creative.constraint_coverage", 0.20, constraint, "support"),
-    component("surface.creative.kn_fluency", 0.16, fluency, "support"),
-    component("surface.creative.style_fit", 0.14, style, "support"),
-    component("surface.creative.surface_novelty", 0.12, novelty, "support"),
-    component("surface.creative.actionability", 0.08, action, "support"),
-    component("surface.creative.repetition", 0.24, repetition),
-    component("surface.creative.contradiction_leak", 0.30, contradiction),
-    component("surface.creative.fake_factual_authority", 0.50, fakeFactual),
-    component("surface.creative.learned_prior_citation_risk", 0.35, learnedPriorCitation)
+    component("surface.creative.meaning_preservation", 1, meaning, "support"),
+    component("surface.creative.constraint_coverage", 1, constraint, "support"),
+    component("surface.creative.kn_fluency", 1, fluency, "support"),
+    component("surface.creative.style_fit", 1, style, "support"),
+    component("surface.creative.surface_novelty", 1, novelty, "support"),
+    component("surface.creative.actionability", 1, action, "support"),
+    component("surface.creative.repetition", 1, repetition),
+    component("surface.creative.contradiction_leak", 1, contradiction),
+    component("surface.creative.fake_factual_authority", 1, fakeFactual),
+    component("surface.creative.learned_prior_citation_risk", 1, learnedPriorCitation)
   ];
 }
 
@@ -733,8 +733,8 @@ function generalFakeFactualAuthority(candidate: SurfaceEnergyCandidate, context:
   };
 }
 
-function telemetryLeak(candidate: SurfaceEnergyCandidate): TermScore {
-  const issues = detectCannedAnswerSpeech(candidate.text, cannedMarkersFromMetadata(candidate.metadata));
+function telemetryLeak(candidate: SurfaceEnergyCandidate, context: SurfaceEnergyContext): TermScore {
+  const issues = detectCannedAnswerSpeech(candidate.text, { ...cannedMarkersFromMetadata(candidate.metadata), evidenceTexts: context.evidenceTexts });
   const qualityTelemetry = issues.some(issue => issue.id === SURFACE_QUALITY_ISSUE_IDS.telemetry || issue.kind === "sq.kind.6b9e13d0");
   const internal = internalTelemetryHits(candidate.text);
   const metadata = recordValue(candidate.metadata);
@@ -834,7 +834,7 @@ function hardConstraintViolations(candidate: SurfaceEnergyCandidate, context: Su
   const out: SurfaceEnergyHardViolation[] = [];
   const add = (id: string, trace: JsonValue = {}) => out.push({ id, severity: "reject", trace });
   const forbidden = forbiddenSurfaceHits(candidate, context, stats);
-  const cannedSpeech = detectCannedAnswerSpeech(candidate.text, cannedMarkersFromMetadata(candidate.metadata));
+  const cannedSpeech = detectCannedAnswerSpeech(candidate.text, { ...cannedMarkersFromMetadata(candidate.metadata), evidenceTexts: context.evidenceTexts });
   // Missing required numbers/entities, a learned prior cited as evidence,
   // and a generically fake-factual-authority surface are evidentiary
   // concerns, not surface-quality/safety ones -- evidence is a citation,
@@ -864,7 +864,7 @@ function hardConstraintViolations(candidate: SurfaceEnergyCandidate, context: Su
     .filter(surface => containsSurface(stats.normalized, surface));
   if (prohibitedOutputHits.length) add("surface.reject.prohibited_output_feature", toJsonValue({ prohibitedOutputHits }));
   if (context.requirementField) {
-    const telemetry = telemetryLeak(candidate);
+    const telemetry = telemetryLeak(candidate, context);
     if (telemetry.raw > 0) add("surface.reject.telemetry_leak", telemetry.trace);
     const minimumPreservation = clamp01(context.minimumSemanticPreservation ?? 0);
     if (minimumPreservation > 0 && (candidate.semanticPreservation ?? 0) < minimumPreservation) {

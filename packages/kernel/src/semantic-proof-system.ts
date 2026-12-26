@@ -320,6 +320,7 @@ export function atomizeText(input: {
       id,
       predicate: predicateSymbol.surface,
       predicateHypotheses,
+      predicateIndex: predicateSymbol.index,
       predicateFeatures,
       roles,
       constraints,
@@ -409,7 +410,10 @@ function graphNodeText(node: GraphNode): string {
   if (!rep || typeof rep !== "object" || Array.isArray(rep)) return node.features.join(" ");
   const record = rep as Record<string, JsonValue>;
   const parts: string[] = [];
-  for (const key of ["label", "text", "name", "predicate", "value", "summary"]) {
+  // caption/title/textPreview: typed figure/document/language nodes
+  // carry their surface under these keys; without them atomizeGraph
+  // fell through to feature strings ("bi:scene|from") as prose.
+  for (const key of ["label", "text", "name", "predicate", "value", "summary", "caption", "title", "textPreview"]) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) parts.push(value);
   }
@@ -1559,12 +1563,21 @@ export const PROPOSITION_GRAPH_NODE_SCHEMA = "scce.proposition_node.v1" as const
  * source surface, and so a reader that predates this schema degrades to parsing it rather than to nothing.
  */
 export function propositionNodeRepresentation(atom: SemanticAtom): JsonValue {
+  // predicateFeatures (measured 572 B/node average, ~38 proposition nodes
+  // per article) is a pure function of (predicate, sourceText symbols,
+  // predicateIndex), and every role/constraint evidenceId repeats the
+  // node's own evidence association. Store the index, recompute the rest
+  // on read -- the same exact-reconstruction rule persistedRoleBinding
+  // already applies to role features/normalized. Atoms without a measured
+  // predicate index keep their features inline rather than guessing one.
   return toJsonValue({
     schema: PROPOSITION_GRAPH_NODE_SCHEMA,
     predicate: atom.predicate,
-    predicateFeatures: atom.predicateFeatures,
+    ...(atom.predicateIndex === undefined
+      ? { predicateFeatures: atom.predicateFeatures }
+      : { predicateIndex: atom.predicateIndex }),
     roles: atom.roles.map(persistedRoleBinding) as unknown as JsonValue,
-    constraints: atom.constraints as unknown as JsonValue,
+    constraints: atom.constraints.map(persistedConstraint) as unknown as JsonValue,
     polarity: atom.polarity,
     modality: atom.modality,
     alpha: atom.alpha,
@@ -1575,9 +1588,15 @@ export function propositionNodeRepresentation(atom: SemanticAtom): JsonValue {
   });
 }
 
-/** A role's features and normalized form are functions of its value (roleBinding); the node stores the value only. */
-function persistedRoleBinding(role: SemanticRoleBinding): Omit<SemanticRoleBinding, "features" | "normalized"> {
-  const { features: _features, normalized: _normalized, ...persisted } = role;
+/** A role's features and normalized form are functions of its value (roleBinding); the node stores the value only. Its evidenceId is the node's own evidence association, restored on read. */
+function persistedRoleBinding(role: SemanticRoleBinding): Omit<SemanticRoleBinding, "features" | "normalized" | "evidenceId"> {
+  const { features: _features, normalized: _normalized, evidenceId: _evidenceId, ...persisted } = role;
+  return persisted;
+}
+
+/** A constraint's evidenceIds repeat the node's evidence association; restored on read. */
+function persistedConstraint(constraint: SemanticConstraint): Omit<SemanticConstraint, "evidenceIds"> {
+  const { evidenceIds: _evidenceIds, ...persisted } = constraint;
   return persisted;
 }
 
@@ -1608,13 +1627,21 @@ function propositionAtomFromNode(
   if (!predicate) return undefined;
   const roles = (Array.isArray(record.roles) ? record.roles : []).flatMap(stored => {
     const role = materializeRoleBinding(stored);
-    return role ? [role] : [];
+    if (!role) return [];
+    return [{ ...role, evidenceId: role.evidenceId ?? node.evidenceIds[0] }];
   });
-  const constraints = (Array.isArray(record.constraints) ? record.constraints : []) as unknown as SemanticConstraint[];
+  const constraints = (Array.isArray(record.constraints) ? record.constraints : []).map(stored => {
+    const constraint = stored as unknown as SemanticConstraint;
+    return { ...constraint, evidenceIds: constraint.evidenceIds ?? [...node.evidenceIds] };
+  });
+  const sourceText = typeof record.text === "string" ? record.text : "";
+  const predicateIndex = typeof record.predicateIndex === "number" && Number.isSafeInteger(record.predicateIndex) && record.predicateIndex >= 0
+    ? record.predicateIndex : undefined;
   const predicateFeatures = Array.isArray(record.predicateFeatures)
     ? record.predicateFeatures.filter((feature): feature is string => typeof feature === "string")
-    : [];
-  const sourceText = typeof record.text === "string" ? record.text : "";
+    : predicateIndex !== undefined
+      ? buildPredicateFeatures(predicate, symbolizeData(sourceText), predicateIndex)
+      : [];
   const polarity: SemanticAtomPolarity = record.polarity === -1 ? -1 : 1;
   // The same vector the atom had when it was written: stableVector is deterministic in these features, so it is
   // recomputed rather than stored, and a node cannot carry a vector that disagrees with its own proposition.
@@ -1637,6 +1664,7 @@ function propositionAtomFromNode(
       evidenceIds: node.evidenceIds
     }),
     predicate,
+    ...(predicateIndex !== undefined ? { predicateIndex } : {}),
     predicateFeatures,
     roles,
     constraints,

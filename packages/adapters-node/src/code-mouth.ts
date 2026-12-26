@@ -10,6 +10,7 @@ import {
   createHasher,
   planDebugAttempt,
   recordDebugAttempt,
+  recordDebugReproduction,
   verifyExactTypeScriptCodeActionTransformation,
   type BoundedDebugSession,
   type DebugLoopDecision,
@@ -146,10 +147,20 @@ export async function runCodeMouth(input: {
   // Roughly one hypothesis per diagnostic per candidate the proposer holds, which is what the search can try
   // before it has nothing further to say. A caller may set its own. Neither is a price.
   const iterationCeiling = input.maxAttempts ?? Math.max(4, startingDiagnostics.length * 8);
-  let session: BoundedDebugSession = createBoundedDebugSession(
-    { maxAttempts: iterationCeiling, maxWallClockMs, maxMutatedFiles: 4 },
-    startedAt
-  );
+  // Reproduce-first: the starting verification is the observed failure that
+  // licenses patching; every fresh session re-records the current failure.
+  const reproducedSession = (maxAttempts: number, now: number): BoundedDebugSession =>
+    recordDebugReproduction(
+      createBoundedDebugSession({ maxAttempts, maxWallClockMs, maxMutatedFiles: 4 }, now),
+      {
+        commandId: "code-mouth.verify",
+        exitCode: diagnostics.length ? 1 : 0,
+        diagnostics,
+        now,
+        hasher
+      }
+    );
+  let session: BoundedDebugSession = reproducedSession(iterationCeiling, startedAt);
   // What has been accepted, and what stays accepted.
   //
   // Each of these strictly reduced what was wrong and introduced nothing, so undoing them because a later
@@ -256,10 +267,7 @@ export async function runCodeMouth(input: {
       context = await input.ports.retrieve(input.targetPath);
       // A kept step changes the state being worked on, so what failed against the old one is not evidence about
       // this one. Carrying it forward made one poor guess after real progress read as thrashing.
-      session = createBoundedDebugSession(
-        { maxAttempts: Math.max(1, iterationCeiling - attempt), maxWallClockMs, maxMutatedFiles: 4 },
-        Date.now()
-      );
+      session = reproducedSession(Math.max(1, iterationCeiling - attempt), Date.now());
       continue;
     }
     // Rolled back, so the file is as it was and so is what is wrong with it. Recording the rejected attempt's
@@ -267,10 +275,7 @@ export async function runCodeMouth(input: {
     await rollback();
     log(`attempt ${attempt} rejected by the gate (${verification.diagnostics.length} diagnostics); decision ${decision.outcome}: ${decision.reason}`);
     if (session.attempts.length >= session.budget.maxAttempts) {
-      session = createBoundedDebugSession(
-        { maxAttempts: Math.max(1, iterationCeiling - attempt), maxWallClockMs, maxMutatedFiles: 4 },
-        Date.now()
-      );
+      session = reproducedSession(Math.max(1, iterationCeiling - attempt), Date.now());
     }
     // A stall is only a stall once there is nothing new to try. The heuristic measures progress across attempts,
     // but successive attempts against one state are competing hypotheses about it, and every one before the

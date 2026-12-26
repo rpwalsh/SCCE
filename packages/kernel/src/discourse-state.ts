@@ -315,21 +315,21 @@ function uniqueStrings(values: readonly string[]): string[] {
   return out;
 }
 
-export interface DiscourseTemporalIntervalV2 {
+export interface DiscourseTemporalInterval {
   validFrom: number;
   validTo?: number;
 }
 
-export interface DiscourseMentionSpanV2 {
+export interface DiscourseMentionSpan {
   start: number;
   end: number;
 }
 
-export interface DiscourseMentionV2 {
+export interface DiscourseMention {
   schema: "scce.discourse_mention.v2";
   id: string;
   /** Present only when the producing lane owns a real offset in the observed surface. */
-  span?: DiscourseMentionSpanV2;
+  span?: DiscourseMentionSpan;
   /** Opaque typed identities that caused a span-less graph/proof mention to exist. */
   sourceIdentityIds?: string[];
   kindId: string;
@@ -342,7 +342,7 @@ export interface DiscourseMentionV2 {
   scopeIds: string[];
 }
 
-export interface DiscourseTurnObservationV2 {
+export interface DiscourseTurnObservation {
   schema: "scce.discourse_turn_observation.v2";
   id: string;
   conversationId: string;
@@ -357,11 +357,11 @@ export interface DiscourseTurnObservationV2 {
   requestedSlotIds: string[];
   explicitAnchorNodeIds: string[];
   scopeIds: string[];
-  temporalScope?: DiscourseTemporalIntervalV2;
-  mentions: DiscourseMentionV2[];
+  temporalScope?: DiscourseTemporalInterval;
+  mentions: DiscourseMention[];
 }
 
-export interface DiscourseProvenanceBindingV2 {
+export interface DiscourseProvenanceBinding {
   schema: "scce.discourse_provenance_binding.v2";
   id: string;
   observationId: string;
@@ -375,14 +375,14 @@ export interface DiscourseProvenanceBindingV2 {
   contradictionIds: string[];
 }
 
-export interface DiscourseSlotBindingV2 {
+export interface DiscourseSlotBinding {
   slotId: string;
   nodeIds: string[];
   claimIds: string[];
   evidenceIds: string[];
 }
 
-export interface DiscourseReferentV2 {
+export interface DiscourseReferent {
   schema: "scce.discourse_referent.v2";
   id: string;
   topicId: string;
@@ -398,15 +398,15 @@ export interface DiscourseReferentV2 {
   semanticRoleIds: string[];
   learnedFrameIds: string[];
   scopeIds: string[];
-  temporalScope?: DiscourseTemporalIntervalV2;
-  slotBindings: DiscourseSlotBindingV2[];
+  temporalScope?: DiscourseTemporalInterval;
+  slotBindings: DiscourseSlotBinding[];
   salienceMass: number;
   evidenceSupportMass: number;
   contradictionMass: number;
   authorityClassId: string;
 }
 
-export interface DiscourseTopicV2 {
+export interface DiscourseTopic {
   schema: "scce.discourse_topic.v2";
   id: string;
   statusId: string;
@@ -420,7 +420,7 @@ export interface DiscourseTopicV2 {
   lastTurnIndex: number;
 }
 
-export interface DiscourseRouteSignalV2 {
+export interface DiscourseRouteSignal {
   mentionId: string;
   referentId: string;
   graphRouteCoherence: number;
@@ -432,7 +432,7 @@ export interface DiscourseRouteSignalV2 {
   topicSwitchPressure?: number;
 }
 
-export interface DiscourseBindingComponentsV2 {
+export interface DiscourseBindingComponents {
   recency: number;
   salience: number;
   semanticRoleFit: number;
@@ -447,7 +447,7 @@ export interface DiscourseBindingComponentsV2 {
   topicSwitchPenalty: number;
 }
 
-export interface DiscourseBindingAlternativeV2 {
+export interface DiscourseBindingAlternative {
   referentId: string;
   rawScore: number;
   confidence: number;
@@ -455,21 +455,21 @@ export interface DiscourseBindingAlternativeV2 {
   reasonIds: string[];
 }
 
-export interface DiscourseBindingV2 {
+export interface DiscourseBinding {
   schema: "scce.discourse_binding.v2";
   id: string;
   mentionId: string;
   referentId: string;
   topicId: string;
-  provenanceBindings: DiscourseProvenanceBindingV2[];
-  inheritedSlotBindings: DiscourseSlotBindingV2[];
-  components: DiscourseBindingComponentsV2;
+  provenanceBindings: DiscourseProvenanceBinding[];
+  inheritedSlotBindings: DiscourseSlotBinding[];
+  components: DiscourseBindingComponents;
   rawScore: number;
   confidence: number;
   runnerUpMargin: number;
   admitted: boolean;
   reasonIds: string[];
-  alternatives: DiscourseBindingAlternativeV2[];
+  alternatives: DiscourseBindingAlternative[];
   /** Durable adjustment identities that changed this binding's score. */
   interpretationAdjustmentIds?: string[];
 }
@@ -479,7 +479,7 @@ export interface DiscourseBindingV2 {
  * the graph-facing frame/role/slot ids that caused the original decision; it
  * never asks the resolver to parse or classify the correction surface.
  */
-export interface DiscourseInterpretationAdjustmentV2 {
+export interface DiscourseInterpretationAdjustment {
   schema: "scce.discourse_interpretation_adjustment.v2";
   id: string;
   semanticRoleIds: string[];
@@ -498,7 +498,7 @@ export interface DiscourseInterpretationAdjustmentV2 {
  * deliberately narrower than a full discourse referent: every row must still
  * point at proof-bearing evidence from the current turn.
  */
-export interface DiscoursePreselectionCandidateV2 {
+export interface DiscoursePreselectionCandidate {
   referentId: string;
   semanticRoleIds: string[];
   requestedSlotIds: string[];
@@ -513,7 +513,7 @@ export interface DiscoursePreselectionCandidateV2 {
  * ids remain opaque and the Mouth may only use the evidence already admitted
  * for the current turn.
  */
-export interface DiscoursePlanningHandoffV2 {
+export interface DiscoursePlanningHandoff {
   schema: "scce.discourse_planning_handoff.v2";
   stateId: string;
   activeTopicIds: string[];
@@ -526,7 +526,7 @@ export interface DiscoursePlanningHandoffV2 {
   expansionMass: number;
 }
 
-export interface DialogueCognitiveStateV2 {
+export interface DialogueCognitiveState {
   schema: "scce.dialogue_cognitive_state.v2";
   id: string;
   conversationId: string;
@@ -535,10 +535,10 @@ export interface DialogueCognitiveStateV2 {
   turnId: string;
   turnIndex: number;
   activeTopicIds: string[];
-  referents: DiscourseReferentV2[];
-  topics: DiscourseTopicV2[];
-  bindings: DiscourseBindingV2[];
-  interpretationAdjustments?: DiscourseInterpretationAdjustmentV2[];
+  referents: DiscourseReferent[];
+  topics: DiscourseTopic[];
+  bindings: DiscourseBinding[];
+  interpretationAdjustments?: DiscourseInterpretationAdjustment[];
   unresolvedMentionIds: string[];
   openSlotIds: string[];
   preferenceSnapshotIds: string[];
@@ -548,11 +548,11 @@ export interface DialogueCognitiveStateV2 {
   audit: JsonValue;
 }
 
-export interface DialogueContextEnvelopeV2 {
+export interface DialogueContextEnvelope {
   schema: "scce.dialogue_context_envelope.v2";
   stateId: string;
   observationId: string;
-  admittedBindings: DiscourseBindingV2[];
+  admittedBindings: DiscourseBinding[];
   provenanceBindingIds: string[];
   seedNodeIds: string[];
   claimIds: string[];
@@ -566,7 +566,7 @@ export interface DialogueContextEnvelopeV2 {
   audit: JsonValue;
 }
 
-export interface DiscourseResolverWeightsV2 {
+export interface DiscourseResolverWeights {
   recency: number;
   salience: number;
   semanticRoleFit: number;
@@ -581,8 +581,8 @@ export interface DiscourseResolverWeightsV2 {
   topicSwitchPenalty: number;
 }
 
-export interface DiscourseResolverConfigV2 {
-  weights: DiscourseResolverWeightsV2;
+export interface DiscourseResolverConfig {
+  weights: DiscourseResolverWeights;
   recencyLambda: number;
   admissionThreshold: number;
   runnerUpMargin: number;
@@ -598,32 +598,32 @@ export interface DiscourseResolverConfigV2 {
   maxHistoryDigests: number;
 }
 
-export type DiscourseResolverConfigPatchV2 = Partial<Omit<DiscourseResolverConfigV2, "weights">> & {
-  weights?: Partial<DiscourseResolverWeightsV2>;
+export type DiscourseResolverConfigPatch = Partial<Omit<DiscourseResolverConfig, "weights">> & {
+  weights?: Partial<DiscourseResolverWeights>;
 };
 
-export interface ResolveDiscourseStateV2Input {
-  observation: DiscourseTurnObservationV2;
-  previousState?: DialogueCognitiveStateV2;
-  referents?: readonly DiscourseReferentV2[];
-  topics?: readonly DiscourseTopicV2[];
-  routeSignals?: readonly DiscourseRouteSignalV2[];
-  provenanceBindings?: readonly DiscourseProvenanceBindingV2[];
-  interpretationAdjustments?: readonly DiscourseInterpretationAdjustmentV2[];
+export interface ResolveDiscourseStateInput {
+  observation: DiscourseTurnObservation;
+  previousState?: DialogueCognitiveState;
+  referents?: readonly DiscourseReferent[];
+  topics?: readonly DiscourseTopic[];
+  routeSignals?: readonly DiscourseRouteSignal[];
+  provenanceBindings?: readonly DiscourseProvenanceBinding[];
+  interpretationAdjustments?: readonly DiscourseInterpretationAdjustment[];
   /** The request's typed context before selection; widens adjustment matching only, never the observation. */
-  interpretationContext?: Pick<DiscoursePreselectionCandidateV2, "semanticRoleIds" | "requestedSlotIds" | "learnedFrameIds" | "scopeIds">;
-  config?: DiscourseResolverConfigPatchV2;
+  interpretationContext?: Pick<DiscoursePreselectionCandidate, "semanticRoleIds" | "requestedSlotIds" | "learnedFrameIds" | "scopeIds">;
+  config?: DiscourseResolverConfigPatch;
   hasher?: Hasher;
 }
 
-export interface DiscourseResolutionV2 {
+export interface DiscourseResolution {
   schema: "scce.discourse_resolution.v2";
-  state: DialogueCognitiveStateV2;
-  context: DialogueContextEnvelopeV2;
+  state: DialogueCognitiveState;
+  context: DialogueContextEnvelope;
   audit: JsonValue;
 }
 
-export const DEFAULT_DISCOURSE_RESOLVER_CONFIG_V2: Readonly<DiscourseResolverConfigV2> = {
+export const DEFAULT_DISCOURSE_RESOLVER_CONFIG: Readonly<DiscourseResolverConfig> = {
   weights: {
     recency: 0.68,
     salience: 0.72,
@@ -654,24 +654,24 @@ export const DEFAULT_DISCOURSE_RESOLVER_CONFIG_V2: Readonly<DiscourseResolverCon
 };
 
 /** Build the typed continuity receipt consumed by the production Mouth. */
-export function createDiscoursePlanningHandoffV2(input: {
-  state?: DialogueCognitiveStateV2;
+export function createDiscoursePlanningHandoff(input: {
+  state?: DialogueCognitiveState;
   dialogueDependence?: number;
   inferentialDepth?: number;
   detailDemand?: number;
-}): DiscoursePlanningHandoffV2 | undefined {
+}): DiscoursePlanningHandoff | undefined {
   const state = input.state;
   if (!state) return undefined;
   const activeTopicSet = new Set(state.activeTopicIds);
   const admittedBindings = state.bindings.filter(binding => binding.admitted);
   const admittedReferentIds = new Set(admittedBindings.map(binding => binding.referentId));
   const referents = state.referents.filter(referent => activeTopicSet.has(referent.topicId) || admittedReferentIds.has(referent.id));
-  const referentIds = canonicalStringSetV2(referents.map(referent => referent.id));
-  const claimIds = canonicalStringSetV2([
+  const referentIds = canonicalStringSet(referents.map(referent => referent.id));
+  const claimIds = canonicalStringSet([
     ...referents.flatMap(referent => referent.claimIds),
     ...admittedBindings.flatMap(binding => binding.provenanceBindings.flatMap(provenance => provenance.claimIds))
   ]);
-  const evidenceIds = canonicalStringSetV2([
+  const evidenceIds = canonicalStringSet([
     ...referents.flatMap(referent => referent.evidenceIds),
     ...admittedBindings.flatMap(binding => binding.provenanceBindings.flatMap(provenance => provenance.evidenceIds))
   ]);
@@ -695,24 +695,24 @@ export function createDiscoursePlanningHandoffV2(input: {
   return {
     schema: "scce.discourse_planning_handoff.v2",
     stateId: state.id,
-    activeTopicIds: canonicalStringSetV2(state.activeTopicIds),
+    activeTopicIds: canonicalStringSet(state.activeTopicIds),
     referentIds,
     claimIds,
     evidenceIds,
-    openSlotIds: canonicalStringSetV2(state.openSlotIds),
-    unresolvedMentionIds: canonicalStringSetV2(state.unresolvedMentionIds),
+    openSlotIds: canonicalStringSet(state.openSlotIds),
+    unresolvedMentionIds: canonicalStringSet(state.unresolvedMentionIds),
     continuityMass,
     expansionMass
   };
 }
 
-export function createDiscourseInterpretationAdjustmentV2(
-  input: Omit<DiscourseInterpretationAdjustmentV2, "schema" | "id">
-): DiscourseInterpretationAdjustmentV2 {
-  const content = discourseInterpretationAdjustmentContentV2(input);
+export function createDiscourseInterpretationAdjustment(
+  input: Omit<DiscourseInterpretationAdjustment, "schema" | "id">
+): DiscourseInterpretationAdjustment {
+  const content = discourseInterpretationAdjustmentContent(input);
   return {
     schema: "scce.discourse_interpretation_adjustment.v2",
-    id: `disc2.adjustment.${createHasher().digestHex(canonicalJsonV2(content)).slice(0, 32)}`,
+    id: `disc2.adjustment.${createHasher().digestHex(canonicalDiscourseJson(content)).slice(0, 32)}`,
     ...content
   };
 }
@@ -722,7 +722,7 @@ export function createDiscourseInterpretationAdjustmentV2(
  * They must remain stable when a dialogue state is validated with a caller's
  * state hasher.
  */
-export function isDiscourseInterpretationAdjustmentV2(value: unknown): value is DiscourseInterpretationAdjustmentV2 {
+export function isDiscourseInterpretationAdjustment(value: unknown): value is DiscourseInterpretationAdjustment {
   const item = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
   if (!item
     || item.schema !== "scce.discourse_interpretation_adjustment.v2"
@@ -743,7 +743,7 @@ export function isDiscourseInterpretationAdjustmentV2(value: unknown): value is 
     || !item.correctionIds.every(value => typeof value === "string")
     || typeof item.supportMass !== "number"
     || typeof item.contradictionMass !== "number") return false;
-  const canonical = createDiscourseInterpretationAdjustmentV2({
+  const canonical = createDiscourseInterpretationAdjustment({
     semanticRoleIds: item.semanticRoleIds as string[],
     requestedSlotIds: item.requestedSlotIds as string[],
     learnedFrameIds: item.learnedFrameIds as string[],
@@ -755,13 +755,13 @@ export function isDiscourseInterpretationAdjustmentV2(value: unknown): value is 
     correctionIds: item.correctionIds as string[]
   });
   return canonical.id === item.id
-    && canonicalStringSetV2(canonical.semanticRoleIds).length === canonical.semanticRoleIds.length
-    && canonicalStringSetV2(canonical.preferredReferentIds).length > 0
-    && canonicalStringSetV2(canonical.rejectedReferentIds).length > 0
-    && canonicalStringSetV2(canonical.correctionIds).length > 0;
+    && canonicalStringSet(canonical.semanticRoleIds).length === canonical.semanticRoleIds.length
+    && canonicalStringSet(canonical.preferredReferentIds).length > 0
+    && canonicalStringSet(canonical.rejectedReferentIds).length > 0
+    && canonicalStringSet(canonical.correctionIds).length > 0;
 }
 
-const DISCOURSE_V2_REASON_IDS = {
+const DISCOURSE_REASON_IDS = {
   admitted: "disc2.r.3d09c8a1",
   confidence: "disc2.r.99f31a60",
   margin: "disc2.r.c7a55e28",
@@ -774,107 +774,107 @@ const DISCOURSE_V2_REASON_IDS = {
   topicSwitch: "disc2.r.d92c3f06"
 } as const;
 
-const DISCOURSE_V2_CONFIDENCE_ID = "disc2.conf.81c7342a";
+const DISCOURSE_CONFIDENCE_ID = "disc2.conf.81c7342a";
 
-interface ScoredDiscourseCandidateV2 {
-  mention: DiscourseMentionV2;
-  referent: DiscourseReferentV2;
-  components: DiscourseBindingComponentsV2;
+interface ScoredDiscourseCandidate {
+  mention: DiscourseMention;
+  referent: DiscourseReferent;
+  components: DiscourseBindingComponents;
   rawScore: number;
   confidence: number;
   hardReasonIds: string[];
-  provenanceBindings: DiscourseProvenanceBindingV2[];
-  inheritedSlotBindings: DiscourseSlotBindingV2[];
+  provenanceBindings: DiscourseProvenanceBinding[];
+  inheritedSlotBindings: DiscourseSlotBinding[];
   interpretationAdjustmentIds: string[];
 }
 
-export function createDiscourseTurnObservationV2(
-  input: Omit<DiscourseTurnObservationV2, "schema" | "id">,
+export function createDiscourseTurnObservation(
+  input: Omit<DiscourseTurnObservation, "schema" | "id">,
   hasher: Hasher = createHasher()
-): DiscourseTurnObservationV2 {
-  const content = discourseTurnObservationContentV2(input);
+): DiscourseTurnObservation {
+  const content = discourseTurnObservationContent(input);
   return {
     schema: "scce.discourse_turn_observation.v2",
     // Derived by the function that exists for it rather than repeated here: two copies of an identity rule drift,
     // and an observation id that stops matching what derives it silently breaks every lookup keyed on it.
-    id: deriveDiscourseTurnObservationIdV2(content, hasher),
+    id: deriveDiscourseTurnObservationId(content, hasher),
     ...content
   };
 }
 
-export function deriveDiscourseTurnObservationIdV2(
-  observation: Omit<DiscourseTurnObservationV2, "schema" | "id"> | DiscourseTurnObservationV2,
+export function deriveDiscourseTurnObservationId(
+  observation: Omit<DiscourseTurnObservation, "schema" | "id"> | DiscourseTurnObservation,
   hasher: Hasher = createHasher()
 ): string {
-  return `disc2.observation.${hasher.digestHex(canonicalJsonV2(discourseTurnObservationContentV2(observation))).slice(0, 32)}`;
+  return `disc2.observation.${hasher.digestHex(canonicalDiscourseJson(discourseTurnObservationContent(observation))).slice(0, 32)}`;
 }
 
-export function createDiscourseProvenanceBindingV2(
-  input: Omit<DiscourseProvenanceBindingV2, "schema" | "id">,
+export function createDiscourseProvenanceBinding(
+  input: Omit<DiscourseProvenanceBinding, "schema" | "id">,
   hasher: Hasher = createHasher()
-): DiscourseProvenanceBindingV2 {
-  const content = discourseProvenanceBindingContentV2(input);
+): DiscourseProvenanceBinding {
+  const content = discourseProvenanceBindingContent(input);
   return {
     schema: "scce.discourse_provenance_binding.v2",
-    id: `disc2.provenance.${hasher.digestHex(canonicalJsonV2(content)).slice(0, 32)}`,
+    id: `disc2.provenance.${hasher.digestHex(canonicalDiscourseJson(content)).slice(0, 32)}`,
     ...content
   };
 }
 
-export function deriveDiscourseProvenanceBindingIdV2(
-  binding: Omit<DiscourseProvenanceBindingV2, "schema" | "id"> | DiscourseProvenanceBindingV2,
+export function deriveDiscourseProvenanceBindingId(
+  binding: Omit<DiscourseProvenanceBinding, "schema" | "id"> | DiscourseProvenanceBinding,
   hasher: Hasher = createHasher()
 ): string {
-  return `disc2.provenance.${hasher.digestHex(canonicalJsonV2(discourseProvenanceBindingContentV2(binding))).slice(0, 32)}`;
+  return `disc2.provenance.${hasher.digestHex(canonicalDiscourseJson(discourseProvenanceBindingContent(binding))).slice(0, 32)}`;
 }
 
-export function deriveDialogueCognitiveStateIdV2(
-  state: Omit<DialogueCognitiveStateV2, "schema" | "id" | "audit"> | DialogueCognitiveStateV2,
+export function deriveDialogueCognitiveStateId(
+  state: Omit<DialogueCognitiveState, "schema" | "id" | "audit"> | DialogueCognitiveState,
   hasher: Hasher = createHasher()
 ): string {
-  return `disc2.state.${hasher.digestHex(canonicalJsonV2(dialogueCognitiveStateContentV2(state))).slice(0, 32)}`;
+  return `disc2.state.${hasher.digestHex(canonicalDiscourseJson(dialogueCognitiveStateContent(state))).slice(0, 32)}`;
 }
 
-export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): DiscourseResolutionV2 {
+export function resolveDiscourseState(input: ResolveDiscourseStateInput): DiscourseResolution {
   const hasher = input.hasher ?? createHasher();
-  const config = normalizeDiscourseResolverConfigV2(input.config);
-  const observation = createDiscourseTurnObservationV2(input.observation, hasher);
+  const config = normalizeDiscourseResolverConfig(input.config);
+  const observation = createDiscourseTurnObservation(input.observation, hasher);
   const previousState = input.previousState?.conversationId === observation.conversationId
     && input.previousState.turnIndex < observation.turnIndex
-    && input.previousState.id === deriveDialogueCognitiveStateIdV2(input.previousState, hasher)
+    && input.previousState.id === deriveDialogueCognitiveStateId(input.previousState, hasher)
     ? input.previousState
     : undefined;
   const mergedReferents = mergeDiscourseRowsById(
-    (previousState?.referents ?? []).map(canonicalizeDiscourseReferentV2),
-    (input.referents ?? []).map(canonicalizeDiscourseReferentV2)
+    (previousState?.referents ?? []).map(canonicalizeDiscourseReferent),
+    (input.referents ?? []).map(canonicalizeDiscourseReferent)
   );
   const mergedTopics = mergeDiscourseRowsById(
-    (previousState?.topics ?? []).map(canonicalizeDiscourseTopicV2),
-    (input.topics ?? []).map(canonicalizeDiscourseTopicV2)
+    (previousState?.topics ?? []).map(canonicalizeDiscourseTopic),
+    (input.topics ?? []).map(canonicalizeDiscourseTopic)
   );
-  const repairedTopology = repairDiscourseTopologyV2(mergedReferents, mergedTopics);
+  const repairedTopology = repairDiscourseTopology(mergedReferents, mergedTopics);
   const referents = repairedTopology.referents;
   const topics = repairedTopology.topics;
   const routeSignals = discourseRouteSignalMap(input.routeSignals ?? []);
   const provenanceBindings = discourseProvenanceBindingMap(input.provenanceBindings ?? [], hasher);
-  const interpretationAdjustments = mergeDiscourseInterpretationAdjustmentsV2(
+  const interpretationAdjustments = mergeDiscourseInterpretationAdjustments(
     previousState?.interpretationAdjustments ?? [],
     input.interpretationAdjustments ?? []
   );
-  const priorActiveTopicIds = canonicalStringSetV2(previousState?.activeTopicIds ?? []);
+  const priorActiveTopicIds = canonicalStringSet(previousState?.activeTopicIds ?? []);
   const mentions = [...observation.mentions]
-    .sort(compareDiscourseMentionsV2);
-  const requestedSlotIds = canonicalStringSetV2([
+    .sort(compareDiscourseMentions);
+  const requestedSlotIds = canonicalStringSet([
     ...(previousState?.openSlotIds ?? []),
     ...observation.requestedSlotIds,
     ...mentions.flatMap(mention => mention.requestedSlotIds)
   ]);
-  const bindings: DiscourseBindingV2[] = [];
+  const bindings: DiscourseBinding[] = [];
   const unresolvedMentionIds: string[] = [];
 
   for (const mention of mentions) {
     const scoredCandidates = candidateReferentsForMention(mention, referents)
-      .map(referent => scoreDiscourseCandidateV2({
+      .map(referent => scoreDiscourseCandidate({
         mention,
         referent,
         observation,
@@ -887,7 +887,7 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
         hasher,
         config
       }))
-      .sort(compareScoredDiscourseCandidatesV2);
+      .sort(compareScoredDiscourseCandidates);
     const hardAdmissibleCandidates = scoredCandidates.filter(candidate => candidate.hardReasonIds.length === 0);
     const selected = hardAdmissibleCandidates[0] ?? scoredCandidates[0];
     if (!selected) {
@@ -904,10 +904,10 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     const runnerUp = runnerUpPool[0];
     const runnerUpMargin = clamp01(selected.confidence - (runnerUp?.confidence ?? 0));
     const reasonIds = [...selected.hardReasonIds];
-    if (selected.confidence < config.admissionThreshold) reasonIds.push(DISCOURSE_V2_REASON_IDS.confidence);
-    if (runnerUpMargin < config.runnerUpMargin) reasonIds.push(DISCOURSE_V2_REASON_IDS.margin);
+    if (selected.confidence < config.admissionThreshold) reasonIds.push(DISCOURSE_REASON_IDS.confidence);
+    if (runnerUpMargin < config.runnerUpMargin) reasonIds.push(DISCOURSE_REASON_IDS.margin);
     const admitted = reasonIds.length === 0;
-    if (admitted) reasonIds.push(DISCOURSE_V2_REASON_IDS.admitted);
+    if (admitted) reasonIds.push(DISCOURSE_REASON_IDS.admitted);
     else unresolvedMentionIds.push(mention.id);
     const alternatives = retainedCandidates
       .filter(candidate => candidate.referent.id !== selected.referent.id)
@@ -917,23 +917,23 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
         rawScore: candidate.rawScore,
         confidence: candidate.confidence,
         hardAdmissible: candidate.hardReasonIds.length === 0,
-        reasonIds: canonicalStringSetV2([
+        reasonIds: canonicalStringSet([
           ...candidate.hardReasonIds,
-          ...(candidate.confidence < config.admissionThreshold ? [DISCOURSE_V2_REASON_IDS.confidence] : [])
+          ...(candidate.confidence < config.admissionThreshold ? [DISCOURSE_REASON_IDS.confidence] : [])
         ])
       }));
-    const bindingContent: Omit<DiscourseBindingV2, "schema" | "id"> = {
+    const bindingContent: Omit<DiscourseBinding, "schema" | "id"> = {
       mentionId: mention.id,
       referentId: selected.referent.id,
       topicId: selected.referent.topicId,
       provenanceBindings: selected.provenanceBindings,
-      inheritedSlotBindings: canonicalizeDiscourseSlotBindingsV2(selected.inheritedSlotBindings),
+      inheritedSlotBindings: canonicalizeDiscourseSlotBindings(selected.inheritedSlotBindings),
       components: selected.components,
       rawScore: selected.rawScore,
       confidence: selected.confidence,
       runnerUpMargin,
       admitted,
-      reasonIds: canonicalStringSetV2(reasonIds),
+      reasonIds: canonicalStringSet(reasonIds),
       alternatives,
       ...(selected.interpretationAdjustmentIds.length
         ? { interpretationAdjustmentIds: selected.interpretationAdjustmentIds }
@@ -941,15 +941,15 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     };
     bindings.push({
       schema: "scce.discourse_binding.v2",
-      id: `disc2.binding.${hasher.digestHex(canonicalJsonV2({ observationId: observation.id, ...bindingContent })).slice(0, 32)}`,
+      id: `disc2.binding.${hasher.digestHex(canonicalDiscourseJson({ observationId: observation.id, ...bindingContent })).slice(0, 32)}`,
       ...bindingContent
     });
   }
 
   const admittedBindings = bindings.filter(binding => binding.admitted);
-  const refreshedReferents = refreshAdmittedReferentsV2(referents, admittedBindings, observation.turnIndex);
-  const refreshedTopics = refreshAdmittedTopicsV2(topics, refreshedReferents, admittedBindings, observation.turnIndex);
-  const activeTopicIds = selectedActiveTopicIdsV2({
+  const refreshedReferents = refreshAdmittedReferents(referents, admittedBindings, observation.turnIndex);
+  const refreshedTopics = refreshAdmittedTopics(topics, refreshedReferents, admittedBindings, observation.turnIndex);
+  const activeTopicIds = selectedActiveTopicIds({
     observation,
     admittedBindings,
     referents: refreshedReferents,
@@ -958,11 +958,11 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     maxActiveTopics: config.maxActiveTopics
   });
   const filledSlotIds = new Set(admittedBindings.flatMap(binding => (
-    binding.inheritedSlotBindings.filter(proofBearingDiscourseSlotBindingV2).map(slot => slot.slotId)
+    binding.inheritedSlotBindings.filter(proofBearingDiscourseSlotBinding).map(slot => slot.slotId)
   )));
   const openSlotIds = requestedSlotIds.filter(slotId => !filledSlotIds.has(slotId));
-  const preferenceSnapshotIds = canonicalStringSetV2(previousState?.preferenceSnapshotIds ?? []);
-  const correctionIds = canonicalStringSetV2([
+  const preferenceSnapshotIds = canonicalStringSet(previousState?.preferenceSnapshotIds ?? []);
+  const correctionIds = canonicalStringSet([
     ...(previousState?.correctionIds ?? []),
     ...interpretationAdjustments.flatMap(adjustment => adjustment.correctionIds)
   ]);
@@ -975,11 +975,11 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     || consideredReferentIds.has(referent.id)
     || activeTopicSet.has(referent.topicId));
   const retainedTopicIds = new Set(retainedReferents.map(referent => referent.topicId));
-  const retained = repairDiscourseTopologyV2(
+  const retained = repairDiscourseTopology(
     retainedReferents,
     refreshedTopics.filter(topic => retainedTopicIds.has(topic.id) || activeTopicSet.has(topic.id) || topic.lastTurnIndex >= windowStart)
   );
-  const canonicalUnresolvedMentionIds = canonicalStringSetV2(unresolvedMentionIds);
+  const canonicalUnresolvedMentionIds = canonicalStringSet(unresolvedMentionIds);
   const sessionId = observation.sessionId ?? previousState?.sessionId;
   const stateContent = {
     conversationId: observation.conversationId,
@@ -999,13 +999,13 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     historyDigestIds,
     queryConcatenationUsed: false as const
   };
-  const stateId = deriveDialogueCognitiveStateIdV2(stateContent, hasher);
-  const state: DialogueCognitiveStateV2 = {
+  const stateId = deriveDialogueCognitiveStateId(stateContent, hasher);
+  const state: DialogueCognitiveState = {
     schema: "scce.dialogue_cognitive_state.v2",
     id: stateId,
     ...stateContent,
     audit: toJsonValue({
-      confidenceId: DISCOURSE_V2_CONFIDENCE_ID,
+      confidenceId: DISCOURSE_CONFIDENCE_ID,
       observationId: observation.id,
       mentionCount: mentions.length,
       bindingCount: bindings.length,
@@ -1015,25 +1015,25 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     })
   };
   const admittedProvenanceBindings = admittedBindings.flatMap(binding => binding.provenanceBindings);
-  const context: DialogueContextEnvelopeV2 = {
+  const context: DialogueContextEnvelope = {
     schema: "scce.dialogue_context_envelope.v2",
     stateId,
     observationId: observation.id,
     admittedBindings,
-    provenanceBindingIds: canonicalStringSetV2(admittedProvenanceBindings.map(binding => binding.id)),
-    seedNodeIds: canonicalStringSetV2(admittedProvenanceBindings.flatMap(binding => binding.nodeIds)),
-    claimIds: canonicalStringSetV2(admittedProvenanceBindings.flatMap(binding => binding.claimIds)),
-    evidenceIds: canonicalStringSetV2(admittedProvenanceBindings.flatMap(binding => binding.evidenceIds)),
-    sourceVersionIds: canonicalStringSetV2(admittedProvenanceBindings.flatMap(binding => binding.sourceVersionIds)),
-    contradictionIds: canonicalStringSetV2(admittedProvenanceBindings.flatMap(binding => binding.contradictionIds)),
+    provenanceBindingIds: canonicalStringSet(admittedProvenanceBindings.map(binding => binding.id)),
+    seedNodeIds: canonicalStringSet(admittedProvenanceBindings.flatMap(binding => binding.nodeIds)),
+    claimIds: canonicalStringSet(admittedProvenanceBindings.flatMap(binding => binding.claimIds)),
+    evidenceIds: canonicalStringSet(admittedProvenanceBindings.flatMap(binding => binding.evidenceIds)),
+    sourceVersionIds: canonicalStringSet(admittedProvenanceBindings.flatMap(binding => binding.sourceVersionIds)),
+    contradictionIds: canonicalStringSet(admittedProvenanceBindings.flatMap(binding => binding.contradictionIds)),
     activeTopicIds,
     unresolvedMentionIds: state.unresolvedMentionIds,
     openSlotIds,
     queryConcatenationUsed: false,
     audit: toJsonValue({
-      confidenceId: DISCOURSE_V2_CONFIDENCE_ID,
+      confidenceId: DISCOURSE_CONFIDENCE_ID,
       bindingIds: admittedBindings.map(binding => binding.id),
-      provenanceBindingIds: canonicalStringSetV2(admittedProvenanceBindings.map(binding => binding.id)),
+      provenanceBindingIds: canonicalStringSet(admittedProvenanceBindings.map(binding => binding.id)),
       queryConcatenationUsed: false
     })
   };
@@ -1042,7 +1042,7 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
     state,
     context,
     audit: toJsonValue({
-      confidenceId: DISCOURSE_V2_CONFIDENCE_ID,
+      confidenceId: DISCOURSE_CONFIDENCE_ID,
       config,
       stateId,
       observationId: observation.id,
@@ -1051,8 +1051,8 @@ export function resolveDiscourseStateV2(input: ResolveDiscourseStateV2Input): Di
   };
 }
 
-function normalizeDiscourseResolverConfigV2(patch: DiscourseResolverConfigPatchV2 | undefined): DiscourseResolverConfigV2 {
-  const defaults = DEFAULT_DISCOURSE_RESOLVER_CONFIG_V2;
+function normalizeDiscourseResolverConfig(patch: DiscourseResolverConfigPatch | undefined): DiscourseResolverConfig {
+  const defaults = DEFAULT_DISCOURSE_RESOLVER_CONFIG;
   const boundedWeight = (value: number | undefined, fallback: number) => clamp01(finiteNumber(value, fallback));
   const boundedCount = (value: number | undefined, fallback: number, maximum: number) => Math.max(1, Math.min(maximum, Math.floor(finiteNumber(value, fallback))));
   return {
@@ -1086,29 +1086,29 @@ function normalizeDiscourseResolverConfigV2(patch: DiscourseResolverConfigPatchV
   };
 }
 
-function scoreDiscourseCandidateV2(input: {
-  mention: DiscourseMentionV2;
-  referent: DiscourseReferentV2;
-  observation: DiscourseTurnObservationV2;
+function scoreDiscourseCandidate(input: {
+  mention: DiscourseMention;
+  referent: DiscourseReferent;
+  observation: DiscourseTurnObservation;
   requestedSlotIds: readonly string[];
   priorActiveTopicIds: readonly string[];
-  signal?: DiscourseRouteSignalV2;
-  provenanceBindings: readonly DiscourseProvenanceBindingV2[];
-  interpretationAdjustments: readonly DiscourseInterpretationAdjustmentV2[];
-  interpretationContext?: ResolveDiscourseStateV2Input["interpretationContext"];
+  signal?: DiscourseRouteSignal;
+  provenanceBindings: readonly DiscourseProvenanceBinding[];
+  interpretationAdjustments: readonly DiscourseInterpretationAdjustment[];
+  interpretationContext?: ResolveDiscourseStateInput["interpretationContext"];
   hasher: Hasher;
-  config: DiscourseResolverConfigV2;
-}): ScoredDiscourseCandidateV2 {
+  config: DiscourseResolverConfig;
+}): ScoredDiscourseCandidate {
   const { mention, referent, observation, signal, config } = input;
-  const validProvenanceBindings = canonicalizeCandidateProvenanceBindingsV2({
+  const validProvenanceBindings = canonicalizeCandidateProvenanceBindings({
     bindings: input.provenanceBindings,
     observationId: observation.id,
     mentionId: mention.id,
     referent,
     hasher: input.hasher
   });
-  const contradictionCoherent = discourseContradictionCoherentV2(referent)
-    && sameCanonicalStringSetV2(
+  const contradictionCoherent = discourseContradictionCoherent(referent)
+    && sameCanonicalStringSet(
       validProvenanceBindings.flatMap(binding => binding.contradictionIds),
       referent.contradictionIds
     );
@@ -1118,9 +1118,9 @@ function scoreDiscourseCandidateV2(input: {
   const provedNodeIds = new Set(validProvenanceBindings.flatMap(binding => binding.nodeIds));
   const provedClaimIds = new Set(validProvenanceBindings.flatMap(binding => binding.claimIds));
   const provedEvidenceIds = new Set(validProvenanceBindings.flatMap(binding => binding.evidenceIds));
-  const inheritedSlotBindings = canonicalizeDiscourseSlotBindingsV2(
+  const inheritedSlotBindings = canonicalizeDiscourseSlotBindings(
     referent.slotBindings.filter(slot => requestedSlotIds.has(slot.slotId)
-      && proofBearingDiscourseSlotBindingV2(slot)
+      && proofBearingDiscourseSlotBinding(slot)
       && slot.nodeIds.every(id => provedNodeIds.has(id))
       && slot.claimIds.every(id => provedClaimIds.has(id))
       && slot.evidenceIds.every(id => provedEvidenceIds.has(id)))
@@ -1130,7 +1130,7 @@ function scoreDiscourseCandidateV2(input: {
     ? clamp01(filledSlotIds.size / requestedSlotIds.size)
     : config.neutralCompatibilityMass;
   const frameFit = setCompatibilityMass(
-    canonicalStringSetV2([...observation.learnedFrameIds, ...mention.learnedFrameIds]),
+    canonicalStringSet([...observation.learnedFrameIds, ...mention.learnedFrameIds]),
     referent.learnedFrameIds,
     config.neutralCompatibilityMass
   );
@@ -1138,7 +1138,7 @@ function scoreDiscourseCandidateV2(input: {
   const graphRouteCoherence = clamp01(signal?.graphRouteCoherence ?? 0);
   const temporalFitBase = temporalCompatibilityMass(observation.temporalScope, referent.temporalScope, config.neutralCompatibilityMass);
   const temporalFit = clamp01(signal?.temporalFit === undefined ? temporalFitBase : Math.min(temporalFitBase, clamp01(signal.temporalFit)));
-  const scopeFitBase = setRequiredScopeFit(canonicalStringSetV2([...observation.scopeIds, ...mention.scopeIds]), referent.scopeIds);
+  const scopeFitBase = setRequiredScopeFit(canonicalStringSet([...observation.scopeIds, ...mention.scopeIds]), referent.scopeIds);
   const scopeFit = clamp01(signal?.scopeFit === undefined ? scopeFitBase : Math.min(scopeFitBase, clamp01(signal.scopeFit)));
   const topicContinuityBase = observation.explicitAnchorNodeIds.length
     ? explicitAnchorFit
@@ -1151,19 +1151,19 @@ function scoreDiscourseCandidateV2(input: {
   const topicSwitchPenaltyBase = observation.explicitAnchorNodeIds.length && explicitAnchorFit === 0 ? 1 : 0;
   const topicSwitchPenalty = clamp01(Math.max(topicSwitchPenaltyBase, signal?.topicSwitchPressure ?? 0));
   const contradictionPenalty = clamp01(Math.max(referent.contradictionMass, signal?.contradictionPressure ?? 0));
-  const interpretationSelection = interpretationAdjustmentSelectionForTypedCandidateV2({
+  const interpretationSelection = interpretationAdjustmentSelectionForTypedCandidate({
     candidate: {
       referentId: referent.id,
-      semanticRoleIds: canonicalStringSetV2([...mention.semanticRoleIds, ...input.interpretationContext?.semanticRoleIds ?? []]),
-      requestedSlotIds: canonicalStringSetV2([...input.requestedSlotIds, ...mention.requestedSlotIds, ...input.interpretationContext?.requestedSlotIds ?? []]),
-      learnedFrameIds: canonicalStringSetV2([...observation.learnedFrameIds, ...mention.learnedFrameIds, ...input.interpretationContext?.learnedFrameIds ?? []]),
-      scopeIds: canonicalStringSetV2([...observation.scopeIds, ...mention.scopeIds, ...input.interpretationContext?.scopeIds ?? []]),
-      proofEvidenceIds: canonicalStringSetV2(validProvenanceBindings.flatMap(binding => binding.evidenceIds))
+      semanticRoleIds: canonicalStringSet([...mention.semanticRoleIds, ...input.interpretationContext?.semanticRoleIds ?? []]),
+      requestedSlotIds: canonicalStringSet([...input.requestedSlotIds, ...mention.requestedSlotIds, ...input.interpretationContext?.requestedSlotIds ?? []]),
+      learnedFrameIds: canonicalStringSet([...observation.learnedFrameIds, ...mention.learnedFrameIds, ...input.interpretationContext?.learnedFrameIds ?? []]),
+      scopeIds: canonicalStringSet([...observation.scopeIds, ...mention.scopeIds, ...input.interpretationContext?.scopeIds ?? []]),
+      proofEvidenceIds: canonicalStringSet(validProvenanceBindings.flatMap(binding => binding.evidenceIds))
     },
     adjustments: input.interpretationAdjustments
   });
   const interpretationDelta = interpretationSelection.delta;
-  const components: DiscourseBindingComponentsV2 = {
+  const components: DiscourseBindingComponents = {
     recency: clamp01(Math.exp(-config.recencyLambda * Math.max(0, observation.turnIndex - referent.lastMentionTurnIndex))),
     salience: clamp01(referent.salienceMass),
     semanticRoleFit: roleFit,
@@ -1197,13 +1197,13 @@ function scoreDiscourseCandidateV2(input: {
   const penaltyMass = boundedWeightedMean(penaltyRows);
   const rawScore = clamp01(positiveMass * (1 - penaltyMass) + interpretationDelta);
   const hardReasonIds: string[] = [];
-  if (!signal || graphRouteCoherence < config.minimumGraphRouteCoherence) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.graphRoute);
-  if (!validProvenanceBindings.length) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.proof);
-  if (!contradictionCoherent) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.contradictionCoherence);
-  if (contradictionPenalty > config.maximumContradictionMass) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.contradiction);
-  if (scopeFit < config.minimumScopeFit) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.scope);
-  if (temporalFit < config.minimumTemporalFit) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.temporal);
-  if (topicSwitchPenalty > config.maximumTopicSwitchPressure) hardReasonIds.push(DISCOURSE_V2_REASON_IDS.topicSwitch);
+  if (!signal || graphRouteCoherence < config.minimumGraphRouteCoherence) hardReasonIds.push(DISCOURSE_REASON_IDS.graphRoute);
+  if (!validProvenanceBindings.length) hardReasonIds.push(DISCOURSE_REASON_IDS.proof);
+  if (!contradictionCoherent) hardReasonIds.push(DISCOURSE_REASON_IDS.contradictionCoherence);
+  if (contradictionPenalty > config.maximumContradictionMass) hardReasonIds.push(DISCOURSE_REASON_IDS.contradiction);
+  if (scopeFit < config.minimumScopeFit) hardReasonIds.push(DISCOURSE_REASON_IDS.scope);
+  if (temporalFit < config.minimumTemporalFit) hardReasonIds.push(DISCOURSE_REASON_IDS.temporal);
+  if (topicSwitchPenalty > config.maximumTopicSwitchPressure) hardReasonIds.push(DISCOURSE_REASON_IDS.topicSwitch);
   return {
     mention,
     referent,
@@ -1217,10 +1217,10 @@ function scoreDiscourseCandidateV2(input: {
   };
 }
 
-function candidateReferentsForMention(mention: DiscourseMentionV2, referents: readonly DiscourseReferentV2[]): DiscourseReferentV2[] {
-  const explicitReferentIds = new Set(canonicalStringSetV2(mention.candidateReferentIds));
+function candidateReferentsForMention(mention: DiscourseMention, referents: readonly DiscourseReferent[]): DiscourseReferent[] {
+  const explicitReferentIds = new Set(canonicalStringSet(mention.candidateReferentIds));
   if (explicitReferentIds.size) return referents.filter(referent => explicitReferentIds.has(referent.id));
-  const candidateNodeIds = new Set(canonicalStringSetV2(mention.candidateNodeIds));
+  const candidateNodeIds = new Set(canonicalStringSet(mention.candidateNodeIds));
   if (candidateNodeIds.size) {
     const nodeMatched = referents.filter(referent => referent.nodeIds.some(nodeId => candidateNodeIds.has(nodeId)));
     if (nodeMatched.length) return nodeMatched;
@@ -1228,36 +1228,36 @@ function candidateReferentsForMention(mention: DiscourseMentionV2, referents: re
   return [...referents];
 }
 
-function selectedActiveTopicIdsV2(input: {
-  observation: DiscourseTurnObservationV2;
-  admittedBindings: readonly DiscourseBindingV2[];
-  referents: readonly DiscourseReferentV2[];
-  topics: readonly DiscourseTopicV2[];
+function selectedActiveTopicIds(input: {
+  observation: DiscourseTurnObservation;
+  admittedBindings: readonly DiscourseBinding[];
+  referents: readonly DiscourseReferent[];
+  topics: readonly DiscourseTopic[];
   priorActiveTopicIds: readonly string[];
   maxActiveTopics: number;
 }): string[] {
-  const explicitAnchorIds = new Set(canonicalStringSetV2(input.observation.explicitAnchorNodeIds));
+  const explicitAnchorIds = new Set(canonicalStringSet(input.observation.explicitAnchorNodeIds));
   const explicitTopicIds = explicitAnchorIds.size
-    ? canonicalStringSetV2([
+    ? canonicalStringSet([
       ...input.referents.filter(referent => referent.nodeIds.some(id => explicitAnchorIds.has(id))).map(referent => referent.topicId),
       ...input.topics.filter(topic => topic.anchorNodeIds.some(id => explicitAnchorIds.has(id))).map(topic => topic.id)
     ])
     : [];
-  const admittedTopicIds = canonicalStringSetV2(input.admittedBindings.map(binding => binding.topicId));
-  if (explicitAnchorIds.size) return prioritizedStringSetV2(admittedTopicIds, explicitTopicIds, input.maxActiveTopics);
-  return prioritizedStringSetV2(admittedTopicIds, input.priorActiveTopicIds, input.maxActiveTopics);
+  const admittedTopicIds = canonicalStringSet(input.admittedBindings.map(binding => binding.topicId));
+  if (explicitAnchorIds.size) return prioritizedStringSet(admittedTopicIds, explicitTopicIds, input.maxActiveTopics);
+  return prioritizedStringSet(admittedTopicIds, input.priorActiveTopicIds, input.maxActiveTopics);
 }
 
-function discourseRouteSignalMap(signals: readonly DiscourseRouteSignalV2[]): Map<string, DiscourseRouteSignalV2> {
-  const ordered = signals.map(canonicalizeDiscourseRouteSignalV2).sort((left, right) => {
-    const keyOrder = compareCodePointsV2(
+function discourseRouteSignalMap(signals: readonly DiscourseRouteSignal[]): Map<string, DiscourseRouteSignal> {
+  const ordered = signals.map(canonicalizeDiscourseRouteSignal).sort((left, right) => {
+    const keyOrder = compareCodePoints(
       discourseRouteSignalKey(left.mentionId, left.referentId),
       discourseRouteSignalKey(right.mentionId, right.referentId)
     );
     if (keyOrder !== 0) return keyOrder;
-    return compareCodePointsV2(canonicalJsonV2(left), canonicalJsonV2(right));
+    return compareCodePoints(canonicalDiscourseJson(left), canonicalDiscourseJson(right));
   });
-  const out = new Map<string, DiscourseRouteSignalV2>();
+  const out = new Map<string, DiscourseRouteSignal>();
   for (const signal of ordered) {
     const key = discourseRouteSignalKey(signal.mentionId, signal.referentId);
     if (!out.has(key)) out.set(key, signal);
@@ -1266,87 +1266,87 @@ function discourseRouteSignalMap(signals: readonly DiscourseRouteSignalV2[]): Ma
 }
 
 function discourseProvenanceBindingMap(
-  bindings: readonly DiscourseProvenanceBindingV2[],
+  bindings: readonly DiscourseProvenanceBinding[],
   hasher: Hasher
-): Map<string, DiscourseProvenanceBindingV2[]> {
-  const out = new Map<string, DiscourseProvenanceBindingV2[]>();
+): Map<string, DiscourseProvenanceBinding[]> {
+  const out = new Map<string, DiscourseProvenanceBinding[]>();
   for (const binding of bindings) {
     if (binding.schema !== "scce.discourse_provenance_binding.v2") continue;
-    const canonical = createDiscourseProvenanceBindingV2(binding, hasher);
+    const canonical = createDiscourseProvenanceBinding(binding, hasher);
     if (canonical.id !== binding.id) continue;
     const key = discourseRouteSignalKey(canonical.mentionId, canonical.referentId);
     const rows = out.get(key) ?? [];
     if (!rows.some(row => row.id === canonical.id)) rows.push(canonical);
-    out.set(key, rows.sort((left, right) => compareCodePointsV2(left.id, right.id)));
+    out.set(key, rows.sort((left, right) => compareCodePoints(left.id, right.id)));
   }
   return out;
 }
 
-function canonicalizeCandidateProvenanceBindingsV2(input: {
-  bindings: readonly DiscourseProvenanceBindingV2[];
+function canonicalizeCandidateProvenanceBindings(input: {
+  bindings: readonly DiscourseProvenanceBinding[];
   observationId: string;
   mentionId: string;
-  referent: DiscourseReferentV2;
+  referent: DiscourseReferent;
   hasher: Hasher;
-}): DiscourseProvenanceBindingV2[] {
-  const byId = new Map<string, DiscourseProvenanceBindingV2>();
+}): DiscourseProvenanceBinding[] {
+  const byId = new Map<string, DiscourseProvenanceBinding>();
   for (const binding of input.bindings) {
-    const canonical = createDiscourseProvenanceBindingV2(binding, input.hasher);
+    const canonical = createDiscourseProvenanceBinding(binding, input.hasher);
     if (canonical.id !== binding.id
       || canonical.observationId !== input.observationId
       || canonical.mentionId !== input.mentionId
       || canonical.referentId !== input.referent.id
-      || !isDiscourseProvenanceBindingForReferentV2(canonical, input.referent, input.hasher)) continue;
+      || !isDiscourseProvenanceBindingForReferent(canonical, input.referent, input.hasher)) continue;
     byId.set(canonical.id, canonical);
   }
-  return [...byId.values()].sort((left, right) => compareCodePointsV2(left.id, right.id));
+  return [...byId.values()].sort((left, right) => compareCodePoints(left.id, right.id));
 }
 
-export function isDiscourseProvenanceBindingForReferentV2(
-  binding: DiscourseProvenanceBindingV2,
-  referent: DiscourseReferentV2,
+export function isDiscourseProvenanceBindingForReferent(
+  binding: DiscourseProvenanceBinding,
+  referent: DiscourseReferent,
   hasher: Hasher = createHasher()
 ): boolean {
   if (binding.schema !== "scce.discourse_provenance_binding.v2"
-    || binding.id !== deriveDiscourseProvenanceBindingIdV2(binding, hasher)
+    || binding.id !== deriveDiscourseProvenanceBindingId(binding, hasher)
     || !binding.observationId.trim()
     || !binding.mentionId.trim()
     || !binding.referentId.trim()
     || !binding.routeId.trim()
     || binding.referentId !== referent.id) return false;
-  const allowedNodeIds = canonicalStringSetV2([
+  const allowedNodeIds = canonicalStringSet([
     ...referent.nodeIds,
     ...referent.slotBindings.flatMap(slot => slot.nodeIds)
   ]);
-  const allowedClaimIds = canonicalStringSetV2([
+  const allowedClaimIds = canonicalStringSet([
     ...referent.claimIds,
     ...referent.slotBindings.flatMap(slot => slot.claimIds)
   ]);
-  const allowedEvidenceIds = canonicalStringSetV2([
+  const allowedEvidenceIds = canonicalStringSet([
     ...referent.evidenceIds,
     ...referent.slotBindings.flatMap(slot => slot.evidenceIds)
   ]);
   return binding.evidenceIds.length > 0
     && binding.sourceVersionIds.length > 0
     && binding.nodeIds.length + binding.claimIds.length > 0
-    && isSubsetV2(binding.nodeIds, allowedNodeIds)
-    && isSubsetV2(binding.claimIds, allowedClaimIds)
-    && isSubsetV2(binding.evidenceIds, allowedEvidenceIds)
-    && isSubsetV2(binding.sourceVersionIds, referent.sourceVersionIds)
-    && isSubsetV2(binding.contradictionIds, referent.contradictionIds);
+    && isSubset(binding.nodeIds, allowedNodeIds)
+    && isSubset(binding.claimIds, allowedClaimIds)
+    && isSubset(binding.evidenceIds, allowedEvidenceIds)
+    && isSubset(binding.sourceVersionIds, referent.sourceVersionIds)
+    && isSubset(binding.contradictionIds, referent.contradictionIds);
 }
 
 function discourseRouteSignalKey(mentionId: string, referentId: string): string {
   return `${mentionId}\u001f${referentId}`;
 }
 
-function compareScoredDiscourseCandidatesV2(left: ScoredDiscourseCandidateV2, right: ScoredDiscourseCandidateV2): number {
-  return right.confidence - left.confidence || right.rawScore - left.rawScore || compareCodePointsV2(left.referent.id, right.referent.id);
+function compareScoredDiscourseCandidates(left: ScoredDiscourseCandidate, right: ScoredDiscourseCandidate): number {
+  return right.confidence - left.confidence || right.rawScore - left.rawScore || compareCodePoints(left.referent.id, right.referent.id);
 }
 
 function setCompatibilityMass(left: readonly string[], right: readonly string[], neutral: number): number {
-  const leftSet = new Set(canonicalStringSetV2(left));
-  const rightSet = new Set(canonicalStringSetV2(right));
+  const leftSet = new Set(canonicalStringSet(left));
+  const rightSet = new Set(canonicalStringSet(right));
   if (!leftSet.size && !rightSet.size) return neutral;
   if (!leftSet.size || !rightSet.size) return 0;
   let intersection = 0;
@@ -1355,8 +1355,8 @@ function setCompatibilityMass(left: readonly string[], right: readonly string[],
 }
 
 function setIntersectionMass(left: readonly string[], right: readonly string[]): number {
-  const leftSet = new Set(canonicalStringSetV2(left));
-  const rightSet = new Set(canonicalStringSetV2(right));
+  const leftSet = new Set(canonicalStringSet(left));
+  const rightSet = new Set(canonicalStringSet(right));
   if (!leftSet.size || !rightSet.size) return 0;
   let intersection = 0;
   for (const value of leftSet) if (rightSet.has(value)) intersection++;
@@ -1364,8 +1364,8 @@ function setIntersectionMass(left: readonly string[], right: readonly string[]):
 }
 
 function setRequiredScopeFit(required: readonly string[], available: readonly string[]): number {
-  const requiredSet = new Set(canonicalStringSetV2(required));
-  const availableSet = new Set(canonicalStringSetV2(available));
+  const requiredSet = new Set(canonicalStringSet(required));
+  const availableSet = new Set(canonicalStringSet(available));
   if (!requiredSet.size) return 1;
   if (!availableSet.size) return 0;
   let intersection = 0;
@@ -1373,24 +1373,24 @@ function setRequiredScopeFit(required: readonly string[], available: readonly st
   return clamp01(intersection / requiredSet.size);
 }
 
-function isSubsetV2(values: readonly string[], allowed: readonly string[]): boolean {
-  const allowedSet = new Set(canonicalStringSetV2(allowed));
-  return canonicalStringSetV2(values).every(value => allowedSet.has(value));
+function isSubset(values: readonly string[], allowed: readonly string[]): boolean {
+  const allowedSet = new Set(canonicalStringSet(allowed));
+  return canonicalStringSet(values).every(value => allowedSet.has(value));
 }
 
-function sameCanonicalStringSetV2(left: readonly string[], right: readonly string[]): boolean {
-  const canonicalLeft = canonicalStringSetV2(left);
-  const canonicalRight = canonicalStringSetV2(right);
+function sameCanonicalStringSet(left: readonly string[], right: readonly string[]): boolean {
+  const canonicalLeft = canonicalStringSet(left);
+  const canonicalRight = canonicalStringSet(right);
   return canonicalLeft.length === canonicalRight.length
     && canonicalLeft.every((value, index) => value === canonicalRight[index]);
 }
 
-function discourseContradictionCoherentV2(referent: DiscourseReferentV2): boolean {
-  const contradictionCount = canonicalStringSetV2(referent.contradictionIds).length;
+function discourseContradictionCoherent(referent: DiscourseReferent): boolean {
+  const contradictionCount = canonicalStringSet(referent.contradictionIds).length;
   return contradictionCount === 0 ? referent.contradictionMass === 0 : referent.contradictionMass > 0;
 }
 
-function temporalCompatibilityMass(left: DiscourseTemporalIntervalV2 | undefined, right: DiscourseTemporalIntervalV2 | undefined, neutral: number): number {
+function temporalCompatibilityMass(left: DiscourseTemporalInterval | undefined, right: DiscourseTemporalInterval | undefined, neutral: number): number {
   if (!left || !right) return neutral;
   const leftEnd = Number.isFinite(left.validTo) ? left.validTo! : Number.POSITIVE_INFINITY;
   const rightEnd = Number.isFinite(right.validTo) ? right.validTo! : Number.POSITIVE_INFINITY;
@@ -1413,37 +1413,37 @@ function finiteNumber(value: number | undefined, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
-function proofBearingDiscourseSlotBindingV2(binding: DiscourseSlotBindingV2): boolean {
-  return canonicalStringSetV2(binding.evidenceIds).length > 0
-    && canonicalStringSetV2([...binding.nodeIds, ...binding.claimIds]).length > 0;
+function proofBearingDiscourseSlotBinding(binding: DiscourseSlotBinding): boolean {
+  return canonicalStringSet(binding.evidenceIds).length > 0
+    && canonicalStringSet([...binding.nodeIds, ...binding.claimIds]).length > 0;
 }
 
-function canonicalizeDiscourseSlotBindingV2(binding: DiscourseSlotBindingV2): DiscourseSlotBindingV2 {
+function canonicalizeDiscourseSlotBinding(binding: DiscourseSlotBinding): DiscourseSlotBinding {
   return {
     slotId: binding.slotId.trim(),
-    nodeIds: canonicalStringSetV2(binding.nodeIds),
-    claimIds: canonicalStringSetV2(binding.claimIds),
-    evidenceIds: canonicalStringSetV2(binding.evidenceIds)
+    nodeIds: canonicalStringSet(binding.nodeIds),
+    claimIds: canonicalStringSet(binding.claimIds),
+    evidenceIds: canonicalStringSet(binding.evidenceIds)
   };
 }
 
-function canonicalizeDiscourseSlotBindingsV2(bindings: readonly DiscourseSlotBindingV2[]): DiscourseSlotBindingV2[] {
-  const byContent = new Map<string, DiscourseSlotBindingV2>();
-  for (const binding of bindings.map(canonicalizeDiscourseSlotBindingV2)) {
-    const key = canonicalJsonV2(binding);
+function canonicalizeDiscourseSlotBindings(bindings: readonly DiscourseSlotBinding[]): DiscourseSlotBinding[] {
+  const byContent = new Map<string, DiscourseSlotBinding>();
+  for (const binding of bindings.map(canonicalizeDiscourseSlotBinding)) {
+    const key = canonicalDiscourseJson(binding);
     if (!byContent.has(key)) byContent.set(key, binding);
   }
   return [...byContent.values()].sort((left, right) => (
-    compareCodePointsV2(left.slotId, right.slotId)
-    || compareCodePointsV2(canonicalJsonV2(left), canonicalJsonV2(right))
+    compareCodePoints(left.slotId, right.slotId)
+    || compareCodePoints(canonicalDiscourseJson(left), canonicalDiscourseJson(right))
   ));
 }
 
-function discourseTurnObservationContentV2(
-  observation: Omit<DiscourseTurnObservationV2, "schema" | "id"> | DiscourseTurnObservationV2
-): Omit<DiscourseTurnObservationV2, "schema" | "id"> {
-  const mentions = observation.mentions.map(canonicalizeDiscourseMentionV2).sort((left, right) => (
-    compareDiscourseMentionsV2(left, right)
+function discourseTurnObservationContent(
+  observation: Omit<DiscourseTurnObservation, "schema" | "id"> | DiscourseTurnObservation
+): Omit<DiscourseTurnObservation, "schema" | "id"> {
+  const mentions = observation.mentions.map(canonicalizeDiscourseMention).sort((left, right) => (
+    compareDiscourseMentions(left, right)
   ));
   const sessionId = observation.sessionId?.trim();
   const languageProfileId = observation.languageProfileId?.trim();
@@ -1457,16 +1457,16 @@ function discourseTurnObservationContentV2(
     surfaceHash: observation.surfaceHash.trim(),
     ...(languageProfileId ? { languageProfileId } : {}),
     ...(scriptProfileId ? { scriptProfileId } : {}),
-    learnedFrameIds: canonicalStringSetV2(observation.learnedFrameIds),
-    requestedSlotIds: canonicalStringSetV2(observation.requestedSlotIds),
-    explicitAnchorNodeIds: canonicalStringSetV2(observation.explicitAnchorNodeIds),
-    scopeIds: canonicalStringSetV2(observation.scopeIds),
-    ...(observation.temporalScope ? { temporalScope: canonicalizeDiscourseTemporalIntervalV2(observation.temporalScope) } : {}),
+    learnedFrameIds: canonicalStringSet(observation.learnedFrameIds),
+    requestedSlotIds: canonicalStringSet(observation.requestedSlotIds),
+    explicitAnchorNodeIds: canonicalStringSet(observation.explicitAnchorNodeIds),
+    scopeIds: canonicalStringSet(observation.scopeIds),
+    ...(observation.temporalScope ? { temporalScope: canonicalizeDiscourseTemporalInterval(observation.temporalScope) } : {}),
     mentions
   };
 }
 
-function canonicalizeDiscourseMentionV2(mention: DiscourseMentionV2): DiscourseMentionV2 {
+function canonicalizeDiscourseMention(mention: DiscourseMention): DiscourseMention {
   const span = mention.span
     ? (() => {
       const start = Math.max(0, Math.floor(finiteNumber(mention.span?.start, 0)));
@@ -1474,7 +1474,7 @@ function canonicalizeDiscourseMentionV2(mention: DiscourseMentionV2): DiscourseM
       return { start, end };
     })()
     : undefined;
-  const sourceIdentityIds = canonicalStringSetV2(mention.sourceIdentityIds ?? []);
+  const sourceIdentityIds = canonicalStringSet(mention.sourceIdentityIds ?? []);
   if (!span && !sourceIdentityIds.length) throw new Error("discourse mention requires a real span or source identity");
   return {
     schema: "scce.discourse_mention.v2",
@@ -1483,42 +1483,42 @@ function canonicalizeDiscourseMentionV2(mention: DiscourseMentionV2): DiscourseM
     ...(sourceIdentityIds.length ? { sourceIdentityIds } : {}),
     kindId: mention.kindId.trim(),
     surfaceHash: mention.surfaceHash.trim(),
-    semanticRoleIds: canonicalStringSetV2(mention.semanticRoleIds),
-    requestedSlotIds: canonicalStringSetV2(mention.requestedSlotIds),
-    learnedFrameIds: canonicalStringSetV2(mention.learnedFrameIds),
-    candidateNodeIds: canonicalStringSetV2(mention.candidateNodeIds),
-    candidateReferentIds: canonicalStringSetV2(mention.candidateReferentIds),
-    scopeIds: canonicalStringSetV2(mention.scopeIds)
+    semanticRoleIds: canonicalStringSet(mention.semanticRoleIds),
+    requestedSlotIds: canonicalStringSet(mention.requestedSlotIds),
+    learnedFrameIds: canonicalStringSet(mention.learnedFrameIds),
+    candidateNodeIds: canonicalStringSet(mention.candidateNodeIds),
+    candidateReferentIds: canonicalStringSet(mention.candidateReferentIds),
+    scopeIds: canonicalStringSet(mention.scopeIds)
   };
 }
 
-function compareDiscourseMentionsV2(left: DiscourseMentionV2, right: DiscourseMentionV2): number {
+function compareDiscourseMentions(left: DiscourseMention, right: DiscourseMention): number {
   const leftStart = left.span?.start ?? Number.MAX_SAFE_INTEGER;
   const rightStart = right.span?.start ?? Number.MAX_SAFE_INTEGER;
   const leftEnd = left.span?.end ?? Number.MAX_SAFE_INTEGER;
   const rightEnd = right.span?.end ?? Number.MAX_SAFE_INTEGER;
-  return leftStart - rightStart || leftEnd - rightEnd || compareCodePointsV2(left.id, right.id);
+  return leftStart - rightStart || leftEnd - rightEnd || compareCodePoints(left.id, right.id);
 }
 
-function discourseProvenanceBindingContentV2(
-  binding: Omit<DiscourseProvenanceBindingV2, "schema" | "id"> | DiscourseProvenanceBindingV2
-): Omit<DiscourseProvenanceBindingV2, "schema" | "id"> {
+function discourseProvenanceBindingContent(
+  binding: Omit<DiscourseProvenanceBinding, "schema" | "id"> | DiscourseProvenanceBinding
+): Omit<DiscourseProvenanceBinding, "schema" | "id"> {
   return {
     observationId: binding.observationId.trim(),
     mentionId: binding.mentionId.trim(),
     referentId: binding.referentId.trim(),
     routeId: binding.routeId.trim(),
-    nodeIds: canonicalStringSetV2(binding.nodeIds),
-    claimIds: canonicalStringSetV2(binding.claimIds),
-    evidenceIds: canonicalStringSetV2(binding.evidenceIds),
-    sourceVersionIds: canonicalStringSetV2(binding.sourceVersionIds),
-    contradictionIds: canonicalStringSetV2(binding.contradictionIds)
+    nodeIds: canonicalStringSet(binding.nodeIds),
+    claimIds: canonicalStringSet(binding.claimIds),
+    evidenceIds: canonicalStringSet(binding.evidenceIds),
+    sourceVersionIds: canonicalStringSet(binding.sourceVersionIds),
+    contradictionIds: canonicalStringSet(binding.contradictionIds)
   };
 }
 
-function dialogueCognitiveStateContentV2(
-  state: Omit<DialogueCognitiveStateV2, "schema" | "id" | "audit"> | DialogueCognitiveStateV2
-): Omit<DialogueCognitiveStateV2, "schema" | "id" | "audit"> {
+function dialogueCognitiveStateContent(
+  state: Omit<DialogueCognitiveState, "schema" | "id" | "audit"> | DialogueCognitiveState
+): Omit<DialogueCognitiveState, "schema" | "id" | "audit"> {
   return {
     conversationId: state.conversationId,
     ...(state.sessionId ? { sessionId: state.sessionId } : {}),
@@ -1539,7 +1539,7 @@ function dialogueCognitiveStateContentV2(
   };
 }
 
-function canonicalizeDiscourseReferentV2(referent: DiscourseReferentV2): DiscourseReferentV2 {
+function canonicalizeDiscourseReferent(referent: DiscourseReferent): DiscourseReferent {
   return {
     schema: "scce.discourse_referent.v2",
     id: referent.id.trim(),
@@ -1547,17 +1547,17 @@ function canonicalizeDiscourseReferentV2(referent: DiscourseReferentV2): Discour
     introducedTurnId: referent.introducedTurnId.trim(),
     introducedTurnIndex: Math.floor(finiteNumber(referent.introducedTurnIndex, 0)),
     lastMentionTurnIndex: Math.floor(finiteNumber(referent.lastMentionTurnIndex, 0)),
-    nodeIds: canonicalStringSetV2(referent.nodeIds),
-    claimIds: canonicalStringSetV2(referent.claimIds),
-    relationIds: canonicalStringSetV2(referent.relationIds),
-    evidenceIds: canonicalStringSetV2(referent.evidenceIds),
-    sourceVersionIds: canonicalStringSetV2(referent.sourceVersionIds),
-    contradictionIds: canonicalStringSetV2(referent.contradictionIds),
-    semanticRoleIds: canonicalStringSetV2(referent.semanticRoleIds),
-    learnedFrameIds: canonicalStringSetV2(referent.learnedFrameIds),
-    scopeIds: canonicalStringSetV2(referent.scopeIds),
-    ...(referent.temporalScope ? { temporalScope: canonicalizeDiscourseTemporalIntervalV2(referent.temporalScope) } : {}),
-    slotBindings: canonicalizeDiscourseSlotBindingsV2(referent.slotBindings),
+    nodeIds: canonicalStringSet(referent.nodeIds),
+    claimIds: canonicalStringSet(referent.claimIds),
+    relationIds: canonicalStringSet(referent.relationIds),
+    evidenceIds: canonicalStringSet(referent.evidenceIds),
+    sourceVersionIds: canonicalStringSet(referent.sourceVersionIds),
+    contradictionIds: canonicalStringSet(referent.contradictionIds),
+    semanticRoleIds: canonicalStringSet(referent.semanticRoleIds),
+    learnedFrameIds: canonicalStringSet(referent.learnedFrameIds),
+    scopeIds: canonicalStringSet(referent.scopeIds),
+    ...(referent.temporalScope ? { temporalScope: canonicalizeDiscourseTemporalInterval(referent.temporalScope) } : {}),
+    slotBindings: canonicalizeDiscourseSlotBindings(referent.slotBindings),
     salienceMass: clamp01(finiteNumber(referent.salienceMass, 0)),
     evidenceSupportMass: clamp01(finiteNumber(referent.evidenceSupportMass, 0)),
     contradictionMass: clamp01(finiteNumber(referent.contradictionMass, 0)),
@@ -1565,80 +1565,80 @@ function canonicalizeDiscourseReferentV2(referent: DiscourseReferentV2): Discour
   };
 }
 
-function canonicalizeDiscourseTopicV2(topic: DiscourseTopicV2): DiscourseTopicV2 {
+function canonicalizeDiscourseTopic(topic: DiscourseTopic): DiscourseTopic {
   return {
     schema: "scce.discourse_topic.v2",
     id: topic.id.trim(),
     statusId: topic.statusId.trim(),
-    anchorNodeIds: canonicalStringSetV2(topic.anchorNodeIds),
-    referentIds: canonicalStringSetV2(topic.referentIds),
-    claimIds: canonicalStringSetV2(topic.claimIds),
-    evidenceIds: canonicalStringSetV2(topic.evidenceIds),
+    anchorNodeIds: canonicalStringSet(topic.anchorNodeIds),
+    referentIds: canonicalStringSet(topic.referentIds),
+    claimIds: canonicalStringSet(topic.claimIds),
+    evidenceIds: canonicalStringSet(topic.evidenceIds),
     ...(topic.parentTopicId ? { parentTopicId: topic.parentTopicId.trim() } : {}),
-    supersedesTopicIds: canonicalStringSetV2(topic.supersedesTopicIds),
+    supersedesTopicIds: canonicalStringSet(topic.supersedesTopicIds),
     salienceMass: clamp01(finiteNumber(topic.salienceMass, 0)),
     lastTurnIndex: Math.floor(finiteNumber(topic.lastTurnIndex, 0))
   };
 }
 
-function canonicalizeDiscourseTemporalIntervalV2(interval: DiscourseTemporalIntervalV2): DiscourseTemporalIntervalV2 {
+function canonicalizeDiscourseTemporalInterval(interval: DiscourseTemporalInterval): DiscourseTemporalInterval {
   return {
     validFrom: finiteNumber(interval.validFrom, 0),
     ...(interval.validTo !== undefined ? { validTo: finiteNumber(interval.validTo, interval.validFrom) } : {})
   };
 }
 
-function mergeDiscourseInterpretationAdjustmentsV2(
-  previous: readonly DiscourseInterpretationAdjustmentV2[],
-  incoming: readonly DiscourseInterpretationAdjustmentV2[]
-): DiscourseInterpretationAdjustmentV2[] {
-  const byId = new Map<string, DiscourseInterpretationAdjustmentV2>();
+function mergeDiscourseInterpretationAdjustments(
+  previous: readonly DiscourseInterpretationAdjustment[],
+  incoming: readonly DiscourseInterpretationAdjustment[]
+): DiscourseInterpretationAdjustment[] {
+  const byId = new Map<string, DiscourseInterpretationAdjustment>();
   for (const adjustment of previous) {
-    if (!isDiscourseInterpretationAdjustmentV2(adjustment)) continue;
-    byId.set(adjustment.id, canonicalizeDiscourseInterpretationAdjustmentV2(adjustment));
+    if (!isDiscourseInterpretationAdjustment(adjustment)) continue;
+    byId.set(adjustment.id, canonicalizeDiscourseInterpretationAdjustment(adjustment));
   }
   // Incoming observations are newer than the previous state.  Delete before
   // setting so a repeated adjustment is refreshed to the newest position.
   for (const adjustment of incoming) {
-    if (!isDiscourseInterpretationAdjustmentV2(adjustment)) continue;
-    const canonical = canonicalizeDiscourseInterpretationAdjustmentV2(adjustment);
+    if (!isDiscourseInterpretationAdjustment(adjustment)) continue;
+    const canonical = canonicalizeDiscourseInterpretationAdjustment(adjustment);
     byId.delete(canonical.id);
     byId.set(canonical.id, canonical);
   }
   return [...byId.values()].slice(-128);
 }
 
-function canonicalizeDiscourseInterpretationAdjustmentV2(
-  adjustment: DiscourseInterpretationAdjustmentV2
-): DiscourseInterpretationAdjustmentV2 {
+function canonicalizeDiscourseInterpretationAdjustment(
+  adjustment: DiscourseInterpretationAdjustment
+): DiscourseInterpretationAdjustment {
   return {
     schema: "scce.discourse_interpretation_adjustment.v2",
     id: adjustment.id.trim(),
-    semanticRoleIds: canonicalStringSetV2(adjustment.semanticRoleIds),
-    requestedSlotIds: canonicalStringSetV2(adjustment.requestedSlotIds),
-    learnedFrameIds: canonicalStringSetV2(adjustment.learnedFrameIds),
-    scopeIds: canonicalStringSetV2(adjustment.scopeIds),
-    rejectedReferentIds: canonicalStringSetV2(adjustment.rejectedReferentIds),
-    preferredReferentIds: canonicalStringSetV2(adjustment.preferredReferentIds),
+    semanticRoleIds: canonicalStringSet(adjustment.semanticRoleIds),
+    requestedSlotIds: canonicalStringSet(adjustment.requestedSlotIds),
+    learnedFrameIds: canonicalStringSet(adjustment.learnedFrameIds),
+    scopeIds: canonicalStringSet(adjustment.scopeIds),
+    rejectedReferentIds: canonicalStringSet(adjustment.rejectedReferentIds),
+    preferredReferentIds: canonicalStringSet(adjustment.preferredReferentIds),
     supportMass: clamp01(finiteNumber(adjustment.supportMass, 0)),
     contradictionMass: clamp01(finiteNumber(adjustment.contradictionMass, 0)),
-    correctionIds: canonicalStringSetV2(adjustment.correctionIds)
+    correctionIds: canonicalStringSet(adjustment.correctionIds)
   };
 }
 
-function discourseInterpretationAdjustmentContentV2(
-  adjustment: Omit<DiscourseInterpretationAdjustmentV2, "schema" | "id"> | DiscourseInterpretationAdjustmentV2
-): Omit<DiscourseInterpretationAdjustmentV2, "schema" | "id"> {
+function discourseInterpretationAdjustmentContent(
+  adjustment: Omit<DiscourseInterpretationAdjustment, "schema" | "id"> | DiscourseInterpretationAdjustment
+): Omit<DiscourseInterpretationAdjustment, "schema" | "id"> {
   return {
-    semanticRoleIds: canonicalStringSetV2(adjustment.semanticRoleIds),
-    requestedSlotIds: canonicalStringSetV2(adjustment.requestedSlotIds),
-    learnedFrameIds: canonicalStringSetV2(adjustment.learnedFrameIds),
-    scopeIds: canonicalStringSetV2(adjustment.scopeIds),
-    rejectedReferentIds: canonicalStringSetV2(adjustment.rejectedReferentIds),
-    preferredReferentIds: canonicalStringSetV2(adjustment.preferredReferentIds),
+    semanticRoleIds: canonicalStringSet(adjustment.semanticRoleIds),
+    requestedSlotIds: canonicalStringSet(adjustment.requestedSlotIds),
+    learnedFrameIds: canonicalStringSet(adjustment.learnedFrameIds),
+    scopeIds: canonicalStringSet(adjustment.scopeIds),
+    rejectedReferentIds: canonicalStringSet(adjustment.rejectedReferentIds),
+    preferredReferentIds: canonicalStringSet(adjustment.preferredReferentIds),
     supportMass: clamp01(finiteNumber(adjustment.supportMass, 0)),
     contradictionMass: clamp01(finiteNumber(adjustment.contradictionMass, 0)),
-    correctionIds: canonicalStringSetV2(adjustment.correctionIds)
+    correctionIds: canonicalStringSet(adjustment.correctionIds)
   };
 }
 
@@ -1647,22 +1647,22 @@ function discourseInterpretationAdjustmentContentV2(
  * typed candidate.  The candidate must retain proof-bearing evidence; the
  * adjustment can change ordering only after its typed context matches.
  */
-export function interpretationAdjustmentDeltaForTypedCandidateV2(input: {
-  candidate: DiscoursePreselectionCandidateV2;
-  adjustments: readonly DiscourseInterpretationAdjustmentV2[];
+export function interpretationAdjustmentDeltaForTypedCandidate(input: {
+  candidate: DiscoursePreselectionCandidate;
+  adjustments: readonly DiscourseInterpretationAdjustment[];
 }): number {
-  return interpretationAdjustmentSelectionForTypedCandidateV2(input).delta;
+  return interpretationAdjustmentSelectionForTypedCandidate(input).delta;
 }
 
-export function interpretationAdjustmentSelectionForTypedCandidateV2(input: {
-  candidate: DiscoursePreselectionCandidateV2;
-  adjustments: readonly DiscourseInterpretationAdjustmentV2[];
+export function interpretationAdjustmentSelectionForTypedCandidate(input: {
+  candidate: DiscoursePreselectionCandidate;
+  adjustments: readonly DiscourseInterpretationAdjustment[];
 }): { delta: number; adjustmentIds: string[] } {
-  if (!canonicalStringSetV2(input.candidate.proofEvidenceIds).length) return { delta: 0, adjustmentIds: [] };
+  if (!canonicalStringSet(input.candidate.proofEvidenceIds).length) return { delta: 0, adjustmentIds: [] };
   let delta = 0;
   const adjustmentIds: string[] = [];
   for (const adjustment of input.adjustments) {
-    if (!isDiscourseInterpretationAdjustmentV2(adjustment)) continue;
+    if (!isDiscourseInterpretationAdjustment(adjustment)) continue;
     const contextRows = [
       [input.candidate.semanticRoleIds, adjustment.semanticRoleIds],
       [input.candidate.requestedSlotIds, adjustment.requestedSlotIds],
@@ -1687,11 +1687,11 @@ export function interpretationAdjustmentSelectionForTypedCandidateV2(input: {
   }
   return {
     delta: Math.max(-0.42, Math.min(0.42, delta)),
-    adjustmentIds: canonicalStringSetV2(adjustmentIds)
+    adjustmentIds: canonicalStringSet(adjustmentIds)
   };
 }
 
-function canonicalizeDiscourseRouteSignalV2(signal: DiscourseRouteSignalV2): DiscourseRouteSignalV2 {
+function canonicalizeDiscourseRouteSignal(signal: DiscourseRouteSignal): DiscourseRouteSignal {
   return {
     mentionId: signal.mentionId.trim(),
     referentId: signal.referentId.trim(),
@@ -1705,11 +1705,11 @@ function canonicalizeDiscourseRouteSignalV2(signal: DiscourseRouteSignalV2): Dis
   };
 }
 
-function refreshAdmittedReferentsV2(
-  referents: readonly DiscourseReferentV2[],
-  admittedBindings: readonly DiscourseBindingV2[],
+function refreshAdmittedReferents(
+  referents: readonly DiscourseReferent[],
+  admittedBindings: readonly DiscourseBinding[],
   turnIndex: number
-): DiscourseReferentV2[] {
+): DiscourseReferent[] {
   const confidenceByReferent = new Map<string, number>();
   for (const binding of admittedBindings) {
     confidenceByReferent.set(
@@ -1719,22 +1719,22 @@ function refreshAdmittedReferentsV2(
   }
   return referents.map(referent => {
     const confidence = confidenceByReferent.get(referent.id);
-    if (confidence === undefined) return canonicalizeDiscourseReferentV2(referent);
-    return canonicalizeDiscourseReferentV2({
+    if (confidence === undefined) return canonicalizeDiscourseReferent(referent);
+    return canonicalizeDiscourseReferent({
       ...referent,
       lastMentionTurnIndex: Math.max(referent.lastMentionTurnIndex, Math.floor(finiteNumber(turnIndex, referent.lastMentionTurnIndex))),
       salienceMass: clamp01(referent.salienceMass + (1 - referent.salienceMass) * confidence)
     });
-  }).sort((left, right) => compareCodePointsV2(left.id, right.id));
+  }).sort((left, right) => compareCodePoints(left.id, right.id));
 }
 
-function repairDiscourseTopologyV2(
-  referents: readonly DiscourseReferentV2[],
-  topics: readonly DiscourseTopicV2[]
-): { referents: DiscourseReferentV2[]; topics: DiscourseTopicV2[] } {
-  const canonicalTopics = dedupeDiscourseRowsById(topics.map(canonicalizeDiscourseTopicV2));
+function repairDiscourseTopology(
+  referents: readonly DiscourseReferent[],
+  topics: readonly DiscourseTopic[]
+): { referents: DiscourseReferent[]; topics: DiscourseTopic[] } {
+  const canonicalTopics = dedupeDiscourseRowsById(topics.map(canonicalizeDiscourseTopic));
   const topicIds = new Set(canonicalTopics.map(topic => topic.id));
-  const canonicalReferents = dedupeDiscourseRowsById(referents.map(canonicalizeDiscourseReferentV2))
+  const canonicalReferents = dedupeDiscourseRowsById(referents.map(canonicalizeDiscourseReferent))
     .filter(referent => topicIds.has(referent.topicId));
   const referentIdsByTopic = new Map<string, string[]>();
   for (const referent of canonicalReferents) {
@@ -1742,28 +1742,28 @@ function repairDiscourseTopologyV2(
     rows.push(referent.id);
     referentIdsByTopic.set(referent.topicId, rows);
   }
-  const repairedTopics = canonicalTopics.map(topic => canonicalizeDiscourseTopicV2({
+  const repairedTopics = canonicalTopics.map(topic => canonicalizeDiscourseTopic({
     ...topic,
-    referentIds: canonicalStringSetV2(referentIdsByTopic.get(topic.id) ?? []),
+    referentIds: canonicalStringSet(referentIdsByTopic.get(topic.id) ?? []),
     ...(topic.parentTopicId && topicIds.has(topic.parentTopicId) && topic.parentTopicId !== topic.id
       ? { parentTopicId: topic.parentTopicId }
       : { parentTopicId: undefined }),
     supersedesTopicIds: topic.supersedesTopicIds.filter(id => topicIds.has(id) && id !== topic.id)
   }));
   return {
-    referents: canonicalReferents.sort((left, right) => compareCodePointsV2(left.id, right.id)),
-    topics: repairedTopics.sort((left, right) => compareCodePointsV2(left.id, right.id))
+    referents: canonicalReferents.sort((left, right) => compareCodePoints(left.id, right.id)),
+    topics: repairedTopics.sort((left, right) => compareCodePoints(left.id, right.id))
   };
 }
 
-function refreshAdmittedTopicsV2(
-  topics: readonly DiscourseTopicV2[],
-  referents: readonly DiscourseReferentV2[],
-  admittedBindings: readonly DiscourseBindingV2[],
+function refreshAdmittedTopics(
+  topics: readonly DiscourseTopic[],
+  referents: readonly DiscourseReferent[],
+  admittedBindings: readonly DiscourseBinding[],
   turnIndex: number
-): DiscourseTopicV2[] {
-  const repaired = repairDiscourseTopologyV2(referents, topics);
-  const bindingsByTopic = new Map<string, DiscourseBindingV2[]>();
+): DiscourseTopic[] {
+  const repaired = repairDiscourseTopology(referents, topics);
+  const bindingsByTopic = new Map<string, DiscourseBinding[]>();
   for (const binding of admittedBindings) {
     const rows = bindingsByTopic.get(binding.topicId) ?? [];
     rows.push(binding);
@@ -1774,7 +1774,7 @@ function refreshAdmittedTopicsV2(
     if (!topicBindings.length) return topic;
     const confidence = Math.max(...topicBindings.map(binding => clamp01(binding.confidence)));
     const provenance = topicBindings.flatMap(binding => binding.provenanceBindings);
-    return canonicalizeDiscourseTopicV2({
+    return canonicalizeDiscourseTopic({
       ...topic,
       anchorNodeIds: [...topic.anchorNodeIds, ...provenance.flatMap(binding => binding.nodeIds)],
       claimIds: [...topic.claimIds, ...provenance.flatMap(binding => binding.claimIds)],
@@ -1782,7 +1782,7 @@ function refreshAdmittedTopicsV2(
       salienceMass: clamp01(topic.salienceMass + (1 - topic.salienceMass) * confidence),
       lastTurnIndex: Math.max(topic.lastTurnIndex, Math.floor(finiteNumber(turnIndex, topic.lastTurnIndex)))
     });
-  }).sort((left, right) => compareCodePointsV2(left.id, right.id));
+  }).sort((left, right) => compareCodePoints(left.id, right.id));
 }
 
 function mergeDiscourseRowsById<T extends { id: string }>(
@@ -1792,30 +1792,30 @@ function mergeDiscourseRowsById<T extends { id: string }>(
   const out = new Map<string, T>();
   for (const row of dedupeDiscourseRowsById(previousRows)) out.set(row.id, row);
   for (const row of dedupeDiscourseRowsById(currentRows)) out.set(row.id, row);
-  return [...out.values()].sort((left, right) => compareCodePointsV2(left.id, right.id));
+  return [...out.values()].sort((left, right) => compareCodePoints(left.id, right.id));
 }
 
 function dedupeDiscourseRowsById<T extends { id: string }>(rows: readonly T[]): T[] {
   const ordered = [...rows].sort((left, right) => (
-    compareCodePointsV2(left.id, right.id)
-    || compareCodePointsV2(canonicalJsonV2(left), canonicalJsonV2(right))
+    compareCodePoints(left.id, right.id)
+    || compareCodePoints(canonicalDiscourseJson(left), canonicalDiscourseJson(right))
   ));
   const out = new Map<string, T>();
   for (const row of ordered) out.set(row.id, row);
-  return [...out.values()].sort((left, right) => compareCodePointsV2(left.id, right.id));
+  return [...out.values()].sort((left, right) => compareCodePoints(left.id, right.id));
 }
 
-function prioritizedStringSetV2(primary: readonly string[], secondary: readonly string[], limit: number): string[] {
-  const first = canonicalStringSetV2(primary);
+function prioritizedStringSet(primary: readonly string[], secondary: readonly string[], limit: number): string[] {
+  const first = canonicalStringSet(primary);
   const firstSet = new Set(first);
-  return [...first, ...canonicalStringSetV2(secondary).filter(value => !firstSet.has(value))].slice(0, limit);
+  return [...first, ...canonicalStringSet(secondary).filter(value => !firstSet.has(value))].slice(0, limit);
 }
 
-function canonicalStringSetV2(values: readonly string[]): string[] {
-  return [...new Set(values.map(value => value.trim()).filter(Boolean))].sort(compareCodePointsV2);
+function canonicalStringSet(values: readonly string[]): string[] {
+  return [...new Set(values.map(value => value.trim()).filter(Boolean))].sort(compareCodePoints);
 }
 
-function compareCodePointsV2(left: string, right: string): number {
+function compareCodePoints(left: string, right: string): number {
   const leftPoints = [...left].map(symbol => symbol.codePointAt(0) ?? 0);
   const rightPoints = [...right].map(symbol => symbol.codePointAt(0) ?? 0);
   const length = Math.min(leftPoints.length, rightPoints.length);
@@ -1826,19 +1826,19 @@ function compareCodePointsV2(left: string, right: string): number {
   return leftPoints.length - rightPoints.length;
 }
 
-function canonicalJsonV2(value: unknown): string {
-  return JSON.stringify(canonicalJsonValueV2(value)) ?? "null";
+function canonicalDiscourseJson(value: unknown): string {
+  return JSON.stringify(canonicalDiscourseJsonValue(value)) ?? "null";
 }
 
-function canonicalJsonValueV2(value: unknown): unknown {
+function canonicalDiscourseJsonValue(value: unknown): unknown {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (Array.isArray(value)) return value.map(canonicalJsonValueV2);
+  if (Array.isArray(value)) return value.map(canonicalDiscourseJsonValue);
   if (typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort(compareCodePointsV2)) {
-    if (record[key] !== undefined) out[key] = canonicalJsonValueV2(record[key]);
+  for (const key of Object.keys(record).sort(compareCodePoints)) {
+    if (record[key] !== undefined) out[key] = canonicalDiscourseJsonValue(record[key]);
   }
   return out;
 }

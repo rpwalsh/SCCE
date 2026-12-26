@@ -8,7 +8,6 @@ import {
   createIdFactory,
   createLanguageMemoryRuntime,
   createMouth,
-  createDeterministicMouth,
   createSemanticEntailmentEngine,
   deriveTurnRequirementField,
   detectCannedAnswerSpeech,
@@ -220,7 +219,7 @@ describe("Mouth runtime surface planning", () => {
     expect(spoken.realizationTrace.selected.id).not.toBe("candidate:generated:governed-action-preview");
   });
 
-  it("keeps the deterministic evaluation ablation's audited motion surface ahead of graph-derived prose", async () => {
+  it("keeps the audited motion surface ahead of graph-derived prose", async () => {
     const source = sourceVersion();
     const evidence = directEvidence(source);
     const field = emptyField();
@@ -232,7 +231,11 @@ describe("Mouth runtime surface planning", () => {
       createdAt: clock.now()
     });
     const selectedCandidate = terminalRuntimeMotionCandidate("fixture focus.");
-    const spoken = await createDeterministicMouth({ hashText: text => hasher.digestHex(text) }).speak({
+    const spoken = await createMouth({
+      languageMemory: languageRuntime,
+      correctionMemory: createCorrectionMemory({ idFactory: ids, hasher }),
+      hashText: text => hasher.digestHex(text)
+    }).speak({
       // A motion surface is composed from the request's own anchors, so the request is what licenses it.
       requestText: "What is the fixture focus?",
       construct: semanticAnswerConstructGraph(),
@@ -248,10 +251,9 @@ describe("Mouth runtime surface planning", () => {
     expect(spoken.text).toBe(selectedCandidate.answer);
     expect(spoken.evidenceRefs).toEqual([]);
     expect(spoken.realizationTrace.selected.id).toBe(selectedCandidate.id);
-    expect(spoken.realizationTrace.languageMemory).toMatchObject({ bypassed: true, reason: "deterministic-mouth" });
   });
 
-  it("does not route an unsupported terminal motion through a deterministic fallback", async () => {
+  it("does not route an unsupported terminal motion through a fallback realizer", async () => {
     const source = sourceVersion();
     const field = emptyField();
     const requestText = "How many copies of Animalia have been sold worldwide?";
@@ -303,7 +305,11 @@ describe("Mouth runtime surface planning", () => {
       createdAt: clock.now()
     });
     const selectedCandidate = terminalRuntimeMotionCandidate("Aster (Beta) ) ).");
-    const spoken = await createDeterministicMouth({ hashText: text => hasher.digestHex(text) }).speak({
+    const spoken = await createMouth({
+      languageMemory: languageRuntime,
+      correctionMemory: createCorrectionMemory({ idFactory: ids, hasher }),
+      hashText: text => hasher.digestHex(text)
+    }).speak({
       requestText: "What about Aster (Beta)?",
       construct: semanticAnswerConstructGraph(),
       field,
@@ -335,7 +341,11 @@ describe("Mouth runtime surface planning", () => {
     const unfinished = "Γάμμα αποσ";
     const selectedCandidate = terminalRuntimeMotionCandidate(`${completed} ${oversized} ${unfinished}`);
     const maxLength = 64;
-    const spoken = await createDeterministicMouth({ hashText: text => hasher.digestHex(text) }).speak({
+    const spoken = await createMouth({
+      languageMemory: languageRuntime,
+      correctionMemory: createCorrectionMemory({ idFactory: ids, hasher }),
+      hashText: text => hasher.digestHex(text)
+    }).speak({
       requestText: `${completed} ${unfinished}`,
       construct: semanticAnswerConstructGraph(),
       field,

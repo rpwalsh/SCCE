@@ -109,13 +109,14 @@ describe("pinned remote Wikipedia multistream ranges", () => {
     const root = await mkdtemp(path.join(tmpdir(), "scce-remote-parser-"));
     try {
       const page = (id: number) => `<page><title>Fixture ${id}</title><ns>0</ns><id>${id}</id><revision><id>${id + 10}</id><text>${"A source sentence with retained evidence. ".repeat(8)}</text></revision></page>`;
-      const compress = (text: string) => execFileSync("python", ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: text });
+      const python = process.platform === "win32" ? "python" : "python3";
+      const compress = (text: string) => execFileSync(python, ["-c", "import bz2,sys;sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: text });
       const first = compress(page(1)); const bytes = Buffer.concat([first, compress(page(2))]);
       const index = `0:1:Fixture 1\n${first.length}:2:Fixture 2\n`; const source = sourceFor(bytes, index);
       const dumpPath = path.join(root, "enwiki-20261101-pages-articles-multistream.xml.bz2.remote.json");
       const indexPath = path.join(root, "index.txt"); await writeFile(dumpPath, JSON.stringify(source)); await writeFile(indexPath, index);
       const fetcher = serve(bytes, source); vi.stubGlobal("fetch", fetcher);
-      const corpus: ResolvedWikipediaCorpus = { dumpPath, indexPath, namespace: "wikipedia-enwiki", wikiCode: "enwiki", python: "python",
+      const corpus: ResolvedWikipediaCorpus = { dumpPath, indexPath, namespace: "wikipedia-enwiki", wikiCode: "enwiki", python,
         maxPagesPerRun: 100, maxBlocksPerRun: 0, maxArticleChars: 10000, maxBlockBytes: 1048576, memorySafetyBoundMb: 1024,
         checkpointEveryPages: 100, skipRedirects: true, allowedNamespaces: [0] };
       const full = []; for await (const item of streamWikipediaMultistream(corpus)) full.push(item);

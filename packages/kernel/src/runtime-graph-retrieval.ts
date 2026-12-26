@@ -44,6 +44,7 @@ import type { KneserNeyModel } from "./kneser-ney.js";
 import { anchorFeatureSet, clamp01, createClock, createHasher, featureSet, toJsonValue } from "./primitives.js";
 import type { RuntimeGraphSliceValue } from "./runtime-graph-cache.js";
 import {
+  GraphSliceCache,
   estimateRuntimeGraphSliceBytes,
   estimateEvidenceSpanBytes,
   fitRuntimeGraphSliceToBudget,
@@ -60,7 +61,6 @@ import {
   type SparseVector,
   type Bm25SparseIndexState
 } from "./sparse-ranking.js";
-import { computeFtrlShadowRanking, type FtrlShadowCandidate, type FtrlShadowRanking } from "./sparse-ranking-shadow.js";
 import type { LanguageContinuationPopulation, ScceKernelDeps, SemanticFrameRecord } from "./storage.js";
 import type {
   EvidenceSpan,
@@ -95,14 +95,7 @@ export function discourseEvidenceAdmissionForRequest(
 }
 
 
-interface GraphSliceCacheEntry {
-  loadedAt: number;
-  accessedAt: number;
-  hits: number;
-  bytes: number;
-  source: "hot-neighborhood" | "postgres";
-  value: RuntimeGraphSliceValue;
-}
+type GraphSliceCacheSource = "hot-neighborhood" | "postgres";
 
 
 interface HotGraphNeighborhood {
@@ -175,7 +168,7 @@ const HOT_QUERY_EDGE_BRANCH_LIMIT = 4;
 const HOT_QUERY_HYPEREDGE_BRANCH_LIMIT = 4;
 
 export function createRuntimeGraphRetrieval(options: {
-  deps: Pick<ScceKernelDeps, "storage" | "sparseRankingModels" | "visualQueryEmbedder" | "evaluationCondition" | "informationAccess">;
+  deps: Pick<ScceKernelDeps, "storage" | "visualQueryEmbedder" | "evaluationCondition" | "informationAccess">;
   clock: ReturnType<typeof createClock>;
   hasher: ReturnType<typeof createHasher>;
   candidates: ReturnType<typeof createCandidateEngine>;
@@ -187,7 +180,7 @@ export function createRuntimeGraphRetrieval(options: {
    * (or call invalidate) so an in-flight read cannot cross that boundary. */
   cacheIdentity?: { readonly corpusId?: string; readonly brainId?: string; readonly configHash?: string };
   kernelTrace(event: Parameters<typeof traceEvent>[1]): void;
-  sourceAnchorSemanticFramesCached(options?: { residentOnly?: boolean }): Promise<Array<{ frame: SemanticFrameRecord; surface?: string; surfaceUnits: string[] }>>;
+  sourceAnchorSemanticFramesCached(): Promise<Array<{ frame: SemanticFrameRecord; surface?: string; surfaceUnits: string[] }>>;
 }) {
   const { deps, clock, hasher, candidates, failures, kernelTrace, sourceAnchorSemanticFramesCached } = options;
   const surfaceLanguageMemoryCacheMs = options.cacheMs;
@@ -201,6 +194,9 @@ export function createRuntimeGraphRetrieval(options: {
 
   const graphSliceCacheMaxBytes = positiveRuntimeInt("SCCE_GRAPH_SLICE_CACHE_MB", 256) * 1024 * 1024;
   const evidenceSearchInFlightMaxEntries = positiveRuntimeInt("SCCE_EVIDENCE_SEARCH_INFLIGHT", 128);
+  const evidenceSearchCacheMaxEntries = positiveRuntimeInt("SCCE_EVIDENCE_SEARCH_CACHE_ENTRIES", 128);
+  const evidenceSearchCacheMaxBytes = positiveRuntimeInt("SCCE_EVIDENCE_SEARCH_CACHE_MB", 64) * 1024 * 1024;
+  const evidenceSearchNegativeCacheMs = positiveRuntimeInt("SCCE_GRAPH_SLICE_NEGATIVE_CACHE_MS", 30_000);
 
   /**
    * Real, measured fix: a single turn's hot-neighborhood retrieval was
@@ -252,7 +248,13 @@ export function createRuntimeGraphRetrieval(options: {
   const sourceAnchorEvidenceCacheMaxBytes = options.sourceAnchorEvidenceCacheMaxBytes
     ?? positiveRuntimeInt("SCCE_SOURCE_ANCHOR_EVIDENCE_CACHE_MB", graphSliceCacheMaxBytes / 1024 / 1024) * 1024 * 1024;
 
-  const graphSliceCache = new Map<string, GraphSliceCacheEntry>();
+  const graphSliceCache = new GraphSliceCache({
+    maxEntries: graphSliceCacheMaxEntries,
+    maxBytes: graphSliceCacheMaxBytes,
+    ttlMs: surfaceLanguageMemoryCacheMs,
+    negativeTtlMs: positiveRuntimeInt("SCCE_GRAPH_SLICE_NEGATIVE_CACHE_MS", 30_000),
+    now: () => clock.now()
+  });
   const graphSliceInFlight = new Map<string, { epoch: number; promise: Promise<RuntimeGraphSliceValue> }>();
   const evidenceBatchInFlight = new Map<string, { epoch: number; promise: Promise<EvidenceSpan[]> }>();
   // Source anchored turns already deduplicate equivalent queries within one
@@ -263,8 +265,26 @@ export function createRuntimeGraphRetrieval(options: {
     epoch: number;
     promise: Promise<Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>>;
   }>();
+  /**
+   * Completed anchor searches, kept on the same terms as the graph-slice
+   * cache above them: same TTL, same epoch invalidation on ingest, empty
+   * results on the short negative TTL. The slice cache only hits when a
+   * whole request repeats (features + topic terms + scaffolding all equal);
+   * anchor groups repeat far more often than requests do -- a follow-up, a
+   * second question about the same subject, or a creative prompt sharing a
+   * group with an earlier one re-ran up to nine limit-64 searches, each
+   * hydrating 64 spans through archive decode, for rows the process had
+   * already paid for. Bounded by entries and estimated span bytes because
+   * resident memory, not entry count, is this process's scarce resource.
+   */
+  const evidenceSearchCache = new Map<string, {
+    loadedAt: number;
+    epoch: number;
+    bytes: number;
+    value: Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>;
+  }>();
+  let evidenceSearchCacheBytes = 0;
 
-  let graphSliceCacheBytes = 0;
 
   let runtimeCacheEpoch = 0;
 
@@ -327,9 +347,38 @@ export function createRuntimeGraphRetrieval(options: {
   ): Promise<Awaited<ReturnType<typeof deps.storage.evidence.searchEvidence>>> {
     const epoch = runtimeCacheEpoch;
     const key = hasher.digestHex(JSON.stringify({ ...cacheIdentity, epoch, query }));
+    const cached = evidenceSearchCache.get(key);
+    if (cached && cached.epoch === epoch) {
+      const ttlMs = cached.value.length ? surfaceLanguageMemoryCacheMs : evidenceSearchNegativeCacheMs;
+      if (clock.now() - cached.loadedAt < ttlMs) {
+        // Refresh recency: eviction below is oldest-first.
+        evidenceSearchCache.delete(key);
+        evidenceSearchCache.set(key, cached);
+        return Promise.resolve(cached.value);
+      }
+      evidenceSearchCache.delete(key);
+      evidenceSearchCacheBytes -= cached.bytes;
+    }
     const resident = evidenceSearchInFlight.get(key);
     if (resident && resident.epoch === epoch) return resident.promise;
-    const promise = deps.storage.evidence.searchEvidence(query);
+    const promise = deps.storage.evidence.searchEvidence(query).then(value => {
+      if (epoch === runtimeCacheEpoch) {
+        const bytes = value.reduce((sum, item) => sum + estimateEvidenceSpanBytes(item.span) + 64, 0);
+        if (bytes <= evidenceSearchCacheMaxBytes) {
+          evidenceSearchCacheBytes -= evidenceSearchCache.get(key)?.bytes ?? 0;
+          evidenceSearchCache.delete(key);
+          evidenceSearchCache.set(key, { loadedAt: clock.now(), epoch, bytes, value });
+          evidenceSearchCacheBytes += bytes;
+          for (const [oldestKey, oldest] of evidenceSearchCache) {
+            if (evidenceSearchCache.size <= evidenceSearchCacheMaxEntries
+              && evidenceSearchCacheBytes <= evidenceSearchCacheMaxBytes) break;
+            evidenceSearchCache.delete(oldestKey);
+            evidenceSearchCacheBytes -= oldest.bytes;
+          }
+        }
+      }
+      return value;
+    });
     // Do not let a burst of unrelated turns turn single-flight into an
     // unbounded promise registry. Once full, this query still proceeds, it
     // simply does not become reusable by another concurrent turn.
@@ -343,8 +392,7 @@ export function createRuntimeGraphRetrieval(options: {
 
 
   async function sourceAnchorEvidenceBatchCached(
-    ids: readonly EvidenceSpan["id"][],
-    residentOnly = false
+    ids: readonly EvidenceSpan["id"][]
   ): Promise<EvidenceSpan[]> {
     const boundedIds = uniqueKernelStrings(ids.map(String))
       .slice(0, sourceAnchorEvidenceCacheMaxEntries);
@@ -367,7 +415,7 @@ export function createRuntimeGraphRetrieval(options: {
     const missing = boundedIds
       .filter(id => !selected.has(id))
       .map(id => id as EvidenceSpan["id"]);
-    if (missing.length && !residentOnly) {
+    if (missing.length) {
       const loaded = await evidenceBatchSingleFlight(missing);
       for (const span of loaded) {
         const id = String(span.id);
@@ -382,43 +430,12 @@ export function createRuntimeGraphRetrieval(options: {
 
 
   function cachedGraphSlice(cacheKey: string): RuntimeGraphSliceValue | undefined {
-    const cached = graphSliceCache.get(cacheKey);
-    if (!cached) return undefined;
-    cached.accessedAt = clock.now();
-    cached.hits++;
-    return cached.value;
+    return graphSliceCache.get(cacheKey);
   }
 
 
-  function cacheGraphSlice(cacheKey: string, value: RuntimeGraphSliceValue, source: GraphSliceCacheEntry["source"]): RuntimeGraphSliceValue {
-    const bytes = estimateRuntimeGraphSliceBytes(value);
-    if (bytes > graphSliceCacheMaxBytes) return value;
-    const now = clock.now();
-    const previous = graphSliceCache.get(cacheKey);
-    if (previous) graphSliceCacheBytes -= previous.bytes;
-    graphSliceCache.set(cacheKey, { loadedAt: now, accessedAt: now, hits: previous?.hits ?? 0, bytes, source, value });
-    graphSliceCacheBytes += bytes;
-    evictGraphSliceCache();
-    return value;
-  }
-
-
-  function evictGraphSliceCache(): void {
-    while (graphSliceCache.size > graphSliceCacheMaxEntries || graphSliceCacheBytes > graphSliceCacheMaxBytes) {
-      let victimKey: string | undefined;
-      let victimEntry: GraphSliceCacheEntry | undefined;
-      for (const [key, entry] of graphSliceCache) {
-        if (!victimEntry
-          || entry.accessedAt < victimEntry.accessedAt
-          || (entry.accessedAt === victimEntry.accessedAt && entry.hits < victimEntry.hits)) {
-          victimKey = key;
-          victimEntry = entry;
-        }
-      }
-      if (victimKey === undefined || !victimEntry) return;
-      graphSliceCache.delete(victimKey);
-      graphSliceCacheBytes -= victimEntry.bytes;
-    }
+  function cacheGraphSlice(cacheKey: string, value: RuntimeGraphSliceValue, source: GraphSliceCacheSource): RuntimeGraphSliceValue {
+    return graphSliceCache.set(cacheKey, value, source);
   }
 
 
@@ -429,7 +446,6 @@ export function createRuntimeGraphRetrieval(options: {
     /** Shared operator-derived access control. When absent, legacy direct callers retain structural fallback behavior. */
     evidenceAccess?: { readonly sourceCodeEvidenceAllowed: boolean };
     sourceAnchoringRequired?: boolean;
-    residentOnly?: boolean;
     /** The request's learned scaffolding (closed class); an anchor group made only of it is not a subject to search. */
     requestScaffolding?: ReadonlySet<string>;
     /** The role language's trained models, so anchor search can widen a relation word to its morphological
@@ -445,7 +461,6 @@ export function createRuntimeGraphRetrieval(options: {
     const evidenceFirst = options.evidenceFirst === true;
     const sourceAnchoringRequired = options.sourceAnchoringRequired ?? requestNeedsSourceAnchoredEvidence(text);
     const sourceCodeEvidenceAllowed = options.evidenceAccess?.sourceCodeEvidenceAllowed ?? false;
-    const residentOnly = options.residentOnly === true;
     const languageModels = options.languageModels ?? [];
     const continuationPopulation = options.continuationPopulation;
     const sourceAnchorFeatures = sourceAnchoringRequired ? sourceAnchorRetrievalFeatures(text, languageModels, continuationPopulation) : [];
@@ -460,7 +475,7 @@ export function createRuntimeGraphRetrieval(options: {
       label: "kernel.graphForText",
       durationMs: Date.now() - queryPreparationStarted,
       counts: { features: features.length, topicTerms: topicTerms.length },
-      support: { sourceAnchoringRequired, residentOnly, evidenceFirst }
+      support: { sourceAnchoringRequired, evidenceFirst }
     });
     // Namespaced by evaluation condition, which it was not.
     //
@@ -478,7 +493,6 @@ export function createRuntimeGraphRetrieval(options: {
       allowSemanticFrameEvidence,
       sourceAnchoringRequired,
       sourceCodeEvidenceAllowed,
-      residentOnly,
       evidenceFirst,
       quotedSequence: sourceAnchoringRequired && hasExplicitQuotationOrGapStructure(text) && requestSentenceSequences(text).length > 0,
       scaffolding: [...(options.requestScaffolding ?? [])].sort()
@@ -503,50 +517,8 @@ export function createRuntimeGraphRetrieval(options: {
     }
     if (exact) return exact;
     if (sourceAnchoringRequired) {
-      if (residentOnly) {
-        const residentHot = await hotNeighborhoodIfResident();
-        if (residentHot) {
-          const hotAnchoredEvidence = await withOpeningBlocks(text, sourceAnchoredEvidenceFromHot(residentHot, text));
-          const hotSlice = hotAnchoredEvidence.length
-            ? graphSliceFromHotEvidence(residentHot, hotAnchoredEvidence, features, topicTerms)
-            : undefined;
-          if (hotSlice && !temporalCounterexampleExpected(text, hotAnchoredEvidence)) return cacheGraphSlice(cacheKey, hotSlice, "hot-neighborhood");
-        }
-        const semanticSelection = allowSemanticFrameEvidence
-          ? await sourceAnchorSemanticFrameEvidence(text, true)
-          : { evidence: [], semanticFrameBoundEvidenceIds: [] };
-        const certifyingSemanticEvidence = semanticSelection.evidence
-          .filter(span => isSourceContentEvidence(span));
-        const semanticIds = new Set(semanticSelection.semanticFrameBoundEvidenceIds
-          .filter(id => certifyingSemanticEvidence.some(span => String(span.id) === id)));
-        const anchored = sourceIdentityAdmissibleEvidenceForRequest(text, certifyingSemanticEvidence, semanticIds);
-        const semanticInitialismTokens = requestInitialismCandidates(text, sourceEvidenceAnchorsForRequest(text));
-        const evidence = semanticInitialismTokens.length
-          && !anchored.evidence.some(span => evidenceTitleInitialismMatches(span, semanticInitialismTokens))
-          ? []
-          : anchored.evidence.slice(0, 24);
-        if (evidence.length) {
-          const admittedIds = new Set(evidence.map(span => String(span.id)));
-          return cacheGraphSlice(cacheKey, emptyRuntimeGraphSlice(
-            {
-              evidenceIds: evidence.map(span => span.id),
-              features: [...features],
-              topicTerms,
-              radius: 0,
-              limitNodes: 0,
-              limitEdges: 0
-            },
-            evidence,
-            semanticSelection.semanticFrameBoundEvidenceIds.filter(id => admittedIds.has(id))
-          ), "hot-neighborhood");
-        }
-      }
       const anchoredEvidenceStarted = Date.now();
-      // A resident-only turn already attempted the semantic-frame lookup
-      // above (residentOnly: true) before falling through here; retrying
-      // it non-resident would both double the lookup and break the bounded
-      // turn's residency contract, so only attempt it once per turn.
-      const anchoredSelection = await sourceAnchoredEvidenceForText(text, features, allowSemanticFrameEvidence && !residentOnly, options.requestScaffolding, languageModels, continuationPopulation, sourceCodeEvidenceAllowed, options.contextualQa);
+      const anchoredSelection = await sourceAnchoredEvidenceForText(text, features, allowSemanticFrameEvidence, options.requestScaffolding, languageModels, continuationPopulation, sourceCodeEvidenceAllowed, options.contextualQa);
       kernelTrace({
         stage: "graph.resolve.anchor_evidence",
         label: "kernel.graphForText",
@@ -613,7 +585,7 @@ export function createRuntimeGraphRetrieval(options: {
       return cacheGraphSlice(cacheKey, value, "postgres");
     }
     // An unanchored (creative-projected) request that quotes a remembered sentence is recall; the quoted sentence's span is the answer source.
-    if (!sourceAnchoringRequired && !residentOnly) {
+    if (!sourceAnchoringRequired) {
       const quoted = await quotationGraphSlice(text, features, topicTerms, options.evidenceAccess?.sourceCodeEvidenceAllowed);
       if (quoted) return cacheGraphSlice(cacheKey, quoted, "postgres");
     }
@@ -621,13 +593,6 @@ export function createRuntimeGraphRetrieval(options: {
       const hot = await hotNeighborhoodCached();
       const hotSlice = hot ? graphSliceFromHotNeighborhood(hot, features, topicTerms) : undefined;
       if (hotSlice) return cacheGraphSlice(cacheKey, hotSlice, "hot-neighborhood");
-    }
-    if (residentOnly) {
-      return cacheGraphSlice(
-        cacheKey,
-        emptyRuntimeGraphSlice({ evidenceIds: [], features: [...features], topicTerms, radius: 0, limitNodes: 0, limitEdges: 0 }, []),
-        "hot-neighborhood"
-      );
     }
     const value = await graphForTextUncached(text, features, topicTerms, evidenceFirst, sourceCodeEvidenceAllowed);
     requireDurableGraphLookup = false;
@@ -1005,7 +970,9 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
           group !== quotedSentence && ordinaryIndex < ordinaryFallbackBudget,
           searchCache
         );
-        perGroupCounts.push({ group: [...group], rows: rows.length, heads: rows.slice(0, 2).map(item => String(item.span.textPreview ?? "").replace(/s+/gu, " ").slice(0, 50)) });
+        // Only read under SCCE_TRACE_GROUPS below; building the heads for
+        // every group on every turn was pure waste when tracing was off.
+        if (process.env.SCCE_TRACE_GROUPS) perGroupCounts.push({ group: [...group], rows: rows.length, heads: rows.slice(0, 2).map(item => String(item.span.textPreview ?? "").replace(/\s+/gu, " ").slice(0, 50)) });
         return rows;
       })).then(groupResults => groupResults.flat())
       : await (async () => {
@@ -1138,12 +1105,11 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
 
 
   async function sourceAnchorSemanticFrameEvidence(
-    text: string,
-    residentOnly = false
+    text: string
   ): Promise<SourceAnchoredEvidenceSelection> {
     const anchors = sourceEvidenceAnchorsForRequest(text);
     if (!anchors.length) return { evidence: [], semanticFrameBoundEvidenceIds: [] };
-    const frames = await sourceAnchorSemanticFramesCached({ residentOnly }).catch(() => []);
+    const frames = await sourceAnchorSemanticFramesCached().catch(() => []);
     const semanticFrameBoundEvidenceIds = uniqueKernelStrings(frames
       .filter(row => frameSurfaceCouldCarryAnchor(row.surface, anchors))
       .filter(row => semanticFrameMatchesSourceAnchor(row.surfaceUnits, anchors))
@@ -1151,7 +1117,7 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
       .slice(0, 64);
     const evidenceIds = semanticFrameBoundEvidenceIds as EvidenceSpan["id"][];
     return {
-      evidence: evidenceIds.length ? await sourceAnchorEvidenceBatchCached(evidenceIds, residentOnly) : [],
+      evidence: evidenceIds.length ? await sourceAnchorEvidenceBatchCached(evidenceIds) : [],
       semanticFrameBoundEvidenceIds
     };
   }
@@ -1602,7 +1568,7 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
           closureNodes: hot.value.graph.nodes
             .filter(node => loadedClosureNodeIds.has(String(node.id))).length,
           bytes: hot.bytes,
-          cacheBytes: graphSliceCacheBytes
+          cacheBytes: graphSliceCache.stats().bytes
         }
       });
       return hot;
@@ -2098,7 +2064,6 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
     ]).slice(0, 512);
     const ranked = rankHotNeighborhoodNodes(hot, queryFeatures);
     if (!ranked.length || ranked[0]!.score < 0.04) return undefined;
-    scheduleFtrlShadowRanking(hot, queryFeatures, ranked);
     const nodeLimit = Math.min(HOT_QUERY_NODE_LIMIT, hot.nodeById.size);
     const edgeLimit = Math.min(HOT_QUERY_EDGE_LIMIT, hot.edgeById.size);
     const selectedNodeIds = new Set<string>();
@@ -2325,78 +2290,6 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
     return hot.sparseNodeIndex
       .rank(query, Math.min(HOT_QUERY_NODE_LIMIT, hot.nodeById.size))
       .map(row => ({ nodeId: row.documentId, score: row.score }));
-  }
-
-
-  /**
-   * Fire-and-forget FTRL shadow rerank of the BM25-ranked seed frontier
-   * (Part A finding 9, stage 2). Never awaited by the caller and never
-   * changes `ranked` or any downstream selection -- it only traces a
-   * comparison for later held-out evaluation. A no-op when no
-   * `sparseRankingModels` store is configured or no model is active yet.
-   */
-  function shadowCandidatesFromRanked(
-    hot: HotGraphNeighborhood,
-    ranked: Array<{ nodeId: string; score: number }>
-  ): FtrlShadowCandidate[] {
-    const candidates: FtrlShadowCandidate[] = [];
-    for (const row of ranked) {
-      const node = hot.nodeById.get(row.nodeId);
-      if (!node) continue;
-      const evidence = node.evidenceIds
-        .map(id => hot.evidenceById.get(String(id)))
-        .filter((span): span is EvidenceSpan => Boolean(span));
-      candidates.push({ nodeId: row.nodeId, bm25Score: row.score, node, evidence });
-    }
-    return candidates;
-  }
-
-  function scheduleFtrlShadowRanking(
-    hot: HotGraphNeighborhood,
-    queryFeatures: readonly string[],
-    ranked: Array<{ nodeId: string; score: number }>
-  ): void {
-    if (!deps.sparseRankingModels || !ranked.length) return;
-    const candidates = shadowCandidatesFromRanked(hot, ranked);
-    if (!candidates.length) return;
-    computeFtrlShadowRanking({ store: deps.sparseRankingModels, hasher, queryFeatures, candidates })
-      .then(shadow => {
-        if (!shadow) return;
-        kernelTrace({
-          stage: "retrieval.ftrl_shadow",
-          label: "kernel.graphSliceFromHotNeighborhood",
-          counts: { candidates: shadow.candidates },
-          support: { modelId: shadow.modelId, topAgreement: shadow.topAgreement }
-        });
-      })
-      .catch(error => {
-        failures.push(`ftrl shadow ranking failed: ${error instanceof Error ? error.message : String(error)}`);
-      });
-  }
-
-  /**
-   * Turn-scoped, awaited counterpart to scheduleFtrlShadowRanking (Part A
-   * finding 9, stage 3). The fire-and-forget path above only traces
-   * aggregate stats; outcome-based learning needs the actual ranked
-   * candidates (with feature vectors) to still exist once this turn's
-   * proof/certification result is known, which can be well after the
-   * graph slice itself was resolved (or served from cache). Recomputing
-   * against the resident hot neighborhood is cheap (no I/O beyond the
-   * store's readActive) and keeps this fully decoupled from the graph
-   * slice cache, which must never carry per-turn learning state.
-   */
-  async function ftrlShadowRankingForFeatures(
-    queryFeatures: readonly string[]
-  ): Promise<{ ranking: FtrlShadowRanking; nodesById: ReadonlyMap<string, GraphNode> } | undefined> {
-    if (!deps.sparseRankingModels) return undefined;
-    const hot = await hotNeighborhoodCached();
-    if (!hot) return undefined;
-    const ranked = rankHotNeighborhoodNodes(hot, queryFeatures);
-    if (!ranked.length) return undefined;
-    const candidates = shadowCandidatesFromRanked(hot, ranked);
-    if (!candidates.length) return undefined;
-    const ranking = await computeFtrlShadowRanking({ store: deps.sparseRankingModels, hasher, queryFeatures, candidates });
-    return ranking ? { ranking, nodesById: hot.nodeById } : undefined;
   }
 
 
@@ -2715,7 +2608,7 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
   return {
     sourceAnchorEvidenceCacheMaxEntries,
     cacheOccupancy() {
-      return { sourceAnchorEvidenceEntries: sourceAnchorEvidenceCache.size, sourceAnchorEvidenceBytes: sourceAnchorEvidenceCacheBytes, sourceAnchorEvidenceMaxBytes: sourceAnchorEvidenceCacheMaxBytes, graphSliceCacheBytes };
+      return { sourceAnchorEvidenceEntries: sourceAnchorEvidenceCache.size, sourceAnchorEvidenceBytes: sourceAnchorEvidenceCacheBytes, sourceAnchorEvidenceMaxBytes: sourceAnchorEvidenceCacheMaxBytes, graphSliceCacheBytes: graphSliceCache.stats().bytes, graphSliceCache: graphSliceCache.stats() };
     },
     hotNeighborhoodCached,
     sourceAnchorEvidenceBatchCached,
@@ -2732,15 +2625,15 @@ async function sourceAnchoredEvidenceForText(text: string, features: readonly st
     currentOwnerSessionEvidence,
     mergeEvidenceSpans,
     graphRetrievalFeatures,
-    ftrlShadowRankingForFeatures,
     invalidate() {
       runtimeCacheEpoch++;
       requireDurableGraphLookup = true;
       graphSliceCache.clear();
-      graphSliceCacheBytes = 0;
       graphSliceInFlight.clear();
       evidenceBatchInFlight.clear();
       evidenceSearchInFlight.clear();
+      evidenceSearchCache.clear();
+      evidenceSearchCacheBytes = 0;
       hotNeighborhood = undefined;
       hotNeighborhoodLoad = undefined;
       sourceAnchorEvidenceCache.clear();

@@ -19,6 +19,7 @@ export interface CreativeEventStorageHost {
   transaction<T>(work: () => Promise<T>): Promise<T>;
   requireWritableInformationLabel(label: InformationLabel | undefined): InformationLabel;
   informationAccessPredicate(alias: string, firstParameter: number): { sql: string; params: unknown[] };
+  internedInformationAccessPredicate(alias: string, firstParameter: number): { sql: string; params: unknown[] };
   informationAccess?: { explicitMergeAuthority?: boolean };
 }
 interface DomainRow { id: string; kind: string; value_json: Record<string, unknown>; information_label?: InformationLabel }
@@ -66,8 +67,8 @@ export function createCanonicalCreativeEventCodec(host: CreativeEventStorageHost
       const lifecycle = { lifecycle: requirePromoted ? "current" as const : "historical" as const };
       const directOwner = profileSourceOwnershipSql(host, params, "profile", lifecycle);
       const pooledOwner = pooledProfileOwnershipSql(host, params, "profile.id", "profile.source_version_id", "(profile.profile_json->'pooledSourceBinding')", lifecycle);
-      const versionAccess = host.informationAccessPredicate("version", params.length + 1); params.push(...versionAccess.params);
-      const evidenceAccess = host.informationAccessPredicate("evidence", params.length + 1); params.push(...evidenceAccess.params);
+      const versionAccess = host.internedInformationAccessPredicate("version", params.length + 1); params.push(...versionAccess.params);
+      const evidenceAccess = host.internedInformationAccessPredicate("evidence", params.length + 1); params.push(...evidenceAccess.params);
       const rows = await host.query<OwnerRow>(`WITH requested AS MATERIALIZED (
           SELECT * FROM jsonb_to_recordset($1::jsonb) AS request("profileId" text,"evidenceId" text)
         ), admitted_profiles AS MATERIALIZED (
@@ -86,10 +87,12 @@ export function createCanonicalCreativeEventCodec(host: CreativeEventStorageHost
         evidence.id AS evidence_id,evidence.content_hash AS evidence_content_hash,evidence.char_start,evidence.char_end,evidence.byte_start,evidence.byte_end,
         profile.source_version_id AS profile_source_version_id,profile.pooled_binding IS NOT NULL AS has_pooled_binding,
         CASE WHEN profile.pooled_binding IS NOT NULL AND ROW_NUMBER() OVER (PARTITION BY profile.id ORDER BY evidence.id)=1 THEN profile.pooled_profile ELSE NULL END AS pooled_profile,
-        profile.information_label AS profile_label,version.information_label AS source_label,evidence.information_label AS evidence_label
+        profile.information_label AS profile_label,version_label.information_label AS source_label,evidence_label.information_label AS evidence_label
         FROM requested JOIN admitted_profiles profile ON profile.id=requested."profileId"
         JOIN ${host.table("evidence_spans")} evidence ON evidence.id=requested."evidenceId"
         JOIN ${host.table("source_versions")} version ON version.id=evidence.source_version_id AND version.source_id=evidence.source_id
+        JOIN ${host.table("graph_information_labels")} version_label ON version_label.id=version.information_label_id
+        JOIN ${host.table("graph_information_labels")} evidence_label ON evidence_label.id=evidence.information_label_id
         JOIN ${host.table("sources")} source ON source.id=version.source_id
         WHERE ${requirePromoted ? "evidence.status='promoted' AND " : ""}${versionAccess.sql} AND ${evidenceAccess.sql}
           AND ((profile.pooled_binding IS NULL AND profile.source_version_id=version.id)

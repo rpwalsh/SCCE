@@ -20,7 +20,7 @@ async function fixture(ambiguous = false) {
   const evidence = [{ id: "evidence.action", sourceId: "source.action", sourceVersionId: "version.action", contentHash,
     text, charStart: 0, charEnd: [...text].length, status: "promoted" }] as unknown as EvidenceSpan[];
   const owner = { sourceId: evidence[0]!.sourceId, sourceVersionId: evidence[0]!.sourceVersionId, contentHash, profileId: "profile.action" };
-  const patterns = compileCapabilityDemonstrations({ sourceText: text, owner, evidence, hasher: createHasher(), updatedAt: 1 });
+  const patterns = compileCapabilityDemonstrations({ explicitRequest: true, sourceText: text, owner, evidence, hasher: createHasher(), updatedAt: 1 });
   const storage = { blobs: durable.blobs, evidence: { getEvidenceBatch: async () => evidence },
     languageMemory: { listLanguagePatterns: async () => patterns } } as unknown as ScceStorage;
   return { durable, text, contentHash, owner, evidence, patterns, storage };
@@ -37,7 +37,7 @@ describe("source-owned capability constructions", () => {
     if (kind === "foreign-operation") step.capabilityId = "outlook.send_mail";
     if (kind === "content-overlap") { step.dependencyStepIds = ["prior"]; step.resultBindings = [{ path: ["content"], predecessorTaskId: "prior", resultPath: ["content"], type: "string" }]; }
     const text = JSON.stringify({ schema: CAPABILITY_DEMONSTRATION_SCHEMA, examples: [{ request: "materialize", steps: [step], bindings: [] }] });
-    expect(() => compileCapabilityDemonstrations({ sourceText: text, owner: { ...f.owner, contentHash: `sha256_${createHasher().digestHex(text)}` as typeof f.contentHash },
+    expect(() => compileCapabilityDemonstrations({ explicitRequest: true, sourceText: text, owner: { ...f.owner, contentHash: `sha256_${createHasher().digestHex(text)}` as typeof f.contentHash },
       evidence: f.evidence, hasher: createHasher(), updatedAt: 1 })).toThrow(/program artifact binding/);
   });
   it("rejects competing parameter meanings for the same learned surface", async () => {
@@ -65,7 +65,7 @@ describe("source-owned capability constructions", () => {
     expect(encoded).not.toContain(demonstration().request);
     expect(encoded).not.toContain("owner@example.invalid");
     expect(encoded).not.toContain("한국어");
-    expect(compileCapabilityDemonstrations({ sourceText: f.text, owner: f.owner, evidence: f.evidence, hasher: createHasher(), updatedAt: 2 }).map(row => row.id))
+    expect(compileCapabilityDemonstrations({ explicitRequest: true, sourceText: f.text, owner: f.owner, evidence: f.evidence, hasher: createHasher(), updatedAt: 2 }).map(row => row.id))
       .toEqual(f.patterns.map(row => row.id));
   });
 
@@ -73,7 +73,7 @@ describe("source-owned capability constructions", () => {
     const f = await fixture();
     const corpus = { schema: CAPABILITY_DEMONSTRATION_SCHEMA, examples: [{ ...demonstration(), bindings: [{ path: ["subject"], startCodePoint: 9, endCodePoint: 12 }] }] };
     const text = JSON.stringify(corpus);
-    expect(() => compileCapabilityDemonstrations({ sourceText: text, owner: { ...f.owner, contentHash: `sha256_${createHasher().digestHex(text)}` as typeof f.contentHash },
+    expect(() => compileCapabilityDemonstrations({ explicitRequest: true, sourceText: text, owner: { ...f.owner, contentHash: `sha256_${createHasher().digestHex(text)}` as typeof f.contentHash },
       evidence: f.evidence, hasher: createHasher(), updatedAt: 1 })).toThrow(/parameter differs/);
   });
 });

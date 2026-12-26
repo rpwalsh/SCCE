@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { createHash, Hash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import type { ContentHash, EvidenceSpan } from "@scce/kernel";
+import { compactEvidencePreview, evidenceFeatureSet, type ContentHash, type EvidenceSpan } from "@scce/kernel";
 import {
   CANONICAL_EVIDENCE_SPAN_TEXT_SCHEMA,
   createCanonicalEvidenceSpanTextHydrator,
@@ -23,9 +23,9 @@ function fixture(text = " \t雪🧭 e\u0301 العربية हिन्दी ע
     sourceVersionId: "version.exact" as EvidenceSpan["sourceVersionId"], chunkId: "chunk.exact" as EvidenceSpan["chunkId"],
     contentHash: hash(chunk), mediaType: "text/plain; charset=utf-8", byteStart: Buffer.byteLength(prefix), byteEnd: Buffer.byteLength(prefix) + chunk.length,
     charStart: [...prefix].length, charEnd: [...prefix].length + [...text].length,
-    text, textPreview: "producer-specific\tpreview\r\n雪🧭", languageHints: { und: 1 }, scriptHints: { mixed: true },
+    text, textPreview: compactEvidencePreview(text), languageHints: { und: 1 }, scriptHints: { mixed: true },
     trustVector: { identity: 1, producer: "exact" }, provenance: { source: { uri: "fixture://雪", control: "\u0000" } },
-    features: ["sym:雪", "sym:🧭", "sym:雪"], status: "promoted", alpha: 0.875, observedAt: 1234,
+    features: evidenceFeatureSet(text), status: "promoted", alpha: 0.875, observedAt: 1234,
     informationLabel: { tenantId: "owner", principals: ["principal"], compartments: ["corpus"], exportClass: "restricted", mergePolicy: "isolated" },
     sourceIdentity: { title: "雪🧭", identity: "fixture://雪", sourceKind: "text" }, retrievalWindow: "view\t雪"
   };
@@ -43,6 +43,7 @@ describe("canonical evidence-span full-text references", () => {
     const points = [...text], make = (start: number, end: number, index: number) => {
       const prefix = points.slice(0, start).join(""), selected = points.slice(start, end).join("");
       return { ...f.span, id: `${f.span.id}.${index}` as EvidenceSpan["id"], text: selected, contentHash: hash(Buffer.from(selected)),
+        textPreview: compactEvidencePreview(selected), features: evidenceFeatureSet(selected),
         byteStart: Buffer.byteLength(prefix), byteEnd: Buffer.byteLength(prefix + selected), charStart: start, charEnd: end };
     };
     const logical = [make(90, 120, 0), make(1, 8, 1), make(3, 110, 2), make(1, 8, 3), make(2, 2, 4)], stored = logical.map(row => encodeCanonicalEvidenceSpanText(row));
@@ -68,12 +69,16 @@ describe("canonical evidence-span full-text references", () => {
     const sameLength = Buffer.from(f.bytes); sameLength[0] = 0;
     await expect(hydrateCanonicalEvidenceSpanTextBatch([stored], f.source, async () => sameLength)).rejects.toThrow("length/hash");
   });
-  it("stores no full-text field, retains the existing preview, and reconstructs every logical field exactly", async () => {
+  it("stores no full-text field, anchor-only features and a blank canonical preview, and reconstructs every logical field exactly", async () => {
     const f = fixture(), original = structuredClone(f.span), stored = encodeCanonicalEvidenceSpanText(f.span);
     expect(CANONICAL_EVIDENCE_SPAN_TEXT_SCHEMA).toBe("scce.canonical_evidence_span_text.v1");
     expect(stored).not.toHaveProperty("text"); expect(stored).not.toHaveProperty("text_content");
     expect(stored).not.toHaveProperty("textSha256");
-    expect(stored.textPreview).toBe(f.span.textPreview);
+    // Schema 47 projections: canonical preview stored blank, base features
+    // not stored at all; both recompute from the exact text on hydration.
+    expect(stored.textPreview).toBe("");
+    expect(stored.features.length).toBeGreaterThan(0);
+    expect(stored.features.every(feature => feature.startsWith("anchor:"))).toBe(true);
     expect(stored.contentHash).toBe(f.span.contentHash);
     expect(await hydrateCanonicalEvidenceSpanText(stored, f.source, f.read)).toEqual(original);
     expect(f.read).toHaveBeenCalledExactlyOnceWith(f.source.contentHash);

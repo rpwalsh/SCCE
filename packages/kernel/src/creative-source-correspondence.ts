@@ -5,7 +5,7 @@ import type { DurableCreativeEventConstruction } from "./language-construction-m
 import type { AlignedSurfaceExample } from "./language-construction.js";
 import type { CreativeEventCompatibilityModel, CreativeRequestFrameAnchor } from "./creative-event-compatibility.js";
 import { canonicalStringify, toJsonValue } from "./primitives.js";
-import { segmentUnicodeSurfaceV2 } from "./unicode-segmentation-v2.js";
+import { buildSegmentationModel } from "./segmentation-model.js";
 import type { EvidenceSpan, Hasher } from "./types.js";
 import type { LanguagePatternRecord } from "./storage.js";
 import { createSourceTextPointCache, sourceTextPointLength, sourceTextPointSlice, type SourceTextPointCache } from "./source-text-points.js";
@@ -77,15 +77,15 @@ function acquireCreativeSourceSurfaceBindings(rows: readonly CreativeSourceCorre
     const requestOwner = context.evidence.find(span => String(span.id) === row.request.evidenceId);
     const replyOwner = context.evidence.find(span => String(span.id) === row.reply.evidenceId);
     if (!requestOwner || !replyOwner) return [key, []];
-    const request = segmentUnicodeSurfaceV2(row.request.surface).lexicalSegments;
-    const reply = segmentUnicodeSurfaceV2(sourceTextPointSlice(replyOwner.text, row.reply.start, row.reply.end, points)).lexicalSegments;
+    const request = buildSegmentationModel(row.request.surface).lexicalSegments;
+    const reply = buildSegmentationModel(sourceTextPointSlice(replyOwner.text, row.reply.start, row.reply.end, points)).lexicalSegments;
     const matches = (segments: typeof request, units: readonly string[]) => segments.flatMap((segment, index) =>
       units.every((unit, offset) => segments[index + offset]?.normalized === unit)
         ? [{ start: segment.codePointStart, end: segments[index + units.length - 1]!.codePointEnd }] : []);
     const bindings = group.flatMap(observation => observation.bindings);
     const roles = [...new Map(bindings.map(binding => [binding.requestRoleId, binding])).values()];
     const acquired = roles.flatMap((binding): CreativeSurfaceRoleBinding[] => {
-      const units = segmentUnicodeSurfaceV2(sourceTextPointSlice(row.request.surface, binding.requestStart, binding.requestEnd, points)).lexicalSegments.map(segment => segment.normalized);
+      const units = buildSegmentationModel(sourceTextPointSlice(row.request.surface, binding.requestStart, binding.requestEnd, points)).lexicalSegments.map(segment => segment.normalized);
       if (!units.length) return [];
       if (units.length === 1 && [...request, ...reply].some(segment => segment.normalized !== units[0]
         && segment.normalized.includes(units[0]!))) return [];
@@ -171,11 +171,11 @@ export function compileCreativeSourceCorrespondences(input: CreativeSourceCorres
       && sourceTextPointSlice(replyOwner.text, port.startCodePoint, port.endCodePoint, sourcePoints) === port.surface
       && (!port.connector || port.connector.startCodePoint >= reply.startCodePoint - replyOwner.charStart
         && port.connector.endCodePoint <= reply.endCodePoint - replyOwner.charStart)));
-    const segments = segmentUnicodeSurfaceV2(request.surface).lexicalSegments;
+    const segments = buildSegmentationModel(request.surface).lexicalSegments;
     const spans = new Map<string, { start: number; end: number }>();
     const eventMatches = responseEvents.map(event => ({ event, bindings: event.argumentFrame.bindings.flatMap(port => {
       if (port.roleId !== "scce.role.agent" && port.roleId !== "scce.role.patient" && port.roleId !== "scce.role.complement") return [];
-      const units = segmentUnicodeSurfaceV2(port.surface).lexicalSegments.map(row => row.normalized);
+      const units = buildSegmentationModel(port.surface).lexicalSegments.map(row => row.normalized);
       if (!units.length) return [];
       const matches = segments.flatMap((segment, index) => units.every((unit, offset) => segments[index + offset]?.normalized === unit)
         ? [{ start: segment.codePointStart, end: segments[index + units.length - 1]!.codePointEnd }] : []);
@@ -339,7 +339,7 @@ function verifyCreativeSourceCorrespondenceIndexed(row: CreativeSourceCorrespond
   });
 }
 
-function lexicalKey(text: string): string { return segmentUnicodeSurfaceV2(text).lexicalSegments.map(row => row.normalized).join("\u0001"); }
+function lexicalKey(text: string): string { return buildSegmentationModel(text).lexicalSegments.map(row => row.normalized).join("\u0001"); }
 function digest(hasher: Hasher, kind: string, value: unknown): string { return `${kind}.${hasher.digestHex(canonicalStringify(toJsonValue(value)))}`; }
 function ownsTurn(span: EvidenceSpan, turn: TranscriptTurn): boolean {
   return span.charStart <= turn.startCodePoint && span.charEnd >= turn.endCodePoint

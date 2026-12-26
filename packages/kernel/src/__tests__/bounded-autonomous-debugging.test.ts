@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   createBoundedDebugSession,
   planDebugAttempt,
-  recordDebugAttempt
+  recordDebugAttempt,
+  recordDebugReproduction
 } from "../bounded-autonomous-debugging.js";
 import type { ProgramDiagnostic, RepairOperation } from "../program-repair-kernel.js";
 import { createHasher } from "../primitives.js";
@@ -83,13 +84,13 @@ describe("recordDebugAttempt budget enforcement (plan item 191)", () => {
 
 describe("planDebugAttempt (plan item 193: responds to new diagnostic evidence)", () => {
   it("permits a novel first attempt", () => {
-    const session = createBoundedDebugSession(budget, 0);
+    const session = recordDebugReproduction(createBoundedDebugSession(budget, 0), { commandId: "test", exitCode: 1, diagnostics: [diagnostic()], now: 0 });
     const plan = planDebugAttempt(session, [diagnostic()], [operation()]);
     expect(plan.permitted).toBe(true);
   });
 
   it("refuses an identical patch proposed twice against the exact same diagnostic state", () => {
-    let session = createBoundedDebugSession(budget, 0);
+    let session = recordDebugReproduction(createBoundedDebugSession(budget, 0), { commandId: "test", exitCode: 1, diagnostics: [diagnostic()], now: 0 });
     session = recordDebugAttempt(session, {
       now: 100, diagnosticsBefore: [diagnostic()], operations: [operation()], mutatedPaths: ["fixture.ts"],
       buildSucceeded: false, testsSucceeded: false, diagnosticsAfter: [diagnostic()]
@@ -101,7 +102,7 @@ describe("planDebugAttempt (plan item 193: responds to new diagnostic evidence)"
   });
 
   it("permits a genuinely different patch hypothesis against the same diagnostic state", () => {
-    let session = createBoundedDebugSession(budget, 0);
+    let session = recordDebugReproduction(createBoundedDebugSession(budget, 0), { commandId: "test", exitCode: 1, diagnostics: [diagnostic()], now: 0 });
     session = recordDebugAttempt(session, {
       now: 100, diagnosticsBefore: [diagnostic()], operations: [operation()], mutatedPaths: ["fixture.ts"],
       buildSucceeded: false, testsSucceeded: false, diagnosticsAfter: [diagnostic()]
@@ -111,7 +112,7 @@ describe("planDebugAttempt (plan item 193: responds to new diagnostic evidence)"
   });
 
   it("refuses once the attempt budget is exhausted, even for a genuinely novel hypothesis", () => {
-    let session = createBoundedDebugSession({ maxAttempts: 1, maxWallClockMs: 60_000, maxMutatedFiles: 3 }, 0);
+    let session = recordDebugReproduction(createBoundedDebugSession({ maxAttempts: 1, maxWallClockMs: 60_000, maxMutatedFiles: 3 }, 0), { commandId: "test", exitCode: 1, diagnostics: [diagnostic()], now: 0 });
     session = recordDebugAttempt(session, {
       now: 100, diagnosticsBefore: [diagnostic()], operations: [operation()], mutatedPaths: ["fixture.ts"],
       buildSucceeded: false, testsSucceeded: false, diagnosticsAfter: [diagnostic()]

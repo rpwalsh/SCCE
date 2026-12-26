@@ -15,9 +15,9 @@ import type {
 } from "./storage.js";
 import type { Clock, EvidenceId, JsonValue } from "./types.js";
 import {
-  createDiscourseInterpretationAdjustmentV2,
-  isDiscourseInterpretationAdjustmentV2,
-  type DiscourseInterpretationAdjustmentV2
+  createDiscourseInterpretationAdjustment,
+  isDiscourseInterpretationAdjustment,
+  type DiscourseInterpretationAdjustment
 } from "./discourse-state.js";
 import {
   DEFAULT_USER_STYLE_PROFILE,
@@ -103,7 +103,7 @@ export interface DialogueCreativePreferencePair {
 }
 
 /** Source-neutral feedback that identifies the typed route the owner meant. */
-export type DialogueInterpretationCorrectionInput = Omit<DiscourseInterpretationAdjustmentV2, "schema" | "id" | "correctionIds"> & {
+export type DialogueInterpretationCorrectionInput = Omit<DiscourseInterpretationAdjustment, "schema" | "id" | "correctionIds"> & {
   correctionIds?: readonly string[];
 };
 
@@ -212,7 +212,7 @@ export function userCorrectionFromOutcome(input: {
     : toJsonValue({ sourceOutcomeId: input.outcome.id });
   let preferenceDeltaJson: JsonValue = legacyPreferenceDelta;
   if (input.interpretationCorrection) {
-    const adjustment = createDiscourseInterpretationAdjustmentV2({
+    const adjustment = createDiscourseInterpretationAdjustment({
       ...input.interpretationCorrection,
       correctionIds: [id, ...(input.interpretationCorrection.correctionIds ?? [])]
     });
@@ -456,7 +456,7 @@ export async function dialogueInterpretationAdjustmentsForConversation(
   store: DialogueMemoryStore,
   conversationId: string,
   limit = 128
-): Promise<DiscourseInterpretationAdjustmentV2[]> {
+): Promise<DiscourseInterpretationAdjustment[]> {
   if (!store.listUserCorrections) return [];
   const corrections = await store.listUserCorrections({ conversationId, limit });
   // Stores may return newest-first for efficient bounded reads.  The state
@@ -464,12 +464,12 @@ export async function dialogueInterpretationAdjustmentsForConversation(
   return [...corrections]
     .sort((left, right) => left.createdAt - right.createdAt || compareCorrectionIds(left.id, right.id))
     .map(correction => isRecord(correction.preferenceDeltaJson) ? correction.preferenceDeltaJson.interpretationAdjustment : undefined)
-    .filter(value => isDiscourseInterpretationAdjustmentV2(value))
+    .filter(value => isDiscourseInterpretationAdjustment(value))
     .map(value => {
-      const adjustment = value as unknown as DiscourseInterpretationAdjustmentV2;
+      const adjustment = value as unknown as DiscourseInterpretationAdjustment;
       // Re-materialize through the schema constructor so loaded feedback uses
       // the adjustment schema's identity hasher, independent of state hashing.
-      return createDiscourseInterpretationAdjustmentV2({
+      return createDiscourseInterpretationAdjustment({
         semanticRoleIds: adjustment.semanticRoleIds,
         requestedSlotIds: adjustment.requestedSlotIds,
         learnedFrameIds: adjustment.learnedFrameIds,

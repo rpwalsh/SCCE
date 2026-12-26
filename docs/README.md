@@ -23,8 +23,6 @@ are available to licensees and to evaluators under a signed agreement; see [COMM
   application.
 - [Spreadsheet ingestion](SPREADSHEET_INGESTION_CONTRACT.md) — supported workbook formats, limits, formula handling,
   provenance, and failure behavior.
-- [Static Pages workbench](../packages/ui/STATIC_PAGES.md) — static browser shell and the local loopback connection,
-  origin allowlist, bearer token, and pinned-source build workflow.
 
 ## Build a user-owned brain
 
@@ -36,6 +34,9 @@ are available to licensees and to evaluators under a signed agreement; see [COMM
 
 ## Evidence and evaluation
 
+- [Measured proof run, 2026-12-17](PROOF_2026-12-17.md) — ingest throughput, storage amplification, the 55-prompt battery, calibration, and the rare-math ablation, with what is not done stated plainly.
+- [Rare-math inventory](RARE_MATH_INVENTORY.md) — the `0.19782` trace (`sigmoid(-1.4)`, test fixture only), invented-constant neutralization, and its battery ablation.
+- [Gate audit](GATE_AUDIT.md) — ceremony gates removed from answering/activation; real safety/provenance gates kept.
 - [Acceptance suite](ACCEPTANCE_SUITE.md) — twenty behaviours the architecture must demonstrate, with the coverage
   each has today.
 - [Ablation](ABLATION.md) — what each component is worth, measured by disabling it. Regenerated from the run's own
@@ -44,6 +45,10 @@ are available to licensees and to evaluators under a signed agreement; see [COMM
   claim, and what a third party would need to run.
 - [Runtime reachability](RUNTIME_REACHABILITY.json) — every exported symbol, whether a real entry point reaches it,
   and a written reason for each one that is deliberately not wired (`pnpm reachability`).
+- [Repository facts](REPO_FACTS.md) — generated schema version and test/scan counts (`pnpm facts:check` enforces them).
+- [Evaluation license proposal](EVALUATION_LICENSE.md) — optional proposed evaluation terms; not an offer. The inspection-only source license is already chosen.
+- [Support](SUPPORT.md) — what support exists and what does not.
+- [Clean-machine reproduction](CLEAN_MACHINE.md) — script and checklist; non-author run still pending.
 - [Software bill of materials](SBOM.md) — third-party components, versions, and licenses, anchored to commit and
   lockfile (`pnpm sbom`).
 

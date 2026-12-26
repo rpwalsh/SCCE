@@ -1,6 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { Claim, ConstructGraph, EvidenceSpan, FieldState, GraphNode, Hasher, Hyperedge, SemanticEntailmentResult, TruthState } from "./types.js";
+import type { ProofPosture } from "./mouth-contracts.js";
 import type { IdFactory } from "./ids.js";
 import { featureSet, sourceTextSurface, toJsonValue, symbolizeData } from "./primitives.js";
 import { createProofCalculus } from "./proof-calculus.js";
@@ -43,6 +44,16 @@ export function createSemanticEntailmentEngine(options: { idFactory: IdFactory; 
       typedRelations?: readonly Hyperedge[];
       sourceExcerpts?: Array<{ text: string; evidenceId: EvidenceSpan["id"] }>;
       calibrationModels?: CalibrationModelSet;
+      /**
+       * Proof-gate posture for this check. Generative (default): the
+       * proof gate's certification-failure verdicts are recorded as
+       * provenance (proof scores) but do not demote the obligations
+       * verdict or cap its support; only a contradicted gate finding --
+       * a content result, not a certification failure -- still composes
+       * into the verdict. Grounded: the gate composes exactly as the
+       * pre-posture system behaved (demotion + support caps).
+       */
+      proofPosture?: ProofPosture;
     }): SemanticEntailmentResult {
       const claim = claimFrom(input.text, options.idFactory);
       const proofBoundaries = evidenceProofBoundaries(input.evidence);
@@ -101,7 +112,7 @@ export function createSemanticEntailmentEngine(options: { idFactory: IdFactory; 
         sourceExcerptsProvided: Boolean(input.sourceExcerpts?.length),
         hasher: options.hasher
       });
-      const semanticVerdict = polarityWitnesses.length > 0 ? "contradicted" : verdictWithProofGate(obligations.verdict, proofGate);
+      const semanticVerdict = polarityWitnesses.length > 0 ? "contradicted" : verdictWithProofGate(obligations.verdict, proofGate, input.proofPosture);
       // Evidence is a citation, not a gate: a genuinely entailed/contradicted
       // obligation-based verdict is real signal even without the separate,
       // stricter structured proof gate -- it must not be crushed to a
@@ -111,10 +122,10 @@ export function createSemanticEntailmentEngine(options: { idFactory: IdFactory; 
       // informational (surfaced as an honest caveat), never a reason to
       // withhold the answer.
       const truthState = polarityWitnesses.length > 0 ? truthStateFromSemanticVerdict(semanticVerdict)
-        : proofGate ? proofGate.truthState : truthStateFromSemanticVerdict(semanticVerdict);
+        : input.proofPosture === "grounded" && proofGate ? proofGate.truthState : truthStateFromSemanticVerdict(semanticVerdict);
       const structuralSupport = structuralResult.structuralCoverage * 0.34 + structuralResult.causalMass * 0.27 + structuralResult.faithfulnessLCB * 0.21 + structuralResult.stability * 0.18;
       const obligationSupport = proofSupportFromObligations(semanticVerdict, obligations.support, structuralSupport, result.support);
-      const rawSupport = polarityWitnesses.length > 0 ? obligationSupport : proofGateSupport(proofGate, obligationSupport);
+      const rawSupport = polarityWitnesses.length > 0 ? obligationSupport : proofGateSupport(proofGate, obligationSupport, input.proofPosture);
       const rawContradiction = Math.max(result.contradiction, structuralResult.contradiction, obligations.contradiction,
         ...polarityWitnesses.map(item => item.contradiction), proofGate?.verdict === "contradicted" ? 0.72 : 0);
       const supportCalibration = calibrateRuntimeScore({
@@ -606,18 +617,25 @@ function truthStateFromSemanticVerdict(verdict: SemanticEntailmentResult["semant
   return "truth.insufficient_evidence";
 }
 
-function verdictWithProofGate(current: SemanticEntailmentResult["semanticVerdict"], gate: SemanticProofResult | undefined): SemanticEntailmentResult["semanticVerdict"] {
+function verdictWithProofGate(current: SemanticEntailmentResult["semanticVerdict"], gate: SemanticProofResult | undefined, posture: ProofPosture = "generative"): SemanticEntailmentResult["semanticVerdict"] {
   if (!gate) return current;
   if (gate.verdict === "certified") return "entailed";
   if (gate.verdict === "contradicted") return "contradicted";
-  if (gate.verdict === "insufficient_evidence" || gate.verdict === "unsupported_prior_only" || gate.verdict === "source_bound_only" || gate.verdict === "ambiguous") return "underdetermined";
+  // Certification-failure verdicts demote the obligations verdict only in
+  // the grounded posture. In the generative posture the obligations
+  // verdict stands on its merits and the gate verdict rides in the
+  // proof scores as provenance.
+  if (posture === "grounded" && (gate.verdict === "insufficient_evidence" || gate.verdict === "unsupported_prior_only" || gate.verdict === "source_bound_only" || gate.verdict === "ambiguous")) return "underdetermined";
   return current;
 }
 
-function proofGateSupport(gate: SemanticProofResult | undefined, support: number): number {
+function proofGateSupport(gate: SemanticProofResult | undefined, support: number, posture: ProofPosture = "generative"): number {
   if (!gate) return support;
   if (gate.verdict === "certified") return Math.max(support, 0.86);
   if (gate.verdict === "contradicted") return Math.min(support, 0.18);
+  // Support caps for certification-failure verdicts are grounded-only,
+  // for the same reason as the verdict demotion above.
+  if (posture !== "grounded") return support;
   if (gate.verdict === "source_bound_only" || gate.verdict === "unsupported_prior_only") return Math.min(support, 0.28);
   if (gate.verdict === "ambiguous") return Math.min(support, 0.48);
   return Math.min(support, 0.34);

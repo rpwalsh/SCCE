@@ -193,8 +193,6 @@ function planningStage(events) {
 }
 
 function realizationStage(events) {
-  const decision = pick(events, "mouth.realize.decision", "kernel.turn").last;
-  const deterministic = pick(events, "mouth.deterministic.select", "mouth.speak").last;
   const generate = pick(events, "mouth.generate", "kernel.turn").last;
   const chars = num(rec(generate?.counts).answerChars);
   const fallbackIds = [
@@ -202,18 +200,10 @@ function realizationStage(events) {
     "mouth.source_summary_fallback.withheld",
     "mouth.contradiction_fallback",
     "mouth.contradiction_fallback.rejected_subject_only",
-    "mouth.deterministic_fallback",
     "turn.output.prompt_echo_refused"
   ].filter(stage => events.some(event => event.stage === stage));
   return {
-    status: statusFor(Boolean(generate || deterministic || decision), (chars ?? 0) > 0),
-    learnedMouthAllowed: rec(decision?.support).learnedMouthAllowed ?? null,
-    deadlineWouldRefuse: rec(decision?.support).deadlineWouldRefuse ?? null,
-    deadlineReasonId: str(rec(rec(decision?.support).decision).reason),
-    hasSemanticConstruct: rec(decision?.support).hasSemanticConstruct ?? null,
-    deterministicSurfaces: num(rec(deterministic?.counts).surfaces),
-    deterministicChosenChars: num(rec(deterministic?.counts).chosenChars),
-    deterministicUnits: num(rec(deterministic?.counts).units),
+    status: statusFor(Boolean(generate), (chars ?? 0) > 0),
     answerChars: chars,
     evidenceRefs: num(rec(generate?.counts).evidenceRefs),
     selectedCandidateId: str(rec(generate?.support).selectedCandidateId),
@@ -221,7 +211,6 @@ function realizationStage(events) {
     semanticPlanId: str(rec(generate?.support).semanticPlanId),
     forceId: str(rec(generate?.support).force),
     assistantForceId: str(rec(generate?.support).assistantForce),
-    learnedMouthAdmitted: rec(generate?.support).learnedMouthAdmitted ?? null,
     fallbackStageIds: fallbackIds
   };
 }
@@ -252,7 +241,7 @@ function withheldStage(events) {
 function surfaceStage(events) {
   const api = pick(events, "turn.output", "api.turn").last;
   const kernel = pick(events, "turn.output", "kernel.turn").last;
-  const deadline = pick(events, "turn.deadline.observed", "api.turn").last;
+  const observed = pick(events, "turn.timing.observed", "api.turn").last;
   const emitted = api ?? kernel;
   const timing = rec(rec(kernel?.support).timing);
   return {
@@ -262,10 +251,8 @@ function surfaceStage(events) {
     evidence: num(rec(emitted?.counts).evidence),
     episodeId: str(rec(kernel?.support).episodeId),
     totalMs: num(timing.totalMs) ?? num(kernel?.durationMs),
-    budgetExceededIds: arr(rec(kernel?.support).budgetExceeded).map(String),
-    deadlineStatusId: str(rec(deadline?.support).status),
-    outputSourceId: str(rec(deadline?.support).outputSource),
-    elapsedMs: num(rec(deadline?.support).elapsedMs)
+    elapsedMs: num(rec(observed?.support).elapsedMs),
+    firstVisibleFrameMs: num(rec(observed?.support).firstVisibleFrameMs)
   };
 }
 
@@ -423,14 +410,8 @@ export function renderTurn(record) {
     ["operators", fmt(s.planning.operatorCount)]
   ]));
   lines.push(row("realization", s.realization.status, [
-    ["learnedAllowed", fmt(s.realization.learnedMouthAllowed)],
-    ["deadlineRefuse", fmt(s.realization.deadlineWouldRefuse)],
-    ["deadlineReason", fmt(s.realization.deadlineReasonId)],
-    ["semConstruct", fmt(s.realization.hasSemanticConstruct)],
-    ["detSurfaces", fmt(s.realization.deterministicSurfaces)], ["detChars", fmt(s.realization.deterministicChosenChars)],
     ["chars", fmt(s.realization.answerChars)], ["evRefs", fmt(s.realization.evidenceRefs)],
     ["surfaceRealization", shortId(s.realization.surfaceRealizationId)],
-    ["learnedAdmitted", fmt(s.realization.learnedMouthAdmitted)],
     ["fallbacks", fmt(s.realization.fallbackStageIds)]
   ]));
   lines.push(row("withheld", s.withheld.status, [
@@ -444,8 +425,8 @@ export function renderTurn(record) {
   ]));
   lines.push(row("surface", s.surface.status, [
     ["chars", fmt(s.surface.answerChars)], ["ev", fmt(s.surface.evidence)],
-    ["totalMs", fmt(s.surface.totalMs)], ["deadline", fmt(s.surface.deadlineStatusId)],
-    ["outputSource", fmt(s.surface.outputSourceId)], ["budgetExceeded", fmt(s.surface.budgetExceededIds)]
+    ["totalMs", fmt(s.surface.totalMs)], ["elapsedMs", fmt(s.surface.elapsedMs)],
+    ["firstVisibleFrameMs", fmt(s.surface.firstVisibleFrameMs)]
   ]));
   lines.push(`  text        ${oneLine(s.surface.text)}`);
   return lines.join("\n");

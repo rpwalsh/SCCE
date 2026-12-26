@@ -94,6 +94,10 @@ const AUTHORITY_SIGNAL_DIMENSIONS = new Set<TurnRequirementDimension>(
   REQUESTED_AUTHORITY_IDS.flatMap(authority => Object.keys(AUTHORITY_COEFFICIENT_KEYS[authority]) as TurnRequirementDimension[])
 );
 
+const MAX_AUTHORITY_PROTOTYPE_DIMENSIONS = Math.max(
+  ...REQUESTED_AUTHORITY_IDS.map(authority => Object.keys(AUTHORITY_COEFFICIENT_KEYS[authority]).length)
+);
+
 /**
  * Language-neutral requirement prototypes shared by explicit structured
  * authority and source-backed request-language learning.
@@ -116,9 +120,16 @@ export function scoreRequestAuthority(
   const logit = TURN_REQUIREMENT_DIMENSIONS.reduce((sum, dimension) => (
     sum + (coefficients[dimension] ?? 0) * (requirementField[dimension] - turnRequirementNeutralValue(dimension, requirementField))
   ), 0);
-  // Keep this as a bounded routing energy. It is deliberately not exposed as
-  // a probability until a caller applies its own calibrated model.
-  return clamp01(calibrated("request_authority.projection_bias") + logit / calibrated("request_authority.projection_scale"));
+  // Neutral composition: signed deviations from the neutral reading,
+  // summed over the prototype and scaled by the largest prototype size
+  // (dimensions an authority does not map count as neutral votes, so a
+  // smaller prototype cannot win on dilution alone -- measured: mean
+  // normalization routed factual evidence to "action" purely because its
+  // prototype has 5 dimensions against factual's 7). Deviations lie in
+  // [-0.5, 0.5], so bias + sum/maxPrototype is in [0, 1] with no hand-set
+  // scale. Deliberately not a probability until a caller applies its own
+  // calibrated model.
+  return clamp01(calibrated("request_authority.projection_bias") + logit / MAX_AUTHORITY_PROTOTYPE_DIMENSIONS);
 }
 
 /** Retains generated hypotheses while carrying canonical authority admission to final selection. */
@@ -220,7 +231,12 @@ export function projectRequestAuthority(input: ProjectRequestAuthorityInput): Re
   ) as Record<RequestedAuthority, number>;
   const ranked = REQUESTED_AUTHORITY_IDS
     .map(authority => ({ authority, score: scores[authority] }))
-    .sort((left, right) => right.score - left.score || (left.authority < right.authority ? -1 : left.authority > right.authority ? 1 : 0));
+    // Ties go to factual, the neutral authority, not to alphabetical order:
+    // evidence that votes equally for several lanes has not separated them
+    // from the default lane.
+    .sort((left, right) => right.score - left.score
+      || (left.authority === "factual" ? -1 : right.authority === "factual" ? 1 : 0)
+      || (left.authority < right.authority ? -1 : left.authority > right.authority ? 1 : 0));
   // Provenance only: that evidence reached requirement derivation, including where contributions cancelled.
   const contributionPresent = requirements.contributedDimensions === undefined
     ? true

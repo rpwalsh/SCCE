@@ -70,7 +70,7 @@ let lastId = "";
 while (totals.parents < LIMIT) {
   const { rows } = await client.query(
     `SELECT e.id, e.source_id, e.source_version_id, e.content_hash, e.media_type, e.byte_start, e.byte_end, e.char_start, e.char_end,
-            e.trust_vector, e.provenance_json, e.information_label, e.observed_at, e.status, e.alpha,
+            e.trust_vector, e.provenance_json, e.information_label_id, e.observed_at, e.status, e.alpha,
             sv.content_hash AS source_content_hash
        FROM ${t("evidence_spans")} e JOIN ${t("source_versions")} sv ON sv.id=e.source_version_id
       WHERE e.status='promoted' AND e.byte_end-e.byte_start > $1 AND e.id > $2
@@ -156,7 +156,7 @@ while (totals.parents < LIMIT) {
              (id, source_id, source_version_id, chunk_id, content_hash, media_type,
               byte_start, byte_end, char_start, char_end, text_preview,
               language_hints, script_hints, trust_vector, provenance_json, features,
-              status, alpha, observed_at, information_label)
+              status, alpha, observed_at, information_label_id)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
            ON CONFLICT (id) DO NOTHING`,
           [
@@ -166,7 +166,7 @@ while (totals.parents < LIMIT) {
             child.languageHints ?? {}, child.scriptHints ?? {},
             childTrustVector, parent.provenance_json ?? {},
             child.features, parent.status, childAlpha, parent.observed_at,
-            parent.information_label
+            parent.information_label_id
           ]
         );
         if (res.rowCount === 0) { totals.skipped++; continue; }

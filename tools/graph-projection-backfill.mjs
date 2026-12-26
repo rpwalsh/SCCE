@@ -43,7 +43,7 @@ const unprojected = await storage.query(`
     ${uriLike ? "AND s.canonical_uri LIKE $2" : ""}
     AND NOT EXISTS (
       SELECT 1 FROM ${storage.table("graph_evidence_associations")} association
-      WHERE association.entity_kind='node' AND association.evidence_id=e.id
+      WHERE association.entity_kind=1 AND association.evidence_key=e.surrogate_key
     )
   GROUP BY e.source_id, e.source_version_id
   ORDER BY COUNT(*) DESC

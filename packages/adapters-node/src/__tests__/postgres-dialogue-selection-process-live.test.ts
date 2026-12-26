@@ -5,12 +5,12 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
-  createDiscourseProvenanceBindingV2,
-  createDiscourseTurnObservationV2,
-  createDialogueCognitiveMemoryV2,
+  createDiscourseProvenanceBinding,
+  createDiscourseTurnObservation,
+  createDialogueCognitiveMemory,
   createHasher,
-  createDiscourseInterpretationAdjustmentV2,
-  resolveDiscourseStateV2,
+  createDiscourseInterpretationAdjustment,
+  resolveDiscourseState,
   userCorrectionFromOutcome,
   type ConversationOutcomeRecord
 } from "@scce/kernel";
@@ -35,7 +35,7 @@ describe("Postgres process-bound typed dialogue selection", () => {
         await adapter.migrate();
         const hasher = createHasher();
         const resolved = createFixtureState(conversationId, hasher);
-        const memory = createDialogueCognitiveMemoryV2({ store: adapter.dialogueMemory, hasher });
+        const memory = createDialogueCognitiveMemory({ store: adapter.dialogueMemory, hasher });
         await memory.persist(resolved.state, 1_000, null);
 
         const baseline = await runChild({ schema, conversationId });
@@ -72,7 +72,7 @@ describe("Postgres process-bound typed dialogue selection", () => {
           now: 1_200
         });
         await adapter.dialogueMemory.putUserCorrection(correction);
-        const expectedAdjustment = createDiscourseInterpretationAdjustmentV2({
+        const expectedAdjustment = createDiscourseInterpretationAdjustment({
           semanticRoleIds: ["role.process.subject"],
           requestedSlotIds: ["slot.process.subject"],
           learnedFrameIds: ["frame.process.lookup"],
@@ -133,8 +133,8 @@ async function runChild(input: { schema: string; conversationId: string }): Prom
 
 const CHILD_SCRIPT = String.raw`
 import { createPostgresStorageAdapter } from "./packages/adapters-node/dist/index.js";
-import { createDialogueCognitiveMemoryV2, dialogueInterpretationAdjustmentsForConversation, createHasher, createJudge, DEFAULT_POLICY } from "./packages/kernel/dist/index.js";
-import { applyDialogueInterpretationAdjustmentsV2, typedDialoguePreselectionV2 } from "./packages/kernel/dist/production-turn-runtime.js";
+import { createDialogueCognitiveMemory, dialogueInterpretationAdjustmentsForConversation, createHasher, createJudge, DEFAULT_POLICY } from "./packages/kernel/dist/index.js";
+import { applyDialogueInterpretationAdjustments, typedDialoguePreselection } from "./packages/kernel/dist/production-turn-runtime.js";
 
 const schema = process.env.SCCE_CHILD_SCHEMA;
 const conversationId = process.env.SCCE_CHILD_CONVERSATION;
@@ -142,7 +142,7 @@ if (!schema || !conversationId) throw new Error("child dialogue selection inputs
 const adapter = createPostgresStorageAdapter({ url: process.env.SCCE_TEST_DATABASE_URL, schema });
 try {
   const hasher = createHasher();
-  const memory = createDialogueCognitiveMemoryV2({ store: adapter.dialogueMemory, hasher });
+  const memory = createDialogueCognitiveMemory({ store: adapter.dialogueMemory, hasher });
   const state = await memory.latest(conversationId);
   if (!state) throw new Error("child could not reload persisted cognitive state");
   const adjustments = await dialogueInterpretationAdjustmentsForConversation(adapter.dialogueMemory, conversationId);
@@ -154,9 +154,9 @@ try {
     evidenceIds: ["evidence.a", "evidence.b"]
   };
   const graph = { nodes: [graphNode("node.a", "evidence.a"), graphNode("node.b", "evidence.b")], edges: [], hyperedges: [] };
-  const preselection = typedDialoguePreselectionV2({ conversationId, turnId: "turn.novel", turnIndex: state.turnIndex + 1, roleId: "session.role.owner", surfaceHash: hasher.digestHex("novel"), requirementField, entailment, graph, selectedEvidence, previousState: state, hasher });
+  const preselection = typedDialoguePreselection({ conversationId, turnId: "turn.novel", turnIndex: state.turnIndex + 1, roleId: "session.role.owner", surfaceHash: hasher.digestHex("novel"), requirementField, entailment, graph, selectedEvidence, previousState: state, hasher });
   const field = { candidates: [candidate("candidate.a", "answer A", "evidence.a"), candidate("candidate.b", "answer B", "evidence.b")], surfaceMass: [{ candidateId: "candidate.a", mass: 0.5, reason: "fixture" }, { candidateId: "candidate.b", mass: 0.5, reason: "fixture" }], audit: {}, scoreTrace: [] };
-  const adjusted = applyDialogueInterpretationAdjustmentsV2({ field, candidates: preselection.candidates, adjustments });
+  const adjusted = applyDialogueInterpretationAdjustments({ field, candidates: preselection.candidates, adjustments });
   const decision = createJudge({ random: () => 0 }).select({ field: adjusted, policy: DEFAULT_POLICY, requestedAuthority: "factual", requirementField });
   const audit = decision.selected.audit && typeof decision.selected.audit === "object" && !Array.isArray(decision.selected.audit) ? decision.selected.audit.typedDialogueSelection : undefined;
   const auditAdjustmentIds = audit && typeof audit === "object" && !Array.isArray(audit) && Array.isArray(audit.adjustmentIds) ? audit.adjustmentIds.map(String) : [];
@@ -180,7 +180,7 @@ function requirementFieldFor(ids) {
 `;
 
 function createFixtureState(conversationId: string, hasher: ReturnType<typeof createHasher>) {
-  const observation = createDiscourseTurnObservationV2({
+  const observation = createDiscourseTurnObservation({
     conversationId,
     turnId: "turn.persisted",
     turnIndex: 1,
@@ -205,7 +205,7 @@ function createFixtureState(conversationId: string, hasher: ReturnType<typeof cr
     }]
   }, hasher);
   const referents = [referent("referent.a", "node.a", "claim.a"), referent("referent.b", "node.b", "claim.b")];
-  const provenanceBindings = referents.map(item => createDiscourseProvenanceBindingV2({
+  const provenanceBindings = referents.map(item => createDiscourseProvenanceBinding({
     observationId: observation.id,
     mentionId: "mention.persisted",
     referentId: item.id,
@@ -216,7 +216,7 @@ function createFixtureState(conversationId: string, hasher: ReturnType<typeof cr
     sourceVersionIds: item.sourceVersionIds,
     contradictionIds: []
   }, hasher));
-  return resolveDiscourseStateV2({
+  return resolveDiscourseState({
     observation,
     referents,
     topics: [topic("topic.a", "referent.a", "node.a", "claim.a"), topic("topic.b", "referent.b", "node.b", "claim.b")],

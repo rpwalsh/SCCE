@@ -95,7 +95,7 @@ export async function handleRepoCallSites(args: { symbol: string; maxResults?: n
 
 /**
  * Prefers SCCE's declarative `export const ROUTES = [{ method, path, ... }]`
- * table in packages/server/src/routes.ts (the actual source of truth for
+ * table in packages/server/src/route-manifest.ts (the actual source of truth for
  * this repo's manual, non-framework HTTP dispatch), falling back to a text
  * scan for other dispatch styles (Express/Fastify/Hono-shaped or
  * `req.method === ... && url.pathname === ...`) so this tool stays useful
@@ -114,11 +114,11 @@ export async function handleRepoRoutes(): Promise<string> {
 }
 
 function declarativeRoutesTable(root: string): Array<{ method: string; path: string; label?: string; mutates?: boolean; requiresDb?: boolean }> | undefined {
-  const candidate = join(root, 'packages', 'server', 'src', 'routes.ts');
+  const candidate = join(root, 'packages', 'server', 'src', 'route-manifest.ts');
   if (!existsSync(candidate)) return undefined;
   try {
     const text = readFileSync(candidate, 'utf8');
-    const match = text.match(/export const ROUTES\s*=\s*\[([\s\S]*?)\n\];/);
+    const match = text.match(/export const ROUTES(?::[^=]+)?=\s*\[([\s\S]*?)\n\];/);
     if (!match?.[1]) return undefined;
     const rows: Array<{ method: string; path: string; label?: string; mutates?: boolean; requiresDb?: boolean }> = [];
     const rowRe = /\{\s*method:\s*"([A-Z]+)",\s*path:\s*"([^"]+)"(?:,\s*label:\s*"([^"]*)")?(?:,\s*mutates:\s*(true|false))?(?:,\s*requiresDb:\s*(true|false))?/g;

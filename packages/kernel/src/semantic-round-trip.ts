@@ -5,6 +5,7 @@ import type { SemanticAtom } from "./semantic-proof-types.js";
 import { atomizeText } from "./semantic-proof-system.js";
 import { SEMANTIC_CONSTRAINT, SEMANTIC_SOURCE } from "./semantic-codes.js";
 import { weightedJaccard } from "./primitives.js";
+import { calibrated } from "./calibrations/prod-calibrations.js";
 
 /**
  * Plan items 142-143. Semantic round-trip validation over extracted atoms:
@@ -144,7 +145,7 @@ function atomMeanings(atoms: readonly SemanticAtom[]): Map<string, string> {
   return meanings;
 }
 
-const MATCH_SIMILARITY_THRESHOLD = 0.5;
+// Bootstrap value in the calibration table (round_trip.atom_match_similarity_floor), read at call time so a fitted value can replace it.
 
 /**
  * Same predicate and the same *set* of role names (regardless of value)
@@ -154,7 +155,7 @@ const MATCH_SIMILARITY_THRESHOLD = 0.5;
  * case of a reversed/substituted-argument corruption, where *every*
  * role's value differs (the whole point of the corruption), which would
  * otherwise leave token-overlap similarity too low to clear
- * `MATCH_SIMILARITY_THRESHOLD` on its own -- exactly the case a round-
+ * the match-similarity floor on its own -- exactly the case a round-
  * trip validator most needs to still recognize as one matched pair with
  * a real mismatch, not silently miss as two unrelated atoms.
  */
@@ -188,7 +189,7 @@ function matchAtoms(
   for (const a of atomsA) {
     for (const ahat of atomsAhat) {
       const similarity = weightedJaccard(atomFeatures(a), atomFeatures(ahat));
-      if (similarity >= MATCH_SIMILARITY_THRESHOLD || sameClaimShape(a, ahat)) {
+      if (similarity >= calibrated("round_trip.atom_match_similarity_floor") || sameClaimShape(a, ahat)) {
         candidates.push({ aId: a.id, ahatId: ahat.id, similarity });
       }
     }
@@ -281,9 +282,24 @@ export interface FactualRoundTripCycleTrace {
   distance: SemanticRoundTripDistance;
 }
 
+/**
+ * Why the gate refused, in terms a caller can decide on. `mutation` is the
+ * sound withholding case: the surface changed a claim it was given
+ * (reversal, polarity, quantity, time, modality, force, role binding).
+ * `added` means the surface asserts atoms the intended text does not
+ * contain, which discourse framing alone can cause; `changed` means a
+ * matched atom's represented meaning differs without a named mutation --
+ * article insertion alone produces it, so it is audited, not withheld on;
+ * `omission` only
+ * refuses under requireComplete; `empty`/`invalid` mean no interpretation
+ * existed to judge.
+ */
+export type RoundTripRejectionKind = "mutation" | "changed" | "added" | "omission" | "empty" | "invalid";
+
 export interface FactualRoundTripGateResult {
   accepted: boolean;
   reason?: string;
+  rejectionKind?: RoundTripRejectionKind;
   cycleTrace: FactualRoundTripCycleTrace;
 }
 
@@ -310,7 +326,7 @@ export function factualRoundTripGate(input: {
       modalityMismatches: [], discourseForceMismatches: []
     };
     return {
-      accepted: false, reason: `invalid semantic interpretation: ${error.message}`,
+      accepted: false, rejectionKind: "invalid", reason: `invalid semantic interpretation: ${error.message}`,
       cycleTrace: { schema: SEMANTIC_ROUND_TRIP_SCHEMA, intendedText: input.intendedText,
         realizedText: input.realizedText, atomsA: [], atomsAhat: [], distance }
     };
@@ -326,12 +342,13 @@ export function factualRoundTripGate(input: {
   if (distance.added.length > 0) {
     return {
       accepted: false,
+      rejectionKind: "added",
       reason: `realized text asserts ${distance.added.length} atom(s) with no counterpart in the intended meaning`,
       cycleTrace
     };
   }
   if (atomsA.length === 0 || atomsAhat.length === 0) {
-    return { accepted: false, reason: "semantic round trip has no interpreted intended or realized claim", cycleTrace };
+    return { accepted: false, rejectionKind: "empty", reason: "semantic round trip has no interpreted intended or realized claim", cycleTrace };
   }
   const mutations = [
     ["role reversal", distance.reversed],
@@ -343,7 +360,7 @@ export function factualRoundTripGate(input: {
   ] as const;
   const mutation = mutations.find(([, pairs]) => pairs.length > 0);
   if (mutation) {
-    return { accepted: false, reason: `realized text changes ${mutation[0]} on ${mutation[1].length} matched atom(s)`, cycleTrace };
+    return { accepted: false, rejectionKind: "mutation", reason: `realized text changes ${mutation[0]} on ${mutation[1].length} matched atom(s)`, cycleTrace };
   }
   const meaningsA = atomMeanings(atomsA);
   const meaningsAhat = atomMeanings(atomsAhat);
@@ -351,6 +368,7 @@ export function factualRoundTripGate(input: {
   if (changed.length > 0) {
     return {
       accepted: false,
+      rejectionKind: "changed",
       reason: `realized text changes a predicate, role binding or constraint on ${changed.length} matched atom(s)`,
       cycleTrace
     };
@@ -358,6 +376,7 @@ export function factualRoundTripGate(input: {
   if (input.requireComplete && distance.missing.length > 0) {
     return {
       accepted: false,
+      rejectionKind: "omission",
       reason: `realized text omits ${distance.missing.length} required atom(s) from the intended meaning`,
       cycleTrace
     };

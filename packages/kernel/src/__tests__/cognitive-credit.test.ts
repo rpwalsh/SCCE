@@ -75,7 +75,6 @@ function turnView(overrides: Partial<CognitiveCreditTurnView> = {}): CognitiveCr
     },
     retrievalRoles: [{ evidenceId: "evidence_span.3cfead17", nodeId: "node_145cc4d1", role: "anchor", score: 0.66, scoreTraces: [], reason: "title-lead" }],
     evidenceIds: ["evidence_span.3cfead17"],
-    timing: { budgetExceeded: [] },
     createdAt: 1_789_586_862_681,
     ...overrides
   };

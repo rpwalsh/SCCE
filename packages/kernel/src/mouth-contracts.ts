@@ -4,7 +4,7 @@ import type { CorrectionRuleRecord, LanguagePatternRecord } from "./storage.js";
 import type { CreativeRequestFrame } from "./creative-event-compatibility.js";
 import type { NarrativeConditioning } from "./document-generation-session.js";
 import type { CandidateSurface } from "./candidate.js";
-import type { DiscoursePlanningHandoffV2 } from "./discourse-state.js";
+import type { DiscoursePlanningHandoff } from "./discourse-state.js";
 import type { CognitiveProposal, PlannedClaim } from "./cognitive-planner.js";
 import type {
   ConstructGraph,
@@ -92,8 +92,32 @@ export interface MouthSemanticInput {
   relations?: MouthSemanticRelation[];
 }
 
+/**
+ * The proof engine's gate verdicts for a turn, as recorded on the
+ * entailment's proof scores. A verdict is provenance: it says how the
+ * answer's claims fared under certification, in every posture.
+ */
+export type ProofGateVerdict = "certified" | "insufficient_evidence" | "contradicted" | "unsupported_prior_only" | "source_bound_only" | "ambiguous";
+
+/**
+ * How the proof gate may act on a turn.
+ * - "generative" (the default): the system is a general AI -- the best
+ *   candidate is emitted on its merits (generation quality, graph
+ *   support, coherence) and the proof verdict rides along as a
+ *   certified/uncertified label. Lack of certification never vetoes or
+ *   degrades an answer into a decline; abstention is reserved for
+ *   genuinely having no material or construction.
+ * - "grounded": proof-bound mode -- certification gates the factual
+ *   surface exactly as the pre-posture system behaved. Selected
+ *   explicitly by a caller (turn metadata `proofPosture`) or by
+ *   deployment config (`SCCE_PROOF_POSTURE=grounded`).
+ */
+export type ProofPosture = "generative" | "grounded";
+
 export interface SpeakInput {
   verifiedComputation?: import("./source-computation-acquisition.js").VerifiedSourceComputationResult;
+  /** Proof-gate posture for this turn; absent means "generative". See ProofPosture. */
+  proofPosture?: ProofPosture;
   conversationId?: string;
   requestTurnId?: string;
   previousConversationPlan?: import("./conversation-plan-memory.js").ConversationPlanState;
@@ -156,8 +180,8 @@ export interface SpeakInput {
   conversationTurns?: readonly ConversationTurnSurface[];
   /** The induced act this request classified as. An active, non-neutral act is what licenses the conversation-bound lane. */
   requestCommunicativeAct?: RequestCommunicativeActClassification;
-  /** Proof-bearing V2 continuity from the canonical production turn. */
-  dialoguePlanningHandoff?: DiscoursePlanningHandoffV2;
+  /** Proof-bearing discourse continuity from the canonical production turn. */
+  dialoguePlanningHandoff?: DiscoursePlanningHandoff;
   semanticInput?: MouthSemanticInput;
   /** Lets a short bound value (a bare date/time/name the request's own subject+relation demanded, e.g. "20:17"
    *  for "when did X land") satisfy coverage without lexically restating the request -- see coversRequest below. */
@@ -190,6 +214,13 @@ export interface SpokenOutput {
    */
   surfaceValid: boolean;
   hardSurfaceViolationIds: string[];
+  /**
+   * Proof provenance of the emitted surface, present in every posture:
+   * the proof gate's verdict for the turn and whether it certified.
+   * In the generative posture this is a label only -- it never gated
+   * the surface. In the grounded posture it records the gate's action.
+   */
+  proofProvenance?: { verdict?: ProofGateVerdict; certified: boolean; posture: ProofPosture };
   /** The selected learned construction's typed meaning/surface cycle, if one won. */
   constructionCycleOutcome?: ConstructionCycleConsistencyOutcome;
 }

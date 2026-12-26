@@ -57,6 +57,8 @@ export type AssistantForceClass =
   | "conjecture"
   /** The sources were read, they disagree, and each is reported rather than one of them being asserted. */
   | "source_conflict_reported"
+  /** The premise was checked against evidence and refuted; the answer denies it. Not a lack of support. */
+  | "premise_contradicted"
   | "realization_unavailable"
   | "insufficient_support";
 
@@ -398,7 +400,7 @@ export interface MatrixSnapshot {
 export interface AlphaNormalizationDiagnostics {
   schema: "scce.alpha_normalization.v1";
   mode: "empirical_quantiles" | "configured" | "degenerate_sample" | "empty_sample";
-  method: "hyndman_fan_type_7" | "configured_legacy_threshold_transform" | "degenerate_anchor_interpolation" | "neutral_empty_sample_fallback";
+  method: "hyndman_fan_type_7" | "configured_anchor_interpolation" | "degenerate_anchor_interpolation" | "neutral_empty_sample_fallback";
   configuredAlpha: number | null;
   quantileProbabilities: readonly [number, number, number, number] | null;
   sample: {
@@ -1217,7 +1219,6 @@ export interface TurnResult {
   runtimeMotion?: JsonValue;
   discourseObject?: JsonValue;
   proofCarryingAnswer?: JsonValue;
-  pface?: JsonValue;
   languageAcquisition?: JsonValue;
   translation?: JsonValue;
   mouth?: JsonValue;
@@ -1257,13 +1258,6 @@ export interface TurnTiming {
   forecastMs?: number;
   maintenanceMs?: number;
   persistenceMode: "foreground" | "deferred";
-  budgetsMs: {
-    graphSlice: number;
-    proof: number;
-    mouth: number;
-    total: number;
-  };
-  budgetExceeded: string[];
   /** Measured, not estimated: what this turn actually consumed. */
   resourceUsage?: {
     cpuUserMs: number;
@@ -1316,6 +1310,13 @@ export interface IngestInput {
   sourceAdmission: SourceAdmissionContext;
   sourceTrust: SourceTrust;
   informationLabel?: InformationLabel;
+  /**
+   * Explicit opt-in: compile capability demonstrations found in this source
+   * into executable capability constructions. Default off -- ingesting a
+   * document must never silently teach the runtime new actions it can take.
+   * Only a caller who asked for exactly that sets this.
+   */
+  compileCapabilityDemonstrations?: boolean;
 }
 
 export interface IngestResult {

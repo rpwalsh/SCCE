@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<23c7f3703c91165fe1ef2e43e6549f92>>
+ * @generated SignedSource<<067a1bd6fb88d31d08c942d005818867>>
  * @lightSyntaxTransform
  */
 
@@ -13,10 +13,13 @@ export type WorkbenchTask_task$data = {
   readonly frames: {
     readonly edges: ReadonlyArray<{
       readonly node: {
+        readonly elapsedMs: number | null | undefined;
+        readonly error: string | null | undefined;
         readonly id: string;
         readonly kind: string;
         readonly phase: string | null | undefined;
         readonly sequence: number;
+        readonly status: number | null | undefined;
       };
     }>;
   };
@@ -24,6 +27,7 @@ export type WorkbenchTask_task$data = {
   readonly latestFrame: {
     readonly answer: string | null | undefined;
     readonly assistantForce: string | null | undefined;
+    readonly decline: any | null | undefined;
     readonly detail: any | null | undefined;
     readonly error: string | null | undefined;
     readonly id: string;
@@ -36,6 +40,7 @@ export type WorkbenchTask_task$data = {
   readonly persistence: string;
   readonly result: {
     readonly answer: string | null | undefined;
+    readonly decline: any | null | undefined;
     readonly detail: any | null | undefined;
     readonly entailment: any | null | undefined;
     readonly episodeId: string | null | undefined;
@@ -122,6 +127,13 @@ v8 = {
   "kind": "ScalarField",
   "name": "detail",
   "storageKey": null
+},
+v9 = {
+  "alias": null,
+  "args": null,
+  "kind": "ScalarField",
+  "name": "decline",
+  "storageKey": null
 };
 return {
   "argumentDefinitions": [
@@ -199,6 +211,7 @@ return {
         (v7/*:: as any*/),
         (v2/*:: as any*/),
         (v8/*:: as any*/),
+        (v9/*:: as any*/),
         {
           "alias": null,
           "args": null,
@@ -242,6 +255,7 @@ return {
           "storageKey": null
         },
         (v8/*:: as any*/),
+        (v9/*:: as any*/),
         {
           "alias": null,
           "args": null,
@@ -331,6 +345,15 @@ return {
                 (v7/*:: as any*/),
                 (v4/*:: as any*/),
                 (v3/*:: as any*/),
+                (v2/*:: as any*/),
+                (v6/*:: as any*/),
+                {
+                  "alias": null,
+                  "args": null,
+                  "kind": "ScalarField",
+                  "name": "elapsedMs",
+                  "storageKey": null
+                },
                 {
                   "alias": null,
                   "args": null,
@@ -385,6 +408,6 @@ return {
 };
 })();
 
-(node as any).hash = "1f9c63d4f0f1a862ee54209d37381521";
+(node as any).hash = "ba6896a941ccc68500d18a56b7a8d79e";
 
 export default node;

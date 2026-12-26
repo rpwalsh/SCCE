@@ -1,20 +1,20 @@
 {
- "generatedAt": "2026-11-11T07:46:41.043Z",
+ "generatedAt": "2026-12-18T02:02:44.395Z",
  "method": "word-match over source reachable from the real entry points; a name shared with a method or local elsewhere reads as reached, so the orphan count is a lower bound",
  "totals": {
-  "exports": 3010,
-  "reached": 2204,
-  "internalHelpersOnly": 693,
-  "orphans": 113,
-  "declaredConstants": 5,
-  "compatibilityAliases": 18,
+  "exports": 3841,
+  "reached": 2760,
+  "internalHelpersOnly": 923,
+  "orphans": 158,
+  "declaredConstants": 6,
+  "compatibilityAliases": 23,
   "legacyMigration": 0,
-  "hostContracts": 1,
-  "testOnlyHelpers": 59,
-  "implementedButUncalled": 89,
-  "ofWhichCoveredByTestsOnly": 59,
-  "ofWhichNoCallerAnywhere": 23,
-  "ofWhichDeliberatelyUnwired": 13,
+  "hostContracts": 0,
+  "testOnlyHelpers": 85,
+  "implementedButUncalled": 129,
+  "ofWhichCoveredByTestsOnly": 85,
+  "ofWhichNoCallerAnywhere": 37,
+  "ofWhichDeliberatelyUnwired": 11,
   "retiredLanguageJoinProductionReferences": 0
  },
  "retiredLanguageJoinSubsystem": {
@@ -22,6 +22,24 @@
   "forbiddenReferences": []
  },
  "orphans": [
+  {
+   "name": "CANONICAL_EVIDENCE_SPAN_TEXT_SCHEMA",
+   "file": "packages/adapters-node/src/canonical-evidence-span-text.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "createCanonicalEvidenceSpanTextHydrator",
+   "file": "packages/adapters-node/src/canonical-evidence-span-text.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
   {
    "name": "createSnippetVerifier",
    "file": "packages/adapters-node/src/code-verification.ts",
@@ -34,6 +52,15 @@
   {
    "name": "findCodeVerifierForPath",
    "file": "packages/adapters-node/src/code-verifier-discovery.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "readConlluDocuments",
+   "file": "packages/adapters-node/src/conllu-source-reader.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -68,6 +95,42 @@
    "testOnly": false
   },
   {
+   "name": "qualifyRetainedLedgerPositions",
+   "file": "packages/adapters-node/src/event-ledger-position.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "verifyPostgresEventLedgerRows",
+   "file": "packages/adapters-node/src/governance-probe.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "persistLexicalCorpus",
+   "file": "packages/adapters-node/src/lexical-corpus-store.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "memoizeByIdentity",
+   "file": "packages/adapters-node/src/memory-admission.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "clearSourceTitleCache",
    "file": "packages/adapters-node/src/postgres.ts",
    "caller": "",
@@ -84,15 +147,6 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
-  },
-  {
-   "name": "repairProgramArtifacts",
-   "file": "packages/adapters-node/src/program-repair.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": true
   },
   {
    "name": "manifestFileNames",
@@ -140,8 +194,17 @@
    "testOnly": false
   },
   {
+   "name": "sourceTextReplayBindingSetPayloadJson",
+   "file": "packages/adapters-node/src/source-text-replay-binding-set-store.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
    "name": "verifiedResumeOffset",
-   "file": "packages/adapters-node/src/wikipedia-v3-ingestor.ts",
+   "file": "packages/adapters-node/src/wikipedia-ingestor.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -150,7 +213,7 @@
   },
   {
    "name": "residentSafetyBoundMiBForTest",
-   "file": "packages/adapters-node/src/wikipedia-v3-ingestor.ts",
+   "file": "packages/adapters-node/src/wikipedia-ingestor.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": true,
@@ -159,7 +222,7 @@
   },
   {
    "name": "alignmentEventPayloadFor",
-   "file": "packages/adapters-node/src/wikipedia-v3-ingestor.ts",
+   "file": "packages/adapters-node/src/wikipedia-ingestor.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -174,6 +237,15 @@
    "alias": true,
    "hostContract": false,
    "testOnly": true
+  },
+  {
+   "name": "denseToCsr",
+   "file": "packages/kernel/src/alpha-layer/sparse.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
   },
   {
    "name": "csrScale",
@@ -193,6 +265,24 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "approvalAuditRecord",
+   "file": "packages/kernel/src/approval-loopback.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "createAuditEngine",
+   "file": "packages/kernel/src/audit.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "boundaryEstimatorNumericalFitCount",
@@ -220,6 +310,15 @@
    "alias": false,
    "hostContract": false,
    "testOnly": true
+  },
+  {
+   "name": "createBuildTestCapabilityExecutor",
+   "file": "packages/kernel/src/build-test-capability.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
   },
   {
    "name": "structuredSurface",
@@ -284,6 +383,15 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "defaultConnectorConfigs",
+   "file": "packages/kernel/src/connector-governance.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "realizeLearnedSurfaceFromMemory",
@@ -376,7 +484,7 @@
    "testOnly": true
   },
   {
-   "name": "interpretationAdjustmentDeltaForTypedCandidateV2",
+   "name": "interpretationAdjustmentDeltaForTypedCandidate",
    "file": "packages/kernel/src/discourse-state.ts",
    "caller": "",
    "usedInOwnFile": false,
@@ -385,8 +493,8 @@
    "testOnly": false
   },
   {
-   "name": "createJsonlEvalProvider",
-   "file": "packages/kernel/src/eval/blind-eval.ts",
+   "name": "conductanceEquation",
+   "file": "packages/kernel/src/equation-operators.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -394,8 +502,8 @@
    "testOnly": true
   },
   {
-   "name": "runBlindPairwiseEval",
-   "file": "packages/kernel/src/eval/blind-eval.ts",
+   "name": "heatDiffuse",
+   "file": "packages/kernel/src/equation-operators.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -403,40 +511,58 @@
    "testOnly": true
   },
   {
-   "name": "blindEvalReportMarkdown",
-   "file": "packages/kernel/src/eval/blind-eval.ts",
+   "name": "wavePropagate",
+   "file": "packages/kernel/src/equation-operators.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "spectralPartition",
+   "file": "packages/kernel/src/equation-operators.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "leastActionPath",
+   "file": "packages/kernel/src/equation-operators.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "freeEnergyObjective",
+   "file": "packages/kernel/src/equation-operators.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "boltzmannDistribution",
+   "file": "packages/kernel/src/equation-operators.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "evidenceAuditRecord",
+   "file": "packages/kernel/src/evidence.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
    "hostContract": false,
    "testOnly": false
-  },
-  {
-   "name": "createCorpusObjectManifest",
-   "file": "packages/kernel/src/evidence-ref.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": true
-  },
-  {
-   "name": "createEvidenceRef",
-   "file": "packages/kernel/src/evidence-ref.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": true
-  },
-  {
-   "name": "resolveEvidenceRefs",
-   "file": "packages/kernel/src/evidence-ref.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": false,
-   "testOnly": true
   },
   {
    "name": "clearFreeFormLexicon",
@@ -457,6 +583,15 @@
    "testOnly": true
   },
   {
+   "name": "informationLabelAudit",
+   "file": "packages/kernel/src/information-flow.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
    "name": "attributionReport",
    "file": "packages/kernel/src/ingest-stage-trace.ts",
    "caller": "",
@@ -473,6 +608,33 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "localizationLanguages",
+   "file": "packages/kernel/src/issue-symbol-localization.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "extractTypeScriptSymbols",
+   "file": "packages/kernel/src/issue-symbol-localization.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "measureLocalization",
+   "file": "packages/kernel/src/issue-symbol-localization.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "kneserNeyMaterializationCounts",
@@ -511,11 +673,65 @@
    "testOnly": false
   },
   {
+   "name": "lexicalMembershipWitnesses",
+   "file": "packages/kernel/src/lexical-semantic-memory.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "clearLexicalSemanticMemory",
+   "file": "packages/kernel/src/lexical-semantic-memory.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "requestLeadingScaffoldingUnit",
    "file": "packages/kernel/src/local-evidence-runtime.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "answerhoodMemoWorkStats",
+   "file": "packages/kernel/src/local-evidence-runtime.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "clearAnswerhoodWorkMemos",
+   "file": "packages/kernel/src/local-evidence-runtime.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "lastAnchorFitDiagnostics",
+   "file": "packages/kernel/src/local-evidence-runtime.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "spanIsSourceFrontMatter",
+   "file": "packages/kernel/src/local-evidence-runtime.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": true,
    "hostContract": false,
    "testOnly": true
   },
@@ -540,14 +756,76 @@
    "testOnly": false
   },
   {
-   "name": "createAlignmentEngine",
-   "file": "packages/kernel/src/multilingual-alignment.ts",
+   "name": "importSummarySurfaceText",
+   "file": "packages/kernel/src/mouth-admission.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
-   "deliberatelyUnwired": "An IBM Model 1-style lexical aligner that trains from a parallel corpus of sentence pairs, and this system has no parallel corpus to train it on. The production translation lane is translationEngine.plan, which writes its own TranslationAlignmentRecords from each turn (putTranslationAlignment, production-turn-runtime) and reads them back as priorAlignments, so alignments accumulate from the system's own translations rather than from a bilingual corpus. Wiring this engine would add a second, competing alignment trainer fed by nothing.",
    "hostContract": false,
-   "testOnly": true
+   "testOnly": false
+  },
+  {
+   "name": "brainImportSummary",
+   "file": "packages/kernel/src/mouth-admission.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "sourceConflictSurface",
+   "file": "packages/kernel/src/mouth-candidate-types.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "conversationContextSurface",
+   "file": "packages/kernel/src/mouth-conversation.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "observedTerminalBoundary",
+   "file": "packages/kernel/src/mouth-conversation.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "entitySurfaceOverlap",
+   "file": "packages/kernel/src/mouth-conversation.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "unitIntervalJsonNumber",
+   "file": "packages/kernel/src/mouth-creative.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
+  },
+  {
+   "name": "safeNonNegativeInteger",
+   "file": "packages/kernel/src/mouth-creative.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": false
   },
   {
    "name": "clusterLanguageProfiles",
@@ -589,6 +867,15 @@
   {
    "name": "activateCognitiveOperatorsWithOutcomeSupport",
    "file": "packages/kernel/src/operator-outcome-loop.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "patchPathTrustTier",
+   "file": "packages/kernel/src/patch-transaction.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -663,6 +950,15 @@
    "testOnly": false
   },
   {
+   "name": "quotedSentenceGap",
+   "file": "packages/kernel/src/quoted-gap.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "RELATION_PROMOTION_MIN_INDEPENDENT_SOURCES",
    "file": "packages/kernel/src/relation-promotion.ts",
    "caller": "",
@@ -710,6 +1006,24 @@
   {
    "name": "segmentationScoreFactorsCanonicalSafe",
    "file": "packages/kernel/src/segmentation-score-factors.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "reduceSemanticRelationReplay",
+   "file": "packages/kernel/src/semantic-relation-replay.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "evaluateSemanticRelationReplay",
+   "file": "packages/kernel/src/semantic-relation-replay.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,
@@ -798,6 +1112,42 @@
    "testOnly": true
   },
   {
+   "name": "sourceTextReplayOwnerIds",
+   "file": "packages/kernel/src/source-text-replay.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "sourceInductionBatchJobDigest",
+   "file": "packages/kernel/src/source-window-induction.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "dedupeAggregatePatterns",
+   "file": "packages/kernel/src/source-window-induction.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "sampleWitnesses",
+   "file": "packages/kernel/src/source-window-induction.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
    "name": "sparseAlignmentCandidatesForUnit",
    "file": "packages/kernel/src/sparse-alignment-candidates.ts",
    "caller": "",
@@ -833,6 +1183,15 @@
    "alias": false,
    "hostContract": false,
    "testOnly": false
+  },
+  {
+   "name": "structuredSourceRequestValueResolver",
+   "file": "packages/kernel/src/structured-source-request-binding.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
   },
   {
    "name": "translationCorrectionPriorToJson",
@@ -989,25 +1348,6 @@
    "testOnly": false
   },
   {
-   "name": "dialoguePersistenceTailsSizeForTest",
-   "file": "packages/server/src/routes.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "deliberatelyUnwired": "Reads the size of the in-flight dialogue-persistence map without exposing the map, so a test can assert the cap is enforced. There is no runtime question it answers -- a caller that wanted the number would already hold the map -- and exporting the map to give it a production caller would hand every route mutable access to persistence state the module owns.",
-   "hostContract": false,
-   "testOnly": true
-  },
-  {
-   "name": "deactivate",
-   "file": "packages/vscode/src/extension.ts",
-   "caller": "",
-   "usedInOwnFile": false,
-   "alias": false,
-   "hostContract": true,
-   "testOnly": false
-  },
-  {
    "name": "BrowserGraphqlApplication",
    "file": "packages/workbench/src/browser/graphql-application.ts",
    "caller": "",
@@ -1046,6 +1386,69 @@
   {
    "name": "createBrowserEnvironment",
    "file": "packages/workbench/src/network.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "createRelayTurnController",
+   "file": "packages/workbench/src/relay-turn-controller.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "summarizePhases",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "filterFrames",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "filterEvidence",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "provenanceLines",
+   "file": "packages/workbench/src/trace-explorer.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "pendingCapabilityApproval",
+   "file": "packages/workbench/src/turn-controller.ts",
+   "caller": "",
+   "usedInOwnFile": false,
+   "alias": false,
+   "hostContract": false,
+   "testOnly": true
+  },
+  {
+   "name": "WorkbenchTurnController",
+   "file": "packages/workbench/src/turn-controller.ts",
    "caller": "",
    "usedInOwnFile": false,
    "alias": false,

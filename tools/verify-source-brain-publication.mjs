@@ -187,9 +187,10 @@ export async function verifySourceBrainPublication(options) {
     const profiles = await storage.model.listLanguageProfileHeaders({ profileIds: reports.map(row => row.artifacts.languageProfileId), limit: reports.length });
     const models = await storage.languageMemory.listNgramModelHeaders({ modelIds: reports.flatMap(row => row.artifacts.ngramModelIds), profileIds: profiles.map(row => row.id), limit: reports.reduce((sum, row) => sum + row.artifacts.ngramModelIds.length, 0) });
     check('native-direct-profile-and-model-headers-match-normal-reports', () => {
-      assert.equal(profiles.length, reports.length);
-      assert.equal(models.length, reports.reduce((sum, row) => sum + row.artifacts.ngramModelIds.length, 0));
-      assert.ok(reports.every(row => profiles.some(profile => profile.id === row.artifacts.languageProfileId && profile.sourceVersionId === row.sourceVersionId)));
+      // Pooled sub-shard reports share one profile/model set across member articles.
+      assert.equal(profiles.length, new Set(reports.map(row => row.artifacts.languageProfileId)).size);
+      assert.equal(models.length, new Set(reports.flatMap(row => row.artifacts.ngramModelIds)).size);
+      assert.ok(reports.every(row => profiles.some(profile => profile.id === row.artifacts.languageProfileId && (profile.sourceVersionId === row.sourceVersionId || profile.parentSourceVersionIds?.includes(row.sourceVersionId)))));
     });
     const storedBytes = Buffer.from(JSON.stringify(stored)), dialogueBytes = Buffer.from(JSON.stringify(dialogue)), ossBytes = Buffer.from(JSON.stringify(oss)), booksBytes = Buffer.from(JSON.stringify(books));
     await writeFile(path.join(root, 'stored.json'), storedBytes); await writeFile(path.join(root, 'dialogue.json'), dialogueBytes);

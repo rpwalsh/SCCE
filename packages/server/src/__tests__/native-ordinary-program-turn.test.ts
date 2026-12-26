@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { createScceKernel, createInMemoryDialogueMemoryStore, createHasher, codeRequestSignal, programValidationApprovalInput, type ProgramGraph, type BuildTestResult, type CapabilityPlan, type ConstructGraph, type EpisodeId,
+import { createInMemoryDialogueMemoryStore, createHasher, codeRequestSignal, programValidationApprovalInput, type ProgramGraph, type BuildTestResult, type CapabilityPlan, type ConstructGraph, type EpisodeId,
   type UserModelClaimRecord, type TaskResumptionSnapshotRecord } from "@scce/kernel";
 import { storageFixtureForEvaluation } from "../../../kernel/src/__tests__/evidence-promotion-evaluation-fixture.js";
+import { createCapabilityTestKernel as createScceKernel } from "../../../kernel/src/__tests__/fixtures/capability-runtime.js";
 import { validateOwnerProgramLocalValidation } from "../../../kernel/src/program-local-validation.js";
 import { programResponseReadiness } from "../program-response-readiness.js";
 import { createApprovalSession } from "../../../adapters-node/src/approval-session.js";
-import { findCodeVerifierCapability } from "../../../adapters-node/src/code-verifier-discovery.js";
+import { requireNativeToolchain } from "../../../adapters-node/src/__tests__/fixtures/native-toolchain.js";
 import { NodeBuildTestAdapter } from "../../../adapters-node/src/process.js";
 import { runProcess } from "../../../adapters-node/src/document.js";
 import type { ScceRuntimeConfig } from "../../../adapters-node/src/config.js";
@@ -22,10 +23,8 @@ afterEach(async () => {
 });
 
 describe("cold ordinary owner program execution", () => {
-  it("compiles and executes a Rust f64 owner program with an independent held-out call", async () => {
-    const rust = await findCodeVerifierCapability("rust");
-    expect(rust.status, rust.status === "unavailable" ? rust.reason : "").toBe("available");
-    if (rust.status !== "available") throw new Error(rust.reason);
+  it("compiles and executes a Rust f64 owner program with an independent held-out call", async context => {
+    const rust = await requireNativeToolchain(context, "rust");
     const executionRoot = await mkdtemp(path.join(tmpdir(), "scce-cold-rust-turn-"));
     roots.push(executionRoot);
     const fixture = storageFixtureForEvaluation({ evidence: [], clockNow: Date.now });

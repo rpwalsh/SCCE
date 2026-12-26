@@ -6,6 +6,7 @@ import { jsonRecord, namedSubjectAnchors } from "./kernel-answer-primitives.js";
 import { requestContentAnchorUnits } from "./local-evidence-runtime.js";
 import { isRequestRequirementPattern, requestFeatures, REQUEST_UNIT_RESPONSE_COPY_RECIPE_ID } from "./request-requirement-learning.js";
 import { unicodeLexicalSegments } from "./unicode-segmentation.js";
+import { otsuThreshold } from "./language-identity.js";
 import type { LanguageContinuationPopulation, LanguagePatternRecord } from "./storage.js";
 
 const closedClassByPopulation = new WeakMap<object, Map<number, ReadonlySet<string> | null>>();
@@ -112,11 +113,112 @@ export function requestClosedClassWords(input: {
   // Use the best corpus statistic available. A full continuation population wins when present; otherwise the
   // hydrated models carry the same learned continuation counts. Omitting models here erased every model-only
   // function word inside a maximal named run, even when the request-scoped corpus set had correctly ranked it.
+  // Small-brain regime: when the corpus vocabulary is too small for the rank
+  // limit to discriminate function from content (see rankModelClosedClass),
+  // there is also no interaction corpus to teach request frames, so the
+  // frame words themselves ("what does ... do", "when are", "who") arrive
+  // unattested and were required as relation units no sentence can carry --
+  // every sample-brain question declined or answered the wrong sentence
+  // (live 2026-12-17). A request unit the corpus never attests cannot be
+  // the relation an answer restates, except in final position, where an
+  // unattested unit is the attribute being asked for ("Einstein's dentist")
+  // and must stay an obligation. Gated to the small-vocabulary regime: on a
+  // corpus large enough to measure its closed class, attestation is not
+  // scaffolding evidence and nothing here changes.
+  const attested = corpusAttestedUnits(input);
+  const unattestedFrameUnits = new Set<string>();
+  if (attested && attested.size < limit * SMALL_VOCABULARY_LIMIT_MULTIPLE && smallCorpusRegime(input)) {
+    const units = requestContentAnchorUnits(input.requestText);
+    // Position still bounds it: an unattested unit after the request has
+    // named attested content is relation material the model simply never
+    // saw ("captain" in "Who is the captain of the Pequod?" against a
+    // request-grammar model), not frame. Frame is what stands before the
+    // first attested content unit, plus the stranded auxiliary shape
+    // "keeper do at dawn": unattested, then closed class, then attested
+    // content. "captain of the Pequod" fails that shape -- what follows
+    // the closed class is itself unattested, so captain stays obligation.
+    units.forEach((unit, index) => {
+      if (index >= units.length - 1 || attested.has(unit)) return;
+      const beforeAttestedContent = !units.slice(0, index)
+        .some(prior => attested.has(prior) && !corpus.has(prior));
+      const strandedAuxiliary = corpus.has(units[index + 1] ?? "")
+        && attested.has(units[index + 2] ?? "") && !corpus.has(units[index + 2] ?? "");
+      if (beforeAttestedContent || strandedAuxiliary) { out.add(unit); unattestedFrameUnits.add(unit); }
+    });
+    // The opening unit is request frame unless it opens an attested subject
+    // phrase: "when are" / "who founded" never occur in the corpus, while
+    // "lighthouse keeper" does, so a subject-first request keeps its subject.
+    const [first, second] = units;
+    if (first && second && units.length > 2 && !corpusAttestsPhrase(input, first, second)) {
+      out.add(first); unattestedFrameUnits.add(first);
+    }
+  }
   const ranked = namedRunClosedClassWords(input, modelRank);
   for (const anchor of namedSubjectAnchors(input.requestText)) {
-    for (const unit of anchor.toLocaleLowerCase().split(/\s+/u)) if (!ranked.has(unit)) out.delete(unit);
+    for (const unit of anchor.toLocaleLowerCase().split(/\s+/u)) if (!ranked.has(unit) && !unattestedFrameUnits.has(unit)) out.delete(unit);
   }
   return out;
+}
+
+/**
+ * Below this multiple of the rank limit, the vocabulary is too small for
+ * "top-N by continuation" to mean closed class: on the four-document sample
+ * brain (158 word types, limit 96) the top 96 included bramley, apples,
+ * picked, lighthouse, keeper, dawn, zorblax and observatory, so coverage
+ * required only "when" and the lighthouse sentence answered the Bramley
+ * question while the lighthouse question required "what does do" and
+ * declined (live 2026-12-17). In that regime the split is read off the
+ * corpus's own continuation distribution by Otsu over sqrt counts -- the
+ * function words continue an order of magnitude more contexts than content
+ * even in four documents (the 45, in 16, and 13, at 12, a 10; next content
+ * word 6) -- capped at the same limit. Large corpora keep the rank rule
+ * exactly.
+ */
+const SMALL_VOCABULARY_LIMIT_MULTIPLE = 8;
+
+function smallVocabularyClosedClass(ranked: ReadonlyArray<readonly [string, number]>, limit: number): Set<string> {
+  if (!ranked.length) return new Set();
+  const threshold = otsuThreshold(ranked.map(([, count]) => Math.sqrt(count))) ?? Number.POSITIVE_INFINITY;
+  return new Set(ranked.filter(([, count]) => Math.sqrt(count) >= threshold)
+    .slice(0, limit).map(([symbol]) => symbol.toLocaleLowerCase()));
+}
+
+/**
+ * The small-vocabulary regime is a small corpus, not merely a short ranked
+ * list: a population measured over thousands of models with counts in the
+ * tens of thousands has measured its closed class even if a fixture trims
+ * the list, and unattested units there are obligations, not frame words.
+ */
+function smallCorpusRegime(input: {
+  models?: readonly KneserNeyModel[];
+  continuationPopulation?: LanguageContinuationPopulation;
+}): boolean {
+  if (input.continuationPopulation) return input.continuationPopulation.modelCount <= 64;
+  const models = input.models ?? [];
+  if (!models.length) return false;
+  return models.reduce((sum, model) => sum + (model.totalUnigramCount ?? 0), 0) <= 16_384;
+}
+
+function corpusAttestsPhrase(input: {
+  models?: readonly KneserNeyModel[];
+}, first: string, second: string): boolean {
+  const key = `${first}\u0001${second}`;
+  return (input.models ?? []).some(model => (model.counts?.[key] ?? 0) > 0);
+}
+
+function corpusAttestedUnits(input: {
+  models?: readonly KneserNeyModel[];
+  continuationPopulation?: LanguageContinuationPopulation;
+}): Set<string> | undefined {
+  const out = new Set<string>();
+  for (const model of input.models ?? []) {
+    for (const symbol of Object.keys(model.continuationCounts ?? {})) out.add(symbol.toLocaleLowerCase());
+    for (const symbol of Object.keys(model.unigramCounts ?? {})) out.add(symbol.toLocaleLowerCase());
+  }
+  if (input.continuationPopulation) {
+    for (const symbol of Object.keys(input.continuationPopulation.continuationCounts)) out.add(symbol.toLocaleLowerCase());
+  }
+  return out.size ? out : undefined;
 }
 
 function namedRunClosedClassWords(input: {
@@ -212,7 +314,30 @@ function rankModelClosedClass(models: readonly KneserNeyModel[], limit: number, 
     }
   }
   const ranked = [...totals.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
-  return { words: new Set(ranked.slice(0, limit).map(([symbol]) => symbol.toLocaleLowerCase())),
+  let words: Set<string>;
+  if (ranked.length < limit * SMALL_VOCABULARY_LIMIT_MULTIPLE && smallCorpusRegime({ models })) {
+    words = smallVocabularyClosedClass(ranked, limit);
+    // Continuation alone misses frame words that only ever stand in one
+    // position: in a request-grammar corpus "who" and "of" continue almost
+    // no distinct contexts yet occur in every sentence, and dropping them
+    // made "Who is the captain of the Pequod?" require the answer to say
+    // "who" and "of". Unigram frequency separates the same way on a small
+    // corpus (sample docs: the/in/and/at/a, no content word), so the small
+    // regime reads both distributions and unions them, still capped.
+    const unigrams = new Map<string, number>();
+    for (const model of models) {
+      for (const [symbol, count] of Object.entries(model.unigramCounts ?? {})) {
+        if (!isWordSymbol(symbol) || !Number.isFinite(count) || count <= 0) continue;
+        unigrams.set(symbol, (unigrams.get(symbol) ?? 0) + count);
+      }
+    }
+    const rankedUnigrams = [...unigrams.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+    for (const word of smallVocabularyClosedClass(rankedUnigrams, limit)) words.add(word);
+    words = new Set([...words].slice(0, limit));
+  } else {
+    words = new Set(ranked.slice(0, limit).map(([symbol]) => symbol.toLocaleLowerCase()));
+  }
+  return { words,
     namedRunEligible: (positiveContinuations.size > 0 ? positiveContinuations.size : positiveUnigrams.size) >= limit };
 }
 
@@ -227,11 +352,13 @@ function closedClassFromPopulation(population: LanguageContinuationPopulation, l
   const ranked = Object.entries(population.continuationCounts)
     .filter(([symbol, contexts]) => isWordSymbol(symbol) && Number.isFinite(contexts) && contexts > 0)
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
-  if (ranked.length < limit) {
+  if (!ranked.length) {
     byLimit.set(limit, null);
     return undefined;
   }
-  const derived = new Set(ranked.slice(0, limit).map(([symbol]) => symbol.toLocaleLowerCase()));
+  const derived = ranked.length < limit * SMALL_VOCABULARY_LIMIT_MULTIPLE && smallCorpusRegime({ continuationPopulation: population })
+    ? smallVocabularyClosedClass(ranked, limit)
+    : new Set(ranked.slice(0, limit).map(([symbol]) => symbol.toLocaleLowerCase()));
   byLimit.set(limit, derived);
   return derived;
 }

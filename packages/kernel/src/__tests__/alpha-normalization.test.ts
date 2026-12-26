@@ -63,19 +63,29 @@ describe("alpha relation normalization", () => {
     });
 
     expect(trace.alpha).toBe(0.25);
-    expect(trace.thresholds).toEqual({ virtual: 0.0625, visible: 0.25, bonded: 0.5, structural: 0.9375 });
+    expect(trace.thresholds).toEqual({ virtual: 0.125, visible: 0.25, bonded: 0.625, structural: 0.8125 });
     expect(trace.normalization).toEqual({
       schema: "scce.alpha_normalization.v1",
       mode: "configured",
-      method: "configured_legacy_threshold_transform",
+      method: "configured_anchor_interpolation",
       configuredAlpha: 0.25,
       quantileProbabilities: null,
       sample: expect.objectContaining({ count: 3, uniqueCount: 3 })
     });
 
-    for (const alpha of [Number.NaN, Number.POSITIVE_INFINITY, 0, 1, -0.1, 0.6]) {
+    for (const alpha of [Number.NaN, Number.POSITIVE_INFINITY, 0, 1, -0.1]) {
       expect(() => createAlphaLayer({ alpha })).toThrow(RangeError);
     }
+    // Every alpha in (0, 1) is valid under anchor interpolation; the old
+    // alpha^2/sqrt(alpha) transform rejected alpha above ~0.38.
+    const high = createAlphaLayer({ alpha: 0.9 }).buildTrace({
+      ...fixture,
+      activeNodeIds: fixture.nodes.map(node => String(node.id)),
+      now: 1_000
+    });
+    expect(high.thresholds.virtual).toBeLessThan(high.thresholds.visible);
+    expect(high.thresholds.visible).toBeLessThan(high.thresholds.bonded);
+    expect(high.thresholds.bonded).toBeLessThan(high.thresholds.structural);
   });
 
   it("uses a dimension-normalized interaction instead of a collapsing raw product", () => {

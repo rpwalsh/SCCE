@@ -59,7 +59,7 @@ function creditRecord(input: {
       supervised: false,
       reward: input.positive ? 0.9 : 0.3,
       rewardTerms: { obligationDischarge: input.positive ? 0.9 : 0.3, nonContradiction: input.positive ? 0.9 : 0.3 },
-      signals: { spoke: true, withheld: false, replanned: false, revised: false, corrected: false, contradictionMass: 0, obligationCount: 10, unresolvedObligationCount: input.positive ? 1 : 7, budgetExceededCount: 0, evidenceCount: 1 },
+      signals: { spoke: true, withheld: false, replanned: false, revised: false, corrected: false, contradictionMass: 0, obligationCount: 10, unresolvedObligationCount: input.positive ? 1 : 7, evidenceCount: 1 },
       graded: null
     },
     stages: [

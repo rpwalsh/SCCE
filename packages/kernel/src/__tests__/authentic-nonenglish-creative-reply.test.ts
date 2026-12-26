@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createAlphaFieldEngine } from "../field.js";
 import { createCandidateEngine } from "../candidate.js";
-import { createCcrEngine } from "../ccr.js";
 import { createCorrectionMemory } from "../correction-memory.js";
 import { compileCreativeRequestFrameFromCompatibilityModels } from "../creative-event-compatibility.js";
 import { updateDialogueState } from "../dialogue-pragmatics.js";
@@ -70,7 +69,7 @@ describe("authentic whole Russian creative reply acquisition", () => {
         graph: { nodes: [], edges: [], hyperedges: [], bounded: true, query: {} }, construct: base });
       const entailment = createSemanticEntailmentEngine({ idFactory: ids, hasher }).check({ text, evidence: [], nodes: [], field, createdAt: 1 });
       const candidates = createCandidateEngine().generate({ requestText: text, requestedAuthority: "creative", field, entailment, evidence: [], inventionCandidates: inventions,
-        proofAnswer: "", learningNeeds: [], ccr: createCcrEngine().run({ text, evidence: [], nodes: [], edges: [], field, entailment }) });
+        proofAnswer: "", learningNeeds: [] });
       const selected = candidates.candidates.find(candidate => candidate.kind === "creative-candidate")!;
       expect(selected).toBeDefined();
       const invention = inventions.find(candidate => candidate.id === jsonRecord(selected.audit).constructId)!;

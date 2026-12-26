@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { JsonValue, RequestedAuthority } from "@scce/kernel";
 import type { WorkspaceActionContext } from "@scce/adapters-node";
 import { isTurnTaskApprovalWait, TurnTaskRegistry, type TurnTaskSnapshot } from "./turn-task-registry.js";
+import { declineViewFromDetail } from "@scce/kernel";
 
 export interface ApplicationTurnInput {
   text: string;
@@ -157,9 +158,11 @@ export class TurnApplication {
         : { ...frame, type: result.status >= 200 && result.status < 300 ? "result" : "error" });
     } catch (error) {
       const typed = error && typeof error === "object" ? error as { status?: number; detail?: JsonValue } : {};
+      const decline = declineViewFromDetail(typed.detail);
       registry.append(taskId, { type: "error", status: typed.status ?? 500,
         error: error instanceof Error ? error.message : String(error),
-        ...(typed.detail === undefined ? {} : { detail: typed.detail }) });
+        ...(typed.detail === undefined ? {} : { detail: typed.detail }),
+        ...(decline ? { decline: decline as unknown as JsonValue } : {}) });
     } finally {
       await registry.drain(taskId);
       this.#active--;

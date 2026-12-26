@@ -48,6 +48,8 @@ export interface SemanticAtom {
   id: string;
   predicate: string;
   predicateHypotheses?: RelationHypothesis[];
+  /** Symbol index of the predicate in sourceText; predicateFeatures is a pure function of (predicate, sourceText, predicateIndex). */
+  predicateIndex?: number;
   predicateFeatures: string[];
   roles: SemanticRoleBinding[];
   constraints: SemanticConstraint[];

@@ -3,25 +3,25 @@
 import { describe, expect, it } from "vitest";
 import { createHasher } from "../primitives.js";
 import {
-  createDiscourseProvenanceBindingV2,
-  deriveDialogueCognitiveStateIdV2
+  createDiscourseProvenanceBinding,
+  deriveDialogueCognitiveStateId
 } from "../discourse-state.js";
 import {
-  createDialogueCognitiveMemoryV2,
-  dialogueCognitiveStateFromInteractionRecordV2,
-  dialogueCognitiveStateInteractionRecordV2,
-  preferDialogueCognitiveStateV2
+  createDialogueCognitiveMemory,
+  dialogueCognitiveStateFromInteractionRecord,
+  dialogueCognitiveStateInteractionRecord,
+  preferDialogueCognitiveState
 } from "../dialogue-cognitive-memory.js";
-import type { DialogueCognitiveStateV2 } from "../discourse-state.js";
+import type { DialogueCognitiveState } from "../discourse-state.js";
 import type { InteractionStateRecord } from "../storage.js";
 import { createInMemoryDialogueMemoryStore } from "../dialogue-learning.js";
 
-describe("durable dialogue cognitive memory v2", () => {
+describe("durable dialogue cognitive memory", () => {
   it("prefers the admitted resident state over a stale transport snapshot", () => {
     const older = cognitiveState({ turnId: "turn.old", turnIndex: 1 });
     const newer = cognitiveState({ turnId: "turn.new", turnIndex: 2 });
 
-    expect(preferDialogueCognitiveStateV2({
+    expect(preferDialogueCognitiveState({
       conversationId: older.conversationId,
       metadataState: older,
       residentState: newer,
@@ -33,7 +33,7 @@ describe("durable dialogue cognitive memory v2", () => {
     const durable = cognitiveState({ turnId: "turn.durable", turnIndex: 2 });
     const forgedTransport = cognitiveState({ turnId: "turn.transport", turnIndex: 99 });
 
-    expect(preferDialogueCognitiveStateV2({
+    expect(preferDialogueCognitiveState({
       conversationId: durable.conversationId,
       metadataState: forgedTransport,
       durableState: durable,
@@ -44,20 +44,20 @@ describe("durable dialogue cognitive memory v2", () => {
 
   it("round-trips a content-bound state without query concatenation", () => {
     const state = cognitiveState();
-    const record = dialogueCognitiveStateInteractionRecordV2({ state, createdAt: 7, hasher: createHasher() });
+    const record = dialogueCognitiveStateInteractionRecord({ state, createdAt: 7, hasher: createHasher() });
 
-    expect(dialogueCognitiveStateFromInteractionRecordV2(record, createHasher())).toEqual(state);
+    expect(dialogueCognitiveStateFromInteractionRecord(record, createHasher())).toEqual(state);
     expect(record.featureRefs).toContain("노드.01");
     expect(record.signalRefs).toContain("binding.01");
     expect((record.stateJson as { queryConcatenationUsed: boolean }).queryConcatenationUsed).toBe(false);
   });
 
   it("rejects altered identity, routing receipts, and concatenating state", () => {
-    const record = dialogueCognitiveStateInteractionRecordV2({ state: cognitiveState(), createdAt: 7, hasher: createHasher() });
+    const record = dialogueCognitiveStateInteractionRecord({ state: cognitiveState(), createdAt: 7, hasher: createHasher() });
 
-    expect(dialogueCognitiveStateFromInteractionRecordV2({ ...record, turnId: "turn.other" }, createHasher())).toBeUndefined();
-    expect(dialogueCognitiveStateFromInteractionRecordV2({ ...record, featureRefs: [] }, createHasher())).toBeUndefined();
-    expect(dialogueCognitiveStateFromInteractionRecordV2({
+    expect(dialogueCognitiveStateFromInteractionRecord({ ...record, turnId: "turn.other" }, createHasher())).toBeUndefined();
+    expect(dialogueCognitiveStateFromInteractionRecord({ ...record, featureRefs: [] }, createHasher())).toBeUndefined();
+    expect(dialogueCognitiveStateFromInteractionRecord({
       ...record,
       stateJson: { ...(record.stateJson as Record<string, unknown>), queryConcatenationUsed: true } as never
     }, createHasher())).toBeUndefined();
@@ -65,7 +65,7 @@ describe("durable dialogue cognitive memory v2", () => {
 
   it("persists and loads the newest valid state while skipping corrupt rows", async () => {
     const rows: InteractionStateRecord[] = [];
-    const memory = createDialogueCognitiveMemoryV2({
+    const memory = createDialogueCognitiveMemory({
       hasher: createHasher(),
       store: {
         async compareAndPutInteractionState(record, condition) {
@@ -87,7 +87,7 @@ describe("durable dialogue cognitive memory v2", () => {
 
   it("rejects a stale predecessor without replacing the current state", async () => {
     const store = createInMemoryDialogueMemoryStore();
-    const memory = createDialogueCognitiveMemoryV2({ hasher: createHasher(), store });
+    const memory = createDialogueCognitiveMemory({ hasher: createHasher(), store });
     const first = cognitiveState();
     const second = cognitiveState({ turnId: "turn.02", turnIndex: 2 });
     const stale = cognitiveState({ turnId: "turn.03", turnIndex: 3 });
@@ -107,8 +107,8 @@ describe("durable dialogue cognitive memory v2", () => {
     const older = cognitiveState();
     const newer = cognitiveState({ turnId: "turn.02", turnIndex: 2 });
     const rows = [
-      dialogueCognitiveStateInteractionRecordV2({ state: older, createdAt: 11, hasher: createHasher() }),
-      dialogueCognitiveStateInteractionRecordV2({ state: newer, createdAt: 7, hasher: createHasher() }),
+      dialogueCognitiveStateInteractionRecord({ state: older, createdAt: 11, hasher: createHasher() }),
+      dialogueCognitiveStateInteractionRecord({ state: newer, createdAt: 7, hasher: createHasher() }),
       {
         id: "interaction.dialogue.v1",
         conversationId: older.conversationId,
@@ -119,7 +119,7 @@ describe("durable dialogue cognitive memory v2", () => {
         createdAt: 99
       }
     ];
-    const memory = createDialogueCognitiveMemoryV2({
+    const memory = createDialogueCognitiveMemory({
       hasher: createHasher(),
       store: {
         async compareAndPutInteractionState() { throw new Error("not used"); },
@@ -134,10 +134,10 @@ describe("durable dialogue cognitive memory v2", () => {
     const first = cognitiveState({ turnId: "turn.same-a", turnIndex: 4 });
     const second = cognitiveState({ turnId: "turn.same-b", turnIndex: 4 });
     const rows = [
-      dialogueCognitiveStateInteractionRecordV2({ state: second, createdAt: 13, hasher: createHasher() }),
-      dialogueCognitiveStateInteractionRecordV2({ state: first, createdAt: 7, hasher: createHasher() })
+      dialogueCognitiveStateInteractionRecord({ state: second, createdAt: 13, hasher: createHasher() }),
+      dialogueCognitiveStateInteractionRecord({ state: first, createdAt: 7, hasher: createHasher() })
     ];
-    const memory = createDialogueCognitiveMemoryV2({
+    const memory = createDialogueCognitiveMemory({
       hasher: createHasher(),
       store: {
         async compareAndPutInteractionState() { throw new Error("not used"); },
@@ -151,13 +151,13 @@ describe("durable dialogue cognitive memory v2", () => {
   it("reads the compare-and-set head alone when it is valid", async () => {
     const state = cognitiveState({ turnId: "turn.02", turnIndex: 2 });
     const queries: Array<{ headSchema?: string; limit?: number }> = [];
-    const memory = createDialogueCognitiveMemoryV2({
+    const memory = createDialogueCognitiveMemory({
       hasher: createHasher(),
       store: {
         async compareAndPutInteractionState() { throw new Error("not used"); },
         async listInteractionStates(query) {
           queries.push({ headSchema: query?.headSchema, limit: query?.limit });
-          return [dialogueCognitiveStateInteractionRecordV2({ state, createdAt: 7, hasher: createHasher() })];
+          return [dialogueCognitiveStateInteractionRecord({ state, createdAt: 7, hasher: createHasher() })];
         }
       }
     });
@@ -180,20 +180,20 @@ describe("durable dialogue cognitive memory v2", () => {
     ];
 
     for (const state of rejects) {
-      expect(() => dialogueCognitiveStateInteractionRecordV2({
-        state: state as DialogueCognitiveStateV2,
+      expect(() => dialogueCognitiveStateInteractionRecord({
+        state: state as DialogueCognitiveState,
         createdAt: 7,
         hasher: createHasher()
-      })).toThrow("invalid dialogue cognitive state v2");
+      })).toThrow("invalid dialogue cognitive state");
     }
   });
 });
 
-function cognitiveState(overrides: Partial<Pick<DialogueCognitiveStateV2, "turnId" | "turnIndex">> = {}): DialogueCognitiveStateV2 {
+function cognitiveState(overrides: Partial<Pick<DialogueCognitiveState, "turnId" | "turnIndex">> = {}): DialogueCognitiveState {
   const turnId = overrides.turnId ?? "turn.01";
   const turnIndex = overrides.turnIndex ?? 1;
   const observationId = `observation.${turnId}`;
-  const referent: DialogueCognitiveStateV2["referents"][number] = {
+  const referent: DialogueCognitiveState["referents"][number] = {
       schema: "scce.discourse_referent.v2",
       id: "referent.01",
       topicId: "topic.01",
@@ -215,7 +215,7 @@ function cognitiveState(overrides: Partial<Pick<DialogueCognitiveStateV2, "turnI
       contradictionMass: 0,
       authorityClassId: "authority.01"
   };
-  const provenance = createDiscourseProvenanceBindingV2({
+  const provenance = createDiscourseProvenanceBinding({
     observationId,
     mentionId: "mention.01",
     referentId: referent.id,
@@ -226,7 +226,7 @@ function cognitiveState(overrides: Partial<Pick<DialogueCognitiveStateV2, "turnI
     sourceVersionIds: referent.sourceVersionIds,
     contradictionIds: referent.contradictionIds
   });
-  const content: Omit<DialogueCognitiveStateV2, "schema" | "id" | "audit"> = {
+  const content: Omit<DialogueCognitiveState, "schema" | "id" | "audit"> = {
     conversationId: "conversation.01",
     observationId,
     turnId,
@@ -283,13 +283,13 @@ function cognitiveState(overrides: Partial<Pick<DialogueCognitiveStateV2, "turnI
   };
   return {
     schema: "scce.dialogue_cognitive_state.v2",
-    id: deriveDialogueCognitiveStateIdV2(content),
+    id: deriveDialogueCognitiveStateId(content),
     ...content,
     audit: { sourceId: "audit.01" }
   };
 }
 
-function reidentify(state: DialogueCognitiveStateV2): DialogueCognitiveStateV2 {
+function reidentify(state: DialogueCognitiveState): DialogueCognitiveState {
   const { schema: _schema, id: _id, audit, ...content } = state;
-  return { schema: "scce.dialogue_cognitive_state.v2", id: deriveDialogueCognitiveStateIdV2(content), ...content, audit };
+  return { schema: "scce.dialogue_cognitive_state.v2", id: deriveDialogueCognitiveStateId(content), ...content, audit };
 }

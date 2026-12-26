@@ -43,10 +43,10 @@ describe("the force of an answer that reports disagreeing sources", () => {
     expect(decision.force).toBe("source_conflict_reported");
   });
 
-  it("still calls a contradicted claim unsupported when no conflict is being reported", () => {
+  it("calls a contradicted claim premise_contradicted when no conflict is being reported", () => {
     const decision = assistantForceDecision({ ...contradictedProof, reportsSourceConflict: false });
 
-    expect(decision.force).toBe("insufficient_support");
+    expect(decision.force).toBe("premise_contradicted");
     expect(decision.reasonIds).toContain("assistant_force.contradiction_pressure");
   });
 

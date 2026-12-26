@@ -178,7 +178,7 @@ Logs: `.tmp/scce6-clean-build.log`, `.tmp/scce6-build-final.log`,
 not represented as passing; later checks were run explicitly.
 
 Code changes are limited to `packages/adapters-node/src/{config,postgres,
-wikipedia,wikipedia-v3-ingestor}.ts`, `packages/kernel/src/storage.ts`,
+wikipedia,wikipedia-ingestor}.ts`, `packages/kernel/src/storage.ts`,
 `packages/cli/src/{index,wiki-process}.ts`, the calibration fitting tool,
 and their named regression/fixture tests. The local config change is
 machine-local and ignored by Git. The pre-existing untracked

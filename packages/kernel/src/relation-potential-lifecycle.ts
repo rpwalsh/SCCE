@@ -3,6 +3,7 @@
 import { canonicalStringify, createHasher } from "./primitives.js";
 import {
   assertValidRelationPotentialModel,
+  freezeRelationPotentialModel,
   scoreRelationPotential,
   type RelationPotentialExample,
   type RelationPotentialModel
@@ -141,6 +142,64 @@ function meanSquaredError(predictions: readonly number[], labels: readonly (0 | 
   let total = 0;
   for (let index = 0; index < predictions.length; index++) total += ((predictions[index] ?? 0) - (labels[index] ?? 0)) ** 2;
   return total / predictions.length;
+}
+
+/**
+ * In-memory artifact store with the same lifecycle semantics as the durable Postgres store: `put` refuses a
+ * record whose id does not match its frozen model, `promote` re-reads the stored record and refuses anything
+ * not `validated` with a held-out win over identity, and promotion demotes the previously promoted artifact
+ * back to `validated`, leaving exactly one promoted record. It backs tests, embedded runtimes, and any
+ * adapter without a durable store; the lifecycle gate is identical, so behavior cannot drift between them.
+ */
+export function createInMemoryRelationPotentialModelStore(): RelationPotentialModelStore {
+  const records = new Map<string, RelationPotentialArtifactRecord>();
+  let activeModelId: string | undefined;
+  const snapshot = (record: RelationPotentialArtifactRecord): RelationPotentialArtifactRecord => Object.freeze({
+    ...record,
+    model: freezeRelationPotentialModel(record.model),
+    ...(record.validation ? { validation: Object.freeze({ ...record.validation }) } : {}),
+    trainingWindow: Object.freeze({ ...record.trainingWindow })
+  });
+  return {
+    async readPromoted() {
+      if (!activeModelId) return undefined;
+      const record = records.get(activeModelId);
+      return record?.lifecycle === "promoted" ? snapshot(record) : undefined;
+    },
+    async read(modelId) {
+      const record = records.get(modelId);
+      return record ? snapshot(record) : undefined;
+    },
+    async put(record) {
+      assertValidRelationPotentialModel(record.model);
+      if (record.modelId !== record.model.modelId) throw new Error("relation-potential artifact modelId must match the frozen model");
+      // Like the durable store, put only writes the row: the active slot moves only in promote(), so a record
+      // written with lifecycle "promoted" is not readable as promoted until promote() selects it.
+      records.set(record.modelId, snapshot(record));
+    },
+    async promote(input) {
+      const record = records.get(input.modelId);
+      if (!record) throw new Error(`relation-potential artifact ${input.modelId} is not stored; promotion refused`);
+      assertPromotableRelationPotentialArtifact(record);
+      const currentId = activeModelId;
+      if (input.expectedCurrentModelId !== undefined && (currentId ?? null) !== (input.expectedCurrentModelId ?? null)) {
+        throw new Error(`relation-potential active artifact is ${currentId ?? "none"}, expected ${input.expectedCurrentModelId}`);
+      }
+      if (currentId && currentId !== input.modelId) {
+        const current = records.get(currentId);
+        if (current?.lifecycle === "promoted") records.set(currentId, Object.freeze({ ...current, lifecycle: "validated" as const }));
+      }
+      records.set(input.modelId, Object.freeze({ ...record, lifecycle: "promoted" as const }));
+      activeModelId = input.modelId;
+    },
+    async list(limit) {
+      const bounded = Math.max(1, Math.min(200, Math.floor(limit ?? 20)));
+      return [...records.values()]
+        .sort((left, right) => right.createdAt - left.createdAt || (left.modelId < right.modelId ? -1 : left.modelId > right.modelId ? 1 : 0))
+        .slice(0, bounded)
+        .map(snapshot);
+    }
+  };
 }
 
 export function assertPromotableRelationPotentialArtifact(record: RelationPotentialArtifactRecord): void {

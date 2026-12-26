@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   createClock,
-  createDialogueCognitiveMemoryV2,
+  createDialogueCognitiveMemory,
   createHasher,
   createIdFactory,
   createInMemoryDialogueMemoryStore,
@@ -15,7 +15,7 @@ import {
   userCorrectionFromOutcome,
   type BuildTestResult,
   type ContentHash,
-  type DialogueCognitiveStateV2,
+  type DialogueCognitiveState,
   type DialogueMemoryStore,
   type DocumentGenerationSessionRecord,
   type EvidenceId,
@@ -152,8 +152,8 @@ async function persistedRecords(store: DialogueMemoryStore): Promise<{ interacti
   }));
 }
 
-function latestState(store: DialogueMemoryStore): Promise<DialogueCognitiveStateV2 | undefined> {
-  return createDialogueCognitiveMemoryV2({ store, hasher: createHasher() }).latest(CONVERSATION_ID);
+function latestState(store: DialogueMemoryStore): Promise<DialogueCognitiveState | undefined> {
+  return createDialogueCognitiveMemory({ store, hasher: createHasher() }).latest(CONVERSATION_ID);
 }
 
 function preselectionAdjustmentIds(trace: readonly TraceRow[]): string[] {

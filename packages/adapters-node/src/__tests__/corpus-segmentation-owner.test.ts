@@ -10,7 +10,7 @@ function fixture(records:Record<string,{sourceId:string;parentSourceVersionId:st
   const scratch=fixtureSegmentationScratch(2),run={scratch,bounds:{pageRows:2,maxPageBytes:8192},run:{runId:"run",scope:{informationLabel:label,ownerFamilyBindings:bindings}},
     putInput:(collection:string,rows:any[])=>scratch.putMany(`input/${collection}`,rows),
     pages:(collection:string,query:any={})=>scratch.pages({collection,pageRows:2,maxPageBytes:8192,...query})} as unknown as PostgresCorpusSegmentationRun;
-  const storage={informationAccessPredicate:()=>({sql:"TRUE",params:[]}),table:(name:string)=>name,
+  const storage={informationAccessPredicate:()=>({sql:"TRUE",params:[]}),internedInformationAccessPredicate:()=>({sql:"TRUE",params:[]}),table:(name:string)=>name,
     query:async<T>(_sql:string,params:unknown[]):Promise<T[]> => (params[0] as string[]).filter(id=>records[id]).map(id=>({fits:true,value:{sourceVersionId:id,...records[id]!,sourceRole:records[id]!.parentSourceVersionId?"evidence-derivative":"original",informationLabel:label}})) as T[]} as unknown as PostgresStorageAdapter;
   return {run,storage,scratch};
 }

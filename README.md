@@ -4,6 +4,17 @@
 
 SCCE turns documents, conversations, books, and source code into persistent cognitive structure. It learns language and program patterns, connects knowledge in a graph, and brings reasoning, planning, response composition, and local actions into one runtime.
 
+> **Claims and evidence.** Capability statements in this README describe
+> what the code is built to do. Measured results — the sealed cloze
+> benchmark, ablation, latency — are dated, revision-bound, and recorded in
+> [COMMERCIAL.md](COMMERCIAL.md), the
+> [2026-12-17 measured proof run](docs/PROOF_2026-12-17.md), and the
+> [evaluation index](docs/README.md#evidence-and-evaluation), including
+> where a lexical baseline beats SCCE. Repository counts (schema version,
+> test files) are generated, not hand-written: see
+> [docs/REPO_FACTS.md](docs/REPO_FACTS.md). Where this README and a dated
+> measurement disagree, the measurement wins.
+
 Your material becomes persistent memory the engine can work with. Add sources, ask questions, explore connections, work on a project, and carry the learned state into the next session.
 
 The engine runs on your CPU, with PostgreSQL holding durable memory. Local operation has no per-token inference bill and requires no external model API or GPU.
@@ -51,14 +62,14 @@ The workbench lets you explore sources, evidence, traces, settings, and action a
 
 ## Start locally
 
-You need Node.js 24.18 or later within the 24.x line, pnpm, and PostgreSQL.
+You need Node.js `>=24.18.0 <25` (`.nvmrc` pins 24.18.0), pnpm 10.28.2, and PostgreSQL with the **pgvector** and **pg_trgm** extensions available — migration creates both extensions and fails without them. Per-OS install steps are in the [quickstart](QUICKSTART.md#postgresql--pgvector-per-os).
 
 ```sh
 pnpm install
 pnpm build
 ```
 
-Follow the [quickstart](QUICKSTART.md) to configure your local database, teach the engine your first collection, and start the workbench at `http://127.0.0.1:3873/`.
+Fastest proof, with Docker: `node tools/init.mjs`, `docker compose up --build`, seed the sample brain, and ask it a question it can answer and one it must decline — the exact commands are in the [quickstart](QUICKSTART.md#fastest-proof-docker-sample-brain), and `pnpm scce demo` prints the same checklist. For the native path, follow the [quickstart](QUICKSTART.md) to configure your local database, teach the engine your first collection, and start the workbench at `http://127.0.0.1:3873/`.
 
 - [User guide](docs/USER_GUIDE.md) — work with the brain, inspect answers, and manage local operations.
 - [Corpus training](docs/CORPUS_TRAINING.md) — bring in documents, books, conversations, and code.
@@ -74,10 +85,10 @@ Follow the [quickstart](QUICKSTART.md) to configure your local database, teach t
 | `packages/kernel` | Reasoning, learning, planning, language, and cognitive contracts |
 | `packages/adapters-node` | PostgreSQL persistence, ingestion, and local runtime adapters |
 | `packages/server` | Local HTTP API and workbench server |
-| `packages/ui` | Browser workbench |
+| `packages/workbench` | Browser workbench |
 | `packages/cli` | Ingestion, training, inspection, and operations |
 | `packages/vscode` | Reviewed workspace integration |
 
-[Commercial licensing](COMMERCIAL.md) · [Source terms](LICENSE) · [Security](SECURITY.md)
+[Commercial licensing](COMMERCIAL.md) · [Evaluation license proposal](docs/EVALUATION_LICENSE.md) · [Source terms](LICENSE) · [Support](docs/SUPPORT.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 [![Ryan P. Walsh](.github/ryan-p-walsh.svg)](https://github.com/rpwalsh)

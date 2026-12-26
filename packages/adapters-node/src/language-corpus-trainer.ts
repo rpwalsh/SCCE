@@ -44,6 +44,7 @@ import {
   sourceCodeFunctionPatternId,
   createSourceAdmissionController,
   compileLanguageTrainingBatch,
+  summarizeLanguageTrainingAuditForEvent,
   SOURCE_REQUEST_EDIT_PUBLICATION, sourceRequestEditDependencies,
   publishCompiledLanguagePatterns,
   prepareLanguageTrainingInduction,
@@ -280,6 +281,22 @@ export interface LanguageCorpusTrainingReport {
   graphSnapshotDigest?: string;
   constructionAcquisition?: { sourceObserved: number; documentHeldOutQualified: number; rejectedQualification: number };
   constructionObservationReceipt: LanguageTrainingConstructionObservationReceipt;
+  /**
+   * Set when this per-article report shares one pooled sub-shard training with other articles:
+   * artifacts.languageProfileId/ngramModelIds are the sub-shard's, evidenceIds are this article's,
+   * and shard totals are allocated to memberIndex 0 so report sums stay exact.
+   */
+  pooledShard?: {
+    schema: "scce.pooledStoredCorpusShard.v1";
+    shardUri: string;
+    shardSourceVersionId: string;
+    memberCount: number;
+    memberIndex: number;
+    shardChars: number;
+    shardLanguageUnits: number;
+    shardLanguagePatterns: number;
+    shardSemanticFrames: number;
+  };
   graphSurfaceAlignments: number;
   rejectedLanguageConstructions: number;
   eventId: string;
@@ -351,8 +368,8 @@ const CORPUS_CHECKPOINT_SCHEMA = "scce.corpusTrainingCheckpoint.v1";
 // source-owned construction context.  That changes learned output, so it must
 // get a new top-level recipe/checkpoint identity instead of colliding with a
 // completed v4 replay and being mistaken for the old isolated-source build.
-export const LANGUAGE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v5" as const;
-export const LANGUAGE_CODE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v6" as const;
+export const LANGUAGE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v6" as const;
+export const LANGUAGE_CODE_CORPUS_TRAINING_RECIPE_ID = "scce.language_corpus_training.v7" as const;
 const LANGUAGE_CORPUS_SOURCE_EVIDENCE_RECIPE_ID = "scce.language_corpus_source_evidence.v1" as const;
 export function languageCorpusTrainingRecipeId(sourceSystem: string): string {
   return canonicalCorpusSourceSystemId(sourceSystem) === CORPUS_SOURCE_SYSTEM_IDS.ossCode
@@ -481,8 +498,8 @@ function checkpointRecord(input: LanguageCorpusTrainingInput, binding: string, r
 
 function corpusComponentRecipes(input: LanguageCorpusTrainingInput): Record<string, string> {
   const naturalSource = !input.languageOnly && corpusRoleIdForSourceSystem(input.sourceSystem) !== CORPUS_ROLE_IDS.softwareSymbolic;
-  const graphProjectionEnabled = naturalSource && input.persistSource !== false && createCorpusRegistry(input.corpusRegistry ?? []).some(row =>
-    row.sourceSystemId === canonicalCorpusSourceSystemId(input.sourceSystem) && row.enabled && row.graphEvidenceEligible);
+  const graphProjectionEnabled = naturalSource && input.persistSource !== false
+    && corpusGraphEligible(createCorpusRegistry(input.corpusRegistry ?? []), canonicalCorpusSourceSystemId(input.sourceSystem));
   const hasGraphDependency = Boolean(input.graphSnapshotAdditions?.hyperedges.length || input.graphSnapshotSourceVersionIds?.length || graphProjectionEnabled);
   const components: Record<string, string> = naturalSource
     ? { inducedLanguageMemory: INDUCED_LANGUAGE_MEMORY_COMPONENT_RECIPE_ID,
@@ -1088,8 +1105,8 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       metadata,
       exactSourceText: true
     });
-    // Law 1: the corpus lanes stamped `promoted` outright and never consulted the controller, so 1,154 live source
-    // versions carry a promotion nobody decided. A corpus with no declaration is `unmeasured`, which is neither.
+    // The corpus lanes consult the admission controller; every trained corpus carries a declared context
+    // (corpusAdmissionContext), so the decision is recorded, never an unmeasured quarantine.
     const context = input.sourceAdmission ?? corpusAdmissionContext(sourceSystemId);
     const decision = context
       ? createSourceAdmissionController().decide({
@@ -1194,8 +1211,16 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       : prepareLanguageTrainingInduction(inductionInput)).prepared;
   }
   const inducedProducts = preparedInduction ? preparedLanguageInductionProducts({ documents: inductionDocuments, hasher, prepared: preparedInduction }) : undefined;
-  const graphEligible = createCorpusRegistry(input.corpusRegistry ?? []).some(row => row.sourceSystemId === sourceSystemId && row.enabled && row.graphEvidenceEligible);
-  const sourceProjection = source && input.persistSource !== false && graphEligible && naturalInduction
+  const graphEligible = corpusGraphEligible(createCorpusRegistry(input.corpusRegistry ?? []), sourceSystemId);
+  // The projection is gated on having a source to project and on the caller not having projected already --
+  // NOT on persistSource. persistSource governs whether this call writes the source version and its blobs;
+  // callers that train evidence they already stored (the stored-corpus lane) set it false for that reason
+  // alone, and the old gate read it as "do not project", so the lane that builds brains from stored corpora
+  // never minted a typed hyperedge: the typed proof gate downstream had no data on any turn those brains
+  // served. The Wikipedia shard lane projects inline and hands the result in as graphSnapshotAdditions;
+  // when additions are present the caller owns projection and this stays out of its way.
+  const callerOwnsProjection = input.graphSnapshotAdditions !== undefined;
+  const sourceProjection = !callerOwnsProjection && graphEligible && naturalInduction && (source !== undefined || evidence.length > 0)
     ? await prepareCorpusSourceGraphProjection({ storage: input.storage, sourceId, sourceVersionId, uri: sourceUri, mediaType: input.mediaType ?? "text/plain",
       text, metadata, evidence, models: inducedProducts?.models, informationLabel, ids, hasher, observedAt: createdAt }) : undefined;
   const snapshotSpan = trainTrace.span("train.graph-snapshot");
@@ -1298,8 +1323,9 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
   if (canonicalSource && (models.length || input.skipNgramPersistence && !constructionOnly)) {
     const artifactsOnly = models.length === 0;
     const receipts = (artifactsOnly ? compiledBatch.models : models).map(model => jsonRecord(jsonRecord(model.modelJson).sourceCompilation));
-    const chunks = artifactsOnly ? [] : receipts.map(receipt => jsonRecord(receipt.chunk)).sort((left, right) => Number(left.index) - Number(right.index))
-      .map(chunk => text.slice(Number(chunk.start), Number(chunk.end)));
+    const chunkInventory = artifactsOnly ? [] : (Array.isArray(receipts[0]?.chunks) ? receipts[0]!.chunks : []).map(jsonRecord)
+      .sort((left, right) => Number(left.index) - Number(right.index));
+    const chunks = chunkInventory.map(chunk => text.slice(Number(chunk.start), Number(chunk.end)));
     const stamped = stampSourceLanguageCompilation({ owner: { sourceId: canonicalSource.sourceId, sourceVersionId, contentHash: canonicalSource.contentHash },
       profileId: profile.id, sourceSystem, streamId: sourceLanguageTrainingStreamId({ sourceId: canonicalSource.sourceId, sourceVersionId, sourceSystem, hasher }),
       text, chunks, models, updatedAt: createdAt, inheritedMetadata: rowMetadata,
@@ -1335,7 +1361,9 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
     episodeId: input.episodeId ?? ids.episodeId(),
     typeId: "SymbolPatternLearned",
     payload: {
-      ...jsonRecord(compiledBatch.audit),
+      // The full audit diagnostics tree is not ledger material (see summarizeLanguageTrainingAuditForEvent):
+      // the event carries its identity and digest; the tree itself travels in this call's returned result.
+      audit: summarizeLanguageTrainingAuditForEvent(compiledBatch.audit, hasher),
       segmentation: toJsonValue(input.preparedCorpusSegmentation!.identity),
       sourceSystem,
       sourceSystemId,
@@ -1364,7 +1392,8 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       },
       compilerRecipe: languageCorpusTrainingRecipeId(sourceSystem),
       graphProjection: { mode: input.graphSnapshotAdditions ? "stored_graph_plus_source_projection" : "stored_graph_snapshot", dependencyDigest: graphSnapshotDigest(batchGraphSnapshot) },
-      corpusMetadata: metadata,
+      // No corpusMetadata copy: it is the source record's own metadata (the largest single payload key,
+      // ~12 KB of outbound links and page structure), recoverable from the source by sourceVersionId.
       ...(input.acquisitionProvenance ? { acquisitionProvenance: input.acquisitionProvenance } : {})
     }
   });
@@ -1776,9 +1805,22 @@ function withSourceFamily(
   return { ...span, provenance: { ...provenance, sourceFamilyId: found.sourceFamilyId } };
 }
 
+/**
+ * Graph projection eligibility: a corpus explicitly registered ineligible
+ * (dialogue/corrections: wording, never factual authority) stays out; a
+ * corpus with no registry row at all was handed to the trainer explicitly
+ * and projects like any other trained corpus.
+ */
+function corpusGraphEligible(registry: ReturnType<typeof createCorpusRegistry>, sourceSystemId: string): boolean {
+  const row = registry.find(item => item.sourceSystemId === sourceSystemId);
+  return row === undefined || (row.enabled && row.graphEvidenceEligible);
+}
+
 /** What each corpus declares itself to be at admission; the same declaration the registry already carries, in the
- *  controller's vocabulary. An undeclared corpus returns undefined, which is `unmeasured`, not a promotion. Pure. */
-function corpusAdmissionContext(sourceSystemId: string): SourceAdmissionContext | undefined {
+ *  controller's vocabulary. A corpus with no table entry was still explicitly handed to the trainer by the
+ *  owner -- that act is the declaration, so it admits as a trusted corpus instead of sitting quarantined
+ *  forever as `unmeasured` for missing a row in this table. Pure. */
+function corpusAdmissionContext(sourceSystemId: string): SourceAdmissionContext {
   if (sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.wikipedia
     || sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.gutenberg
     || sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.ossDocs
@@ -1790,7 +1832,7 @@ function corpusAdmissionContext(sourceSystemId: string): SourceAdmissionContext 
     || sourceSystemId === CORPUS_SOURCE_SYSTEM_IDS.workspace) {
     return { sourceClass: "owner_local", intendedUse: "learned_prior", promotionAuthority: "owner" };
   }
-  return undefined;
+  return { sourceClass: "trusted_corpus", intendedUse: "learned_prior", promotionAuthority: "training" };
 }
 
 /** Where a corpus's material came from, in the vocabulary ingestion-lanes already declares. Pure. */

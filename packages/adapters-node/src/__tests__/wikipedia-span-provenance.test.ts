@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
 import { spanProvenanceMetadata, WIKI_PAGE_STRUCTURE_KEYS } from "../wikipedia.js";
-import { stampEvidence } from "../wikipedia-v3-ingestor.js";
+import { stampEvidence } from "../wikipedia-ingestor.js";
 
 const page = {
   sourceSystem: "wikipedia",
@@ -26,7 +26,7 @@ describe("a wikipedia span carries the page's identity, not its structure", () =
     expect(scoped.sourceKind).toBe("wikimedia_dump");
   });
 
-  it("stamps the identity at both provenance levels and the structure at neither", () => {
+  it("stamps identity once at top level; metadata keeps only differing keys", () => {
     const span = {
       id: "evidence.fixture",
       sourceId: "source.fixture",
@@ -57,12 +57,15 @@ describe("a wikipedia span carries the page's identity, not its structure", () =
     expect(provenance.revisionId).toBe("2");
     expect(provenance.sourceSystem).toBe("wikipedia");
     expect(provenance.forceClass).toBe("direct_evidence");
-    expect(provenance.metadata.title).toBe("Fixture");
-    expect(provenance.metadata.pageId).toBe("1");
+    expect(provenance.metadata.title).toBeUndefined();
+    expect(provenance.metadata.pageId).toBeUndefined();
     for (const key of WIKI_PAGE_STRUCTURE_KEYS) {
       expect(provenance).not.toHaveProperty(key);
       expect(provenance.metadata).not.toHaveProperty(key);
     }
     expect(stamped!.status).toBe("promoted");
+    // Title identity heads the carried feature set; storage converts it
+    // to anchor:sym:fixture in the anchor index (schema 47).
+    expect(stamped!.features).toContain("sym:fixture");
   });
 });

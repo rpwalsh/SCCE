@@ -1,5 +1,5 @@
 /**
- * @generated SignedSource<<c3ee70cfbbcc22f50486c8a2348f165a>>
+ * @generated SignedSource<<4ffca18e7393ea88320f28cc41a7f0e4>>
  * @lightSyntaxTransform
  */
 
@@ -112,7 +112,14 @@ v10 = {
   "name": "detail",
   "storageKey": null
 },
-v11 = [
+v11 = {
+  "alias": null,
+  "args": null,
+  "kind": "ScalarField",
+  "name": "decline",
+  "storageKey": null
+},
+v12 = [
   {
     "kind": "Variable",
     "name": "after",
@@ -212,6 +219,7 @@ return {
                   (v9/*:: as any*/),
                   (v4/*:: as any*/),
                   (v10/*:: as any*/),
+                  (v11/*:: as any*/),
                   {
                     "alias": null,
                     "args": null,
@@ -255,6 +263,7 @@ return {
                     "storageKey": null
                   },
                   (v10/*:: as any*/),
+                  (v11/*:: as any*/),
                   {
                     "alias": null,
                     "args": null,
@@ -318,7 +327,7 @@ return {
               },
               {
                 "alias": null,
-                "args": (v11/*:: as any*/),
+                "args": (v12/*:: as any*/),
                 "concreteType": "TurnFrameConnection",
                 "kind": "LinkedField",
                 "name": "frames",
@@ -344,6 +353,15 @@ return {
                           (v9/*:: as any*/),
                           (v6/*:: as any*/),
                           (v5/*:: as any*/),
+                          (v4/*:: as any*/),
+                          (v8/*:: as any*/),
+                          {
+                            "alias": null,
+                            "args": null,
+                            "kind": "ScalarField",
+                            "name": "elapsedMs",
+                            "storageKey": null
+                          },
                           (v2/*:: as any*/)
                         ],
                         "storageKey": null
@@ -388,7 +406,7 @@ return {
               },
               {
                 "alias": null,
-                "args": (v11/*:: as any*/),
+                "args": (v12/*:: as any*/),
                 "filters": null,
                 "handle": "connection",
                 "key": "WorkbenchTask_frames",
@@ -405,16 +423,16 @@ return {
     ]
   },
   "params": {
-    "cacheID": "4a66f22b03cb9d634bda68bc23c80507",
+    "cacheID": "2caae85b64936c65dd8cf31f752fd1fb",
     "id": null,
     "metadata": {},
     "name": "WorkbenchTaskPaginationQuery",
     "operationKind": "query",
-    "text": "query WorkbenchTaskPaginationQuery(\n  $count: Int = 20\n  $cursor: String\n  $id: ID!\n) {\n  node(id: $id) {\n    __typename\n    ...WorkbenchTask_task_1G22uz\n    id\n  }\n}\n\nfragment WorkbenchTask_task_1G22uz on TurnTask {\n  id\n  status\n  latestSequence\n  persistence\n  latestFrame {\n    id\n    phase\n    kind\n    answer\n    error\n    sequence\n    status\n    detail\n    assistantForce\n  }\n  result {\n    id\n    answer\n    error\n    httpStatus\n    episodeId\n    value\n    detail\n    entailment\n    guardFlags {\n      sourceBacked\n    }\n    evidence {\n      id\n      sourceId\n      textPreview\n      provenance\n    }\n  }\n  frames(first: $count, after: $cursor) {\n    edges {\n      node {\n        id\n        sequence\n        kind\n        phase\n        __typename\n      }\n      cursor\n    }\n    pageInfo {\n      endCursor\n      hasNextPage\n    }\n  }\n}\n"
+    "text": "query WorkbenchTaskPaginationQuery(\n  $count: Int = 20\n  $cursor: String\n  $id: ID!\n) {\n  node(id: $id) {\n    __typename\n    ...WorkbenchTask_task_1G22uz\n    id\n  }\n}\n\nfragment WorkbenchTask_task_1G22uz on TurnTask {\n  id\n  status\n  latestSequence\n  persistence\n  latestFrame {\n    id\n    phase\n    kind\n    answer\n    error\n    sequence\n    status\n    detail\n    decline\n    assistantForce\n  }\n  result {\n    id\n    answer\n    error\n    httpStatus\n    episodeId\n    value\n    detail\n    decline\n    entailment\n    guardFlags {\n      sourceBacked\n    }\n    evidence {\n      id\n      sourceId\n      textPreview\n      provenance\n    }\n  }\n  frames(first: $count, after: $cursor) {\n    edges {\n      node {\n        id\n        sequence\n        kind\n        phase\n        status\n        error\n        elapsedMs\n        __typename\n      }\n      cursor\n    }\n    pageInfo {\n      endCursor\n      hasNextPage\n    }\n  }\n}\n"
   }
 };
 })();
 
-(node as any).hash = "1f9c63d4f0f1a862ee54209d37381521";
+(node as any).hash = "ba6896a941ccc68500d18a56b7a8d79e";
 
 export default node;

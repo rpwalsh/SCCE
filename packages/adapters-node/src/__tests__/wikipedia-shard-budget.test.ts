@@ -17,10 +17,10 @@ import {
 import { normalizeWikiText, wikipediaLanguageSurface } from "../wikipedia.js";
 import {
   boundedLanguageShard,
-  createWikipediaV3Ingestor,
+  createWikipediaIngestor,
   wikipediaLanguageInductionDocuments,
   wikipediaLanguageTextProjection
-} from "../wikipedia-v3-ingestor.js";
+} from "../wikipedia-ingestor.js";
 
 // Measured over 150 wiki pages: flushing a shard only at block boundaries offered 4,023,980 characters across
 // 2 shards and lost 1,623,980 of them -- 40.4% of the corpus -- because boundedLanguageShard is a bounded
@@ -62,7 +62,7 @@ function shardsByFlushingFirst(samples: ReturnType<typeof sample>[], budget: num
 
 describe("shard building loses no corpus text", () => {
   it("rejects a title that overflows an otherwise valid page budget before writing learned artifacts", async () => {
-    const ingestor = createWikipediaV3Ingestor({ storage: {} as any, config: { runtime: { corpora: { wikipedia: { ngramShardChars: 100000 } } } } as any });
+    const ingestor = createWikipediaIngestor({ storage: {} as any, config: { runtime: { corpora: { wikipedia: { ngramShardChars: 100000 } } } } as any });
     await expect((ingestor as any).ingestLanguageShard([sample(0, 100000)], "wikipedia://fixture/shard", "episode"))
       .rejects.toThrow(/refusing incomplete training/);
   });

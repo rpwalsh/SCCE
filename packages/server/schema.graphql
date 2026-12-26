@@ -40,6 +40,7 @@ type TurnResult implements Node {
   episodeId: String
   value: JSON
   detail: JSON
+  decline: JSON
   dialogue: TurnDialogue
   entailment: JSON
   proofCarryingAnswer: JSON
@@ -64,6 +65,7 @@ type TurnFrame implements Node {
   elapsedMs: Float
   value: JSON
   detail: JSON
+  decline: JSON
   assistantForce: String
 }
 type TurnFrameConnection { edges: [TurnFrameEdge!]!, pageInfo: PageInfo! }

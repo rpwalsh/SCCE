@@ -64,16 +64,26 @@ describe("a withheld turn reaches the extension as a withhold, not as a failure"
     expect((error as ScceWithheldTurnError).reasonId).toBe("withheld.no_admitted_evidence");
   });
 
-  it("renders a reason-derived surface for every reason id the kernel can emit", () => {
+  it("renders the minimal structured signal for every reason id the kernel can emit", () => {
     for (const reasonId of ["withheld.no_admitted_evidence", "withheld.surface_refused"]) {
       const view = withheldSurfaceView({ ...NO_EVIDENCE, reasonId });
       expect(view, reasonId).toBeDefined();
       expect(view?.reasonId).toBe(reasonId);
-      // Not an empty bubble, and not the generic "no answer" filler the view falls back to.
-      expect(view?.reasonId, reasonId).toBe(reasonId);
+      // No canned words: with nothing carried, the surface is exactly the
+      // structured signal -- the typed reason in decline form.
+      expect(view?.message, reasonId).toBe(`(declined: ${reasonId})`);
+      expect(view?.hint, reasonId).toBeUndefined();
     }
     expect(withheldSurfaceView({ ...NO_EVIDENCE, reasonId: "withheld.no_admitted_evidence" })?.reasonId)
       .not.toBe(withheldSurfaceView({ ...NO_EVIDENCE, reasonId: "withheld.surface_refused" })?.reasonId);
+  });
+
+  it("shows the brain's carried words verbatim when the turn carried a realized decline", () => {
+    const view = withheldSurfaceView({
+      ...NO_EVIDENCE,
+      decline: { reasonId: "withheld.no_admitted_evidence", message: "Realized words from the brain." }
+    });
+    expect(view?.message).toBe("Realized words from the brain.");
   });
 
   it("refuses to render anything for a payload that is not a withheld record", () => {

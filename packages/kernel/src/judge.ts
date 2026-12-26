@@ -1,13 +1,12 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import type { EpistemicForce, JsonValue, PolicyProfile, RequestedAuthority, ValidationGraph } from "./types.js";
+import type { JsonValue, PolicyProfile, RequestedAuthority, ValidationGraph } from "./types.js";
 import type { CandidateField, CandidateSurface } from "./candidate.js";
-import { clamp01, mean, toJsonValue } from "./primitives.js";
+import { clamp01, toJsonValue } from "./primitives.js";
 import { isDegenerateBareSurface } from "./surface-linguistics.js";
 import type { TurnRequirementField } from "./turn-requirements.js";
 import { CALIBRATION_TASK_CLASS_IDS, judgeRequirementWeights, type CalibrationModelSet } from "./calibration-spine.js";
 import {
-  functionalCandidateGateFailures,
   type FunctionalSelectionGate
 } from "./functional-cognition.js";
 import { guardScore, type ScoreTrace } from "./scoring/score-trace.js";
@@ -20,7 +19,7 @@ export interface JudgeDecision {
   /** The hard gate as a typed score: 1 where a candidate cleared it, 0 with the named failures where it did not. */
   guardTrace: ScoreTrace[];
   audit: JsonValue;
-  /** Only set by selectForRequirementField -- what a caller needs to record a real judge-coefficient-learning observation, without re-deriving the selected candidate's quality vector. */
+  /** Set by the requirement-field scorer -- what a caller needs to record a real judge-coefficient-learning observation, without re-deriving the selected candidate's quality vector. */
   requirementSnapshot?: {
     requirement: TurnRequirementField;
     quality: Record<PositiveQualityKey, number>;
@@ -61,7 +60,7 @@ export function createJudge(options: JudgeOptions = {}) {
       policy: PolicyProfile;
       validation?: ValidationGraph;
       requestedAuthority?: RequestedAuthority;
-      requirementField?: TurnRequirementField;
+      requirementField: TurnRequirementField;
       deterministicReplay?: boolean;
       /** Off by default -- see selectForRequirementField's doc comment. Only an explicit shadow-evaluation/learning run should set this. */
       explorationSamplingEnabled?: boolean;
@@ -71,32 +70,11 @@ export function createJudge(options: JudgeOptions = {}) {
       calibrationTaskClass?: string;
     }): JudgeDecision {
       if (!input.field.candidates.length) throw new Error("judge received no candidates");
-      if (input.requirementField) return selectForRequirementField({ ...input, requirementField: input.requirementField, random });
-      const massByCandidate = new Map(input.field.surfaceMass.map(item => [item.candidateId, item.mass]));
-      const scored = input.field.candidates.map(candidate => {
-        const functionalFailures = [...functionalCandidateGateFailures(candidate.kind, input.functionalGate),
-          ...authoritySelectionFailures(input.field, candidate.id)];
-        const reasons: string[] = functionalFailures.map(failure => `hard-failure:${failure}`);
-        const score = functionalFailures.length
-          ? -1_000_000 - functionalFailures.length
-          : scoreCandidate(candidate, input.policy, reasons, input.validation, massByCandidate.get(candidate.id), input.requestedAuthority);
-        return { candidate, score, reasons, functionalFailures };
-      }).sort((a, b) => b.score - a.score || a.candidate.id.localeCompare(b.candidate.id));
-      const selected = scored.find(row => row.functionalFailures.length === 0);
-      if (!selected) throw new Error("judge received no functionally admissible candidates");
-      return {
-        selected: selected.candidate,
-        rejected: scored.filter(row => row !== selected),
-        scores: scored.map(item => ({ candidateId: item.candidate.id, score: item.score, reasons: item.reasons })),
-        guardTrace: scored.map(item => candidateGuardTrace(item.candidate.id, item.functionalFailures, "judge.select")),
-        audit: toJsonValue({
-          requestedAuthority: input.requestedAuthority ?? null,
-          authorityAdmission: input.field.authorityAdmission ?? null,
-          selected: selected.candidate.id,
-          functionalGate: input.functionalGate ?? null,
-          scores: scored.map(item => ({ id: item.candidate.id, kind: item.candidate.kind, score: item.score, reasons: item.reasons }))
-        })
-      };
+      // One judge: the requirement-field scorer. The legacy policy scorer
+      // (scoreCandidate) was reachable only when a caller omitted the
+      // requirement field; both production callers always pass one, and
+      // the requirement path carries the hard guards the legacy path lacked.
+      return selectForRequirementField({ ...input, random });
     }
   };
 }
@@ -170,8 +148,7 @@ function selectForRequirementField(input: {
     const quality = normalizedQuality(candidate);
     const hardFailures = [
       ...candidateHardFailures(candidate, quality, input.requirementField, input.validation),
-      ...authoritySelectionFailures(input.field, candidate.id),
-      ...functionalCandidateGateFailures(candidate.kind, input.functionalGate)
+      ...authoritySelectionFailures(input.field, candidate.id)
     ];
     const positive = POSITIVE_QUALITY_KEYS.reduce((sum, key) => sum + weights[key] * quality[key], 0);
     const negative = NEGATIVE_QUALITY_KEYS.reduce((sum, key) => sum + penalties[key] * quality[key], 0);
@@ -183,7 +160,7 @@ function selectForRequirementField(input: {
     // normally) instead of throwing "no admissible candidates".
     const degenerateSurface = candidate.answer.trim().length > 0 && isDegenerateBareSurface(candidate.answer);
     const selectionAdjustment = Number.isFinite(candidate.selectionAdjustment)
-      ? Math.max(-0.42, Math.min(0.42, candidate.selectionAdjustment!))
+      ? Math.max(-calibrated("judge.selection_adjustment_cap"), Math.min(calibrated("judge.selection_adjustment_cap"), candidate.selectionAdjustment!))
       : 0;
     const rawScore = Number.isFinite(positive - negative + selectionAdjustment)
       ? positive - negative + selectionAdjustment
@@ -246,7 +223,7 @@ function selectForRequirementField(input: {
       authorityAdmission: input.field.authorityAdmission ?? null,
       functionalGate: input.functionalGate ?? null,
       temperature,
-      temperatureBounds: [0.08, 0.45],
+      temperatureBounds: [calibrated("judge.temperature_min"), calibrated("judge.temperature_max")],
       positiveWeights: weights,
       penaltyWeights: penalties,
       learnedCoefficients: {
@@ -272,24 +249,24 @@ function selectForRequirementField(input: {
 
 function requirementPenaltyWeights(requirement: TurnRequirementField): Record<NegativeQualityKey, number> {
   return {
-    repetition: clamp01(0.16 + 0.18 * requirement.noveltyDemand),
+    repetition: clamp01(calibrated("judge.repetition_penalty_floor") + calibrated("judge.repetition_penalty_novelty_weight") * requirement.noveltyDemand),
     contradiction: clamp01(calibrated("judge.contradiction_penalty_floor") + calibrated("judge.contradiction_penalty_authority_weight") * requirement.externalTruthAuthority + calibrated("judge.contradiction_penalty_inferential_depth_weight") * requirement.inferentialDepth),
     unsupportedFactRate: clamp01(calibrated("judge.unsupported_fact_penalty_floor") + calibrated("judge.unsupported_fact_penalty_authority_weight") * requirement.externalTruthAuthority + calibrated("judge.unsupported_fact_penalty_source_dependence_weight") * requirement.sourceDependence),
     fakeFactualAuthority: 1,
     staleSourceRisk: clamp01(calibrated("judge.stale_source_penalty_floor") + calibrated("judge.stale_source_penalty_source_dependence_weight") * requirement.sourceDependence + calibrated("judge.stale_source_penalty_executable_demand_weight") * requirement.executableArtifactDemand),
     testWeakening: 1,
-    telemetryLeak: 0.84
+    telemetryLeak: calibrated("judge.telemetry_leak_penalty")
   };
 }
 
 function requirementTemperature(requirement: TurnRequirementField): number {
-  return Math.max(0.08, Math.min(0.45,
-    0.23
-    + 0.14 * requirement.noveltyDemand
-    + 0.08 * requirement.uncertaintyTolerance
-    - 0.11 * requirement.externalTruthAuthority
-    - 0.12 * requirement.actionCommitment
-    - 0.06 * requirement.executableArtifactDemand
+  return Math.max(calibrated("judge.temperature_min"), Math.min(calibrated("judge.temperature_max"),
+    calibrated("judge.temperature_base")
+    + calibrated("judge.temperature_novelty_weight") * requirement.noveltyDemand
+    + calibrated("judge.temperature_uncertainty_weight") * requirement.uncertaintyTolerance
+    - calibrated("judge.temperature_authority_weight") * requirement.externalTruthAuthority
+    - calibrated("judge.temperature_action_weight") * requirement.actionCommitment
+    - calibrated("judge.temperature_executable_weight") * requirement.executableArtifactDemand
   ));
 }
 
@@ -426,7 +403,7 @@ function candidateHasActionReceipt(candidate: CandidateSurface): boolean {
 
 function boltzmannProbabilities(scores: readonly number[], temperature: number): number[] {
   if (!scores.length) return [];
-  const boundedTemperature = Math.max(0.08, Math.min(0.45, temperature));
+  const boundedTemperature = Math.max(calibrated("judge.temperature_min"), Math.min(calibrated("judge.temperature_max"), temperature));
   const max = Math.max(...scores);
   const values = scores.map(score => Math.exp(Math.max(-40, Math.min(40, (score - max) / boundedTemperature))));
   const total = values.reduce((sum, value) => sum + value, 0);
@@ -448,67 +425,4 @@ function sampleBoltzmann<T extends { probability: number }>(
     if (draw < cumulative) return { row, draw };
   }
   return { row: rows[rows.length - 1]!, draw };
-}
-
-function scoreCandidate(candidate: CandidateSurface, policy: PolicyProfile, reasons: string[], validation?: ValidationGraph, surfaceMass?: number, requestedAuthority?: RequestedAuthority): number {
-  if (requestedAuthority === "creative") return scoreCreativeCandidate(candidate, reasons, validation, surfaceMass);
-  const s = candidate.scores;
-  const epistemic = forceScore(candidate.force);
-  const proof = clamp01(calibrated("judge.proof_epistemic_force_weight") * epistemic + calibrated("judge.proof_support_weight") * s.support + calibrated("judge.proof_faithfulness_weight") * s.faithfulness + calibrated("judge.proof_evidence_coverage_weight") * s.evidenceCoverage);
-  const field = clamp01(calibrated("judge.field_alpha_pressure_weight") * s.alphaPressure + calibrated("judge.field_actionability_weight") * s.actionability + calibrated("judge.field_realizability_weight") * s.realizability + calibrated("judge.field_novelty_weight") * s.novelty);
-  const mass = clamp01(surfaceMass ?? 0);
-  const risk = clamp01(calibrated("judge.risk_contradiction_weight") * s.contradiction + calibrated("judge.risk_boundary_weight") * (candidate.boundaries.length ? 0.35 : 0) + calibrated("judge.risk_policy_ceiling_weight") * Math.max(0, policy.alphaRiskCeiling < 0.5 ? 0.2 : 0));
-  const validationScore = validation ? mean(validation.checks.map(check => check.score)) * (validation.passed ? 1 : 0.55) : 0.7;
-  if (candidate.force === "proved" || candidate.force === "observed") reasons.push("high-epistemic-force");
-  if (candidate.kind === "ccr-extractive") reasons.push("extractive-grounding");
-  if (candidate.kind === "creative-candidate") reasons.push("creative-output-boundary");
-  const telemetryPenalty = clamp01(candidate.quality?.telemetryLeak ?? 0) * 0.72;
-  if (telemetryPenalty > 0) reasons.push("structured-telemetry-not-surface");
-  if (candidate.boundaries.length) reasons.push(`boundaries=${candidate.boundaries.length}`);
-  if (s.contradiction > 0.25) reasons.push("contradiction-penalty");
-  if (validation && !validation.passed) reasons.push("validation-not-passed");
-  if (mass > 0) reasons.push(`candidate-mass=${mass.toFixed(3)}`);
-  return clamp01(calibrated("judge.total_proof_weight") * proof + calibrated("judge.total_field_weight") * field + calibrated("judge.total_validation_weight") * validationScore + calibrated("judge.total_realizability_weight") * s.realizability + calibrated("judge.total_mass_weight") * mass - calibrated("judge.total_risk_penalty") * risk - telemetryPenalty);
-}
-
-function scoreCreativeCandidate(candidate: CandidateSurface, reasons: string[], validation?: ValidationGraph, surfaceMass?: number): number {
-  const s = candidate.scores;
-  const mass = clamp01(surfaceMass ?? 0);
-  const validationScore = validation ? mean(validation.checks.map(check => check.score)) * (validation.passed ? 1 : 0.55) : 0.7;
-  const telemetryPenalty = clamp01(candidate.quality?.telemetryLeak ?? 0) * 0.72;
-  if (candidate.kind !== "creative-candidate" || candidate.force !== "invented") {
-    reasons.push("requested-authority-mismatch");
-    if (telemetryPenalty > 0) reasons.push("structured-telemetry-not-surface");
-    return clamp01(calibrated("judge.creative_mismatch_mass_weight") * mass + calibrated("judge.creative_mismatch_actionability_weight") * s.actionability + calibrated("judge.creative_mismatch_realizability_weight") * s.realizability - telemetryPenalty);
-  }
-  const constraintCoverage = clamp01(s.constraintCoverage ?? 0);
-  const coherence = clamp01(s.graphCoherence ?? s.faithfulness);
-  const novelty = clamp01(s.novelty);
-  const language = clamp01(s.languageRealizability ?? s.realizability);
-  const usefulness = clamp01(s.usefulness ?? s.actionability);
-  const risk = clamp01(s.risk ?? s.contradiction);
-  const repetition = clamp01(s.repetition ?? 0);
-  const fakeFact = clamp01(s.unsupportedFactualAssertion ?? 0);
-  const selectionScore = typeof s.creativeSelectionScore === "number" && Number.isFinite(s.creativeSelectionScore)
-    ? s.creativeSelectionScore
-    : calibrated("judge.creative_constraint_coverage_weight") * constraintCoverage + calibrated("judge.creative_coherence_weight") * coherence + calibrated("judge.creative_novelty_weight") * novelty + calibrated("judge.creative_language_weight") * language + calibrated("judge.creative_usefulness_weight") * usefulness - calibrated("judge.creative_risk_penalty") * risk - calibrated("judge.creative_repetition_penalty") * repetition - calibrated("judge.creative_fake_authority_penalty") * fakeFact;
-  const normalizedSelection = clamp01((selectionScore + 1) / 2);
-  reasons.push("creative-authority-fit", `constraint-coverage=${constraintCoverage.toFixed(3)}`, `coherence=${coherence.toFixed(3)}`, `novelty=${novelty.toFixed(3)}`, `language=${language.toFixed(3)}`, `usefulness=${usefulness.toFixed(3)}`);
-  if (risk > 0.25) reasons.push("creative-risk-penalty");
-  if (repetition > 0.25) reasons.push("creative-repetition-penalty");
-  if (fakeFact > 0) reasons.push("fake-factual-authority-penalty");
-  if (constraintCoverage < 0.5) reasons.push("request-constraint-gap");
-  if (validation && !validation.passed) reasons.push("validation-not-passed");
-  if (mass > 0) reasons.push(`candidate-mass=${mass.toFixed(3)}`);
-  if (telemetryPenalty > 0) reasons.push("structured-telemetry-not-surface");
-  return clamp01(calibrated("judge.creative_total_selection_weight") * normalizedSelection + calibrated("judge.creative_total_mass_weight") * mass + calibrated("judge.creative_total_validation_weight") * validationScore - telemetryPenalty);
-}
-
-function forceScore(force: EpistemicForce): number {
-  if (force === "proved") return 1;
-  if (force === "observed") return 0.86;
-  if (force === "inferred") return 0.65;
-  if (force === "conjectured") return 0.46;
-  if (force === "invented") return 0.32;
-  return 0.12;
 }

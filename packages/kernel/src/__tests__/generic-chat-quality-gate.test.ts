@@ -137,6 +137,115 @@ describe("Phase 10 generic chat quality gate", () => {
     expect(JSON.stringify(concise.spoken.realizationTrace.discoursePlan)).not.toEqual(JSON.stringify(detailed.spoken.realizationTrace.discoursePlan));
   });
 
+  describe("proof posture: generative default, grounded opt-in", () => {
+    // State U -- "supported but uncertified": the entailment stands
+    // entailed on its obligations merits while the proof gate's verdict
+    // is a certification failure. This is exactly what the entailment
+    // engine emits in the generative posture (see
+    // proof-posture-entailment.test.ts for the engine-level split).
+    function uncertifiedEntailment(claim: string, evidence: EvidenceSpan[], field: FieldState): SemanticEntailmentResult {
+      const certified = withProofVerdict(semanticEntailment(claim, evidence, field), "certified", "proved");
+      const gate = objectRecord(objectRecord(certified.proof.scores).semanticProofEngine);
+      return {
+        ...certified,
+        proof: {
+          ...certified.proof,
+          scores: toJsonValue({
+            ...objectRecord(certified.proof.scores),
+            semanticProofEngine: { ...gate, verdict: "insufficient_evidence", certifiedEvidenceIds: [] }
+          })
+        }
+      };
+    }
+
+    async function speakUncertified(proofPosture?: "grounded" | "generative") {
+      const source = sourceVersion("fixture://phase10/lighting", fixture.evidenceText);
+      const direct = evidenceSpan(source, fixture.evidenceText, "direct_evidence");
+      const field = emptyField(fixture.claim);
+      const entailment = uncertifiedEntailment(fixture.claim, [direct], field);
+      const spoken = await mouth.speak({
+        ...baseSpeakInput({ claim: fixture.claim, source, evidence: [direct], field, entailment, construct: answerConstruct("answer") }),
+        proofPosture,
+        maxLength: 1200
+      });
+      return { spoken };
+    }
+
+    it("emits an uncertified-but-supported answer by default, labeled uncertified", async () => {
+      const { spoken } = await speakUncertified();
+      expect(spoken.text.trim().length).toBeGreaterThan(0);
+      expect(spoken.text).toContain("40%");
+      expect(spoken.text).toContain("9:00");
+      expect(spoken.realizationAvailability.status).toBe("realized");
+      expect(spoken.proofProvenance).toEqual({ verdict: "insufficient_evidence", certified: false, posture: "generative" });
+    });
+
+    it("emits the same answer when generative posture is selected explicitly", async () => {
+      const { spoken } = await speakUncertified("generative");
+      expect(spoken.text).toContain("40%");
+      expect(spoken.realizationAvailability.status).toBe("realized");
+      expect(spoken.proofProvenance).toEqual({ verdict: "insufficient_evidence", certified: false, posture: "generative" });
+    });
+
+    it("grounded mouth posture labels but does not resurrect certification; the grounded decline is completed at the entailment layer", async () => {
+      // The mouth's selected-claim lane is proof-optional by design
+      // ("formal proof is an optional receipt"), so an entailment that
+      // arrives entailed-but-uncertified is spoken in both postures.
+      // Grounded mode declines the same TURN because its entailment
+      // composition demotes that entailment to State D before the mouth
+      // runs -- pinned by the State D test above and by
+      // proof-posture-entailment.test.ts at the engine.
+      const { spoken } = await speakUncertified("grounded");
+      expect(spoken.text).toContain("40%");
+      expect(spoken.proofProvenance).toEqual({ verdict: "insufficient_evidence", certified: false, posture: "grounded" });
+    });
+
+    it("declines a demoted (underdetermined) entailment in both postures -- that is the entailment grounded mode produces", async () => {
+      // State D: the proof gate demoted the entailment itself to
+      // underdetermined (the grounded entailment composition). The mouth
+      // cannot resurrect a demoted entailment in either posture; the
+      // posture split lives in how the entailment was composed.
+      for (const proofPosture of [undefined, "generative", "grounded"] as const) {
+        const { spoken } = await speakBasic({ claim: "State whether holiday exceptions keep lights at 40% after 9:00 p.m.", verdict: "insufficient_evidence", force: "conjectured", proofPosture });
+        expect(spoken.text.trim()).toBe("");
+        expect(spoken.realizationAvailability.status).toBe("insufficient_support");
+        expect(spoken.proofProvenance).toEqual({ verdict: "insufficient_evidence", certified: false, posture: proofPosture ?? "generative" });
+      }
+    });
+
+    it("keeps the certified label on a certified answer in both postures", async () => {
+      for (const proofPosture of [undefined, "generative", "grounded"] as const) {
+        const { spoken } = await speakBasic({ claim: fixture.claim, verdict: "certified", force: "proved", proofPosture });
+        expect(spoken.text).toContain("40%");
+        expect(spoken.text).toContain("9:00");
+        expect(spoken.realizationAvailability.status).toBe("realized");
+        expect(spoken.proofProvenance).toEqual({ verdict: "certified", certified: true, posture: proofPosture ?? "generative" });
+      }
+    });
+
+    it("labels a source-bound answer uncertified in generative mode and keeps its content", async () => {
+      const { spoken } = await speakSourceBound();
+      expect(spoken.text).toContain("SCCE2 profile excerpt");
+      expect(spoken.text).toContain("40%");
+      expect(spoken.proofProvenance).toEqual({ verdict: "source_bound_only", certified: false, posture: "generative" });
+    });
+
+    it("records the grounded posture on a source-bound answer without certifying it", async () => {
+      const { spoken } = await speakSourceBound("grounded");
+      expect(spoken.proofProvenance).toEqual({ verdict: "source_bound_only", certified: false, posture: "grounded" });
+    });
+
+    it("abstains in generative mode when there is genuinely no material", async () => {
+      const source = sourceVersion("fixture://phase10/empty", "An unrelated note about shelving.");
+      const field = emptyField("What is the capital of the reading room?");
+      const entailment = withProofVerdict(semanticEntailment("What is the capital of the reading room?", [], field), "insufficient_evidence", "conjectured");
+      const spoken = await mouth.speak(baseSpeakInput({ claim: "What is the capital of the reading room?", source, evidence: [], field, entailment, construct: answerConstruct("empty") }));
+      expect(spoken.text.trim()).toBe("");
+      expect(spoken.realizationAvailability.status).toBe("insufficient_support");
+      expect(spoken.proofProvenance?.certified).toBe(false);
+    });
+  });
+
   async function speakBasic(input: {
     claim: string;
     verdict?: "certified" | "insufficient_evidence" | "contradicted" | "unsupported_prior_only" | "source_bound_only" | "ambiguous";
@@ -146,6 +255,7 @@ describe("Phase 10 generic chat quality gate", () => {
     require?: string[];
     forbidden?: string[];
     minSentences?: number;
+    proofPosture?: "grounded" | "generative";
   }): Promise<{ spoken: SpokenOutput; directEvidenceIds: string[]; learnedPriorEvidenceIds: string[]; require?: string[]; forbidden?: string[]; verdict?: string; minSentences?: number }> {
     const source = sourceVersion("fixture://phase10/lighting", fixture.evidenceText);
     const direct = evidenceSpan(source, fixture.evidenceText, "direct_evidence");
@@ -154,6 +264,7 @@ describe("Phase 10 generic chat quality gate", () => {
     const entailment = withProofVerdict(semanticEntailment(input.claim, [direct], field), input.verdict ?? "certified", input.force ?? "proved");
     const spoken = await mouth.speak({
       ...baseSpeakInput({ claim: input.claim, source, evidence: [direct, learned], field, entailment, construct: answerConstruct("answer") }),
+      proofPosture: input.proofPosture,
       detailProfileId: input.detailProfileId,
       style: input.density === undefined ? undefined : { density: input.density },
       maxLength: 1200
@@ -161,12 +272,12 @@ describe("Phase 10 generic chat quality gate", () => {
     return { spoken, directEvidenceIds: [String(direct.id)], learnedPriorEvidenceIds: [String(learned.id)], require: input.require, forbidden: input.forbidden, verdict: input.verdict ?? "certified", minSentences: input.minSentences };
   }
 
-  async function speakSourceBound() {
+  async function speakSourceBound(proofPosture?: "grounded" | "generative") {
     const source = sourceVersion("fixture://phase10/profile", "SCCE2 profile excerpt records a lighting preference line.");
     const profileExcerpt = evidenceSpan(source, "The SCCE2 profile excerpt says the reading room preference line mentions 40% after 9:00 p.m.", "profile_excerpt_evidence", "profile:excerpt:phase10");
     const field = emptyField("What does the imported profile excerpt say about lighting?");
     const entailment = withProofVerdict(semanticEntailment("What does the imported profile excerpt say about lighting?", [profileExcerpt], field), "source_bound_only", "inferred");
-    const spoken = await mouth.speak(baseSpeakInput({ claim: "What does the imported profile excerpt say about lighting?", source, evidence: [profileExcerpt], field, entailment, construct: answerConstruct("source-bound") }));
+    const spoken = await mouth.speak({ ...baseSpeakInput({ claim: "What does the imported profile excerpt say about lighting?", source, evidence: [profileExcerpt], field, entailment, construct: answerConstruct("source-bound") }), proofPosture });
     return { spoken, directEvidenceIds: [], learnedPriorEvidenceIds: [], require: ["SCCE2 profile excerpt", "40%"], verdict: "source_bound_only" };
   }
 

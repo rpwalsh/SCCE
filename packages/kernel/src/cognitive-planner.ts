@@ -1557,7 +1557,8 @@ function scoreInventionProposal(input: CognitivePlannerInput, draft: ProposalDra
   const explicitRequirementFit = requirementSubsetFit(explicitRequirements, draft.satisfiedRequirementIds);
   const inferredGoalFit = requirementSubsetFit(inferredRequirements, draft.satisfiedRequirementIds);
   const audienceFit = requirementDimensionFit(input.requirements.requiredFeatures, draft.satisfiedRequirementIds, "audienceAdaptation");
-  const artifactFit = input.requirements.executableArtifactDemand <= 0.25
+  // At or below the 0.5 neutral reading there is no artifact demand to fit.
+  const artifactFit = input.requirements.executableArtifactDemand <= 0.5
     ? 1
     : clamp01(draft.artifacts.length > 0 ? mean(draft.artifacts.map(artifact => artifact.completion)) : 0);
   const fit = clamp01(mean([explicitRequirementFit, inferredGoalFit, audienceFit, artifactFit]));

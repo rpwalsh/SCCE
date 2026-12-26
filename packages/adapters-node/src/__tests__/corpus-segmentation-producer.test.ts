@@ -30,6 +30,7 @@ async function fixture(pageRows:number, corrupt=false, sourceCount=2, sharedFami
     const released=leased;leased=false;return {rows:[{released}]};},release:(destroy?:boolean)=>{if(destroy)leased=false;}})};
   const storage={pool,schema:"fixture",table:(name:string)=>`"fixture"."${name}"`,requireWritableInformationLabel:()=>label,requireActiveTransaction:()=>{},
     informationAccessPredicate:(alias:string,index:number)=>({sql:`${alias}.information_label->>'tenantId'=$${index}`,params:["owner"]}),
+    internedInformationAccessPredicate:(alias:string,index:number)=>({sql:`${alias}.information_label_id IN (SELECT id FROM graph_information_labels WHERE information_label->>'tenantId'=$${index})`,params:["owner"]}),
     transaction:async<T>(operation:()=>Promise<T>)=>{const previousState=state,previousActive=active;try{return await operation();}catch(error){state=previousState;active=previousActive;throw error;}},
     mutateLanguageMemory:async(sql:string,params:unknown[])=>{calls.push({sql,params});state="complete";active=JSON.parse(String(params[2]));if(failPublication)throw new Error("publication failed");return true;},
     query:async<T>(sql:string,params:unknown[]=[]):Promise<T[]>=>{ calls.push({sql,params});
@@ -80,7 +81,7 @@ it("compiles all owned Unicode windows through the real statistics producer with
     expect(statistics.header.positiveMass+statistics.header.negativeMass).toBeGreaterThan(0);}
   expect(f.getState()).toBe("fitting");expect(f.getSnapshot()).toMatchObject({snapshot:{completeUnicodeCoverage:true,documentCount:2,coveredUtf16:f.texts.reduce((sum,text)=>sum+text.length,0)}});
   expect(await f.memory.count("scratch/producer/windows")).toBe(0);
-  expect(f.calls.some(call=>call.sql.includes("e.status='promoted'")&&call.sql.includes("sv.information_label=")&&call.sql.includes("e.information_label="))).toBe(true);
+  expect(f.calls.some(call=>call.sql.includes("e.status='promoted'")&&call.sql.includes("sv_label.information_label=")&&call.sql.includes("e_label.information_label="))).toBe(true);
   const inventorySql=f.calls.filter(call=>call.sql.includes("'evidenceContentHash'"));
   expect(inventorySql.length).toBeGreaterThan(0);
   expect(inventorySql.every(call=>!call.sql.includes("textSha256")&&call.sql.includes("'codePoints',e.char_end-e.char_start"))).toBe(true);

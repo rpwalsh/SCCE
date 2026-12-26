@@ -696,7 +696,8 @@ export function codeLanguageForRequirementState(input: {
   requirementField: Pick<TurnRequirementField, "executableArtifactDemand">;
   operators: readonly Pick<ActivatedOperator, "operatorId" | "active">[];
 }): string | undefined {
-  if (!input.signal.language || input.requirementField.executableArtifactDemand < 0.5) return undefined;
+  // Strictly above the 0.5 neutral reading: no-evidence demand must not admit a code language.
+  if (!input.signal.language || input.requirementField.executableArtifactDemand <= 0.5) return undefined;
   if (!input.operators.some(operator => operator.operatorId === COGNITIVE_OPERATOR_IDS.programPlanning && operator.active)) return undefined;
   const corroborated = input.signal.observations.some(observation =>
     observation.kind !== "formal_language" && observation.kind !== "language_alias");

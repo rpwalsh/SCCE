@@ -101,7 +101,7 @@ describe("a source that declares the identifier a request names is evidence for 
       concentration: 1
     });
     const slice = await retrieval([planner, viewer, manager])
-      .graphForText("Which file defines createProgramPlanner?", { sourceAnchoringRequired: true, residentOnly: true });
+      .graphForText("Which file defines createProgramPlanner?", { sourceAnchoringRequired: true });
 
     expect(slice.evidence?.map(row => String(row.id))).toContain("evidence_span.program_planner_declaration");
   });

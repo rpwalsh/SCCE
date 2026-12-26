@@ -1,6 +1,8 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { Pool, type PoolClient } from "pg";
+import { copyBatchEnabled, copyJsonValue, copyRowsToTempTable, type CopyColumn } from "./postgres-copy.js";
+import { assertSchemaMigrationAllowed, schemaCompatError } from "./schema-compat.js";
 import { CORPUS_ARCHIVE_KEY_PREFIX, corpusArchiveIdentity, createCanonicalBlobReader, readCanonicalBlob, type CanonicalBlobHost } from "./canonical-evidence-text.js";
 import { encodeCanonicalEvidenceSpanText, hydrateCanonicalEvidenceSpanTextBatch, type CanonicalEvidenceSpanSource, type CanonicalEvidenceSpanTextRecord } from "./canonical-evidence-span-text.js";
 import { ExactTransactionWriteCache } from "./exact-transaction-write-cache.js";
@@ -49,6 +51,7 @@ import {
   assertCanonicalHyperedge,
   createAlphaLayer,
   canonicalStringify,
+  ngramObservationsSkipped,
   materializeKneserNey,
   codeLanguageForModelRecord,
   createHasher,
@@ -183,18 +186,12 @@ import {
   type ExecutiveEpisodeId,
   type ExecutiveEvent,
   type ExecutiveEventJournal,
-  type SparseRankingCheckpoint,
-  type SparseRankingModelLifecycle,
-  type SparseRankingModelStore,
   type RelationPotentialModelStore,
   type RelationPotentialArtifactRecord,
   type RelationPotentialModel,
   type RelationPotentialValidation,
   assertPromotableRelationPotentialArtifact,
   assertValidRelationPotentialModel,
-  type SparseRankingComparisonExample,
-  type SparseRankingComparisonLogStore,
-  type PairwiseLabelSource,
   foldSegmentationAggregate,
   type SegmentationAggregate,
   type SegmentationAggregateKey,
@@ -347,9 +344,7 @@ export class PostgresStorageAdapter implements ScceStorage {
   readonly workspace: WorkspaceStore;
   readonly dialogueMemory: DialogueMemoryStore;
   readonly policyEvolution: PolicyEvolutionStore;
-  readonly sparseRanking: SparseRankingModelStore;
   readonly relationPotentialModels: RelationPotentialModelStore;
-  readonly sparseRankingComparisons: SparseRankingComparisonLogStore;
   readonly segmentationAggregates: SegmentationAggregateStore;
   readonly inducedLanguageModels: InducedLanguageModelStore;
   readonly segmentationPopulations: SegmentationPopulationModelStore;
@@ -387,7 +382,14 @@ export class PostgresStorageAdapter implements ScceStorage {
     this.q = `"${options.schema}"`;
     this.url = options.url;
     this.informationAccess = options.informationAccess;
-    this.pool = new Pool({ connectionString: options.url, ssl: options.ssl });
+    // Measured, not assumed: this adapter generates very large SQL (the listLanguagePatterns read is
+    // ~132k characters / ~277 parameters of CTE stack). PostgreSQL's JIT compiles that expression tree
+    // with LLVM on every execution and the compilation is never amortized -- the queries are generated,
+    // not repeated verbatim. EXPLAIN ANALYZE on the pattern read: execution ~5ms, JIT emission ~1.54s.
+    // A/B on identical rows: trace brain (8 patterns) 1,400-1,600ms -> 27ms; December proof brain
+    // (45,202 patterns) 2,150-2,900ms -> 620-830ms. JIT off wins at both scales for this query family,
+    // so every pooled connection starts with it off.
+    this.pool = new Pool({ connectionString: options.url, ssl: options.ssl, options: "-c jit=off" });
     this.events = createEventLedger(this);
     this.conversation = createConversationStore(this);
     this.ingestion = createIngestionCheckpointStore(this);
@@ -417,9 +419,7 @@ export class PostgresStorageAdapter implements ScceStorage {
     this.workspace = createWorkspaceStore(this);
     this.dialogueMemory = createDialogueMemoryStore(this);
     this.policyEvolution = createPolicyEvolutionStore(this);
-    this.sparseRanking = createSparseRankingModelStore(this);
     this.relationPotentialModels = createRelationPotentialModelStore(this);
-    this.sparseRankingComparisons = createSparseRankingComparisonLogStore(this);
     this.segmentationAggregates = createSegmentationAggregateStore(this);
     this.inducedLanguageModels = createInducedLanguageModelStore(this);
     this.segmentationPopulations = createSegmentationPopulationModelStore(this);
@@ -461,6 +461,14 @@ export class PostgresStorageAdapter implements ScceStorage {
         `SELECT EXISTS (SELECT 1 FROM ${this.table("storage_meta")} WHERE key=$1) AS present`,
         [DEFERRED_INDEX_META_KEY]
       ).then(rows => rows[0]?.present === true).catch(() => false);
+      // Forward-only: refuse to "migrate" a brain written by newer code.
+      // Without this gate the idempotent statements would run and the version
+      // marker would be overwritten with the older number, silently
+      // downgrading a schema this build does not understand.
+      if (!freshSchema) {
+        const stored = await storedSchemaVersion(this).catch(() => undefined);
+        if (stored !== undefined) assertSchemaMigrationAllowed(stored);
+      }
       await client.query("BEGIN");
       if (restoringDeferredIndexes) {
         // Building an index is a sort. At the 64MB default against a table of this size (measured: 15,465,844
@@ -542,7 +550,10 @@ export class PostgresStorageAdapter implements ScceStorage {
     if (tables.includes("storage_meta")) {
       const version = await storedSchemaVersion(this).catch(() => undefined);
       if (version === undefined) errors.push("missing schema version");
-      else if (version !== POSTGRES_SCHEMA_VERSION) errors.push(`schema version mismatch: expected ${POSTGRES_SCHEMA_VERSION}, found ${version}`);
+      else if (version !== POSTGRES_SCHEMA_VERSION) {
+        errors.push(schemaCompatError(version)
+          ?? `schema version mismatch: expected ${POSTGRES_SCHEMA_VERSION}, found ${version}`);
+      }
     }
     if (tables.includes("storage_meta") && tables.includes("events") && (columnMap.get("events")?.has("ledger_position"))) {
       try { await readPositionedLedgerHead(<T>(sql: string, params: unknown[] = []) => this.query<T>(sql, params), this.table("events"), this.table("storage_meta")); }
@@ -700,26 +711,65 @@ export class PostgresStorageAdapter implements ScceStorage {
     readShape: InformationAccessReadShape = "unbounded"
   ): { sql: string; params: unknown[] } {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error("unsafe information-label SQL alias");
-    const access = this.requireInformationAccess();
-    const exportClasses = informationExportClassesThrough(access.maximumExportClass);
-    const decision = `(
-        (${alias}.information_label->>'exportClass' = 'public' OR ${alias}.information_label->>'tenantId' = $${firstParameter})
-        AND ${alias}.information_label->>'exportClass' = ANY($${firstParameter + 1}::text[])
-        AND (
-          JSONB_ARRAY_LENGTH(${alias}.information_label->'principals') = 0
-          OR (${alias}.information_label->'principals') ? $${firstParameter + 2}
-        )
-        AND (${alias}.information_label->'compartments') <@ $${firstParameter + 3}::jsonb
-      )`;
+    const decision = this.informationLabelDecisionSql(`${alias}.information_label`, firstParameter);
     return {
       sql: readShape === "bounded_by_order_and_limit" ? `(CASE WHEN ${decision} THEN TRUE ELSE FALSE END)` : decision,
-      params: [
-        access.tenantId.trim(),
-        exportClasses,
-        access.principalId.trim(),
-        JSON.stringify([...new Set(access.compartments.map(value => value.normalize("NFKC").trim()).filter(Boolean))])
-      ]
+      params: this.informationAccessParams()
     };
+  }
+
+  /**
+   * Interned rows carry an information_label_id into the brain's single label
+   * dictionary (graph_information_labels; graph tables since schema 45, the
+   * core layer -- source_versions and evidence_spans -- since schema 48).
+   * The access decision is evaluated once over the tiny label dictionary and
+   * the row is admitted by integer membership -- identical semantics to
+   * evaluating the decision on the row's own label value.
+   */
+  internedInformationAccessPredicate(
+    alias: string,
+    firstParameter: number,
+    readShape: InformationAccessReadShape = "unbounded"
+  ): { sql: string; params: unknown[] } {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error("unsafe information-label SQL alias");
+    const decision = this.informationLabelDecisionSql("graph_label.information_label", firstParameter);
+    const membership = `${alias}.information_label_id IN (
+        SELECT graph_label.id FROM ${this.table("graph_information_labels")} graph_label WHERE ${decision}
+      )`;
+    return {
+      sql: readShape === "bounded_by_order_and_limit" ? `(CASE WHEN ${membership} THEN TRUE ELSE FALSE END)` : membership,
+      params: this.informationAccessParams()
+    };
+  }
+
+  graphInformationAccessPredicate(
+    alias: string,
+    firstParameter: number
+  ): { sql: string; params: unknown[] } {
+    return this.internedInformationAccessPredicate(alias, firstParameter);
+  }
+
+  private informationLabelDecisionSql(labelSql: string, firstParameter: number): string {
+    const access = this.requireInformationAccess();
+    return `(
+        (${labelSql}->>'exportClass' = 'public' OR ${labelSql}->>'tenantId' = $${firstParameter})
+        AND ${labelSql}->>'exportClass' = ANY($${firstParameter + 1}::text[])
+        AND (
+          JSONB_ARRAY_LENGTH(${labelSql}->'principals') = 0
+          OR (${labelSql}->'principals') ? $${firstParameter + 2}
+        )
+        AND (${labelSql}->'compartments') <@ $${firstParameter + 3}::jsonb
+      )`;
+  }
+
+  private informationAccessParams(): unknown[] {
+    const access = this.requireInformationAccess();
+    return [
+      access.tenantId.trim(),
+      informationExportClassesThrough(access.maximumExportClass),
+      access.principalId.trim(),
+      JSON.stringify([...new Set(access.compartments.map(value => value.normalize("NFKC").trim()).filter(Boolean))])
+    ];
   }
 
   async resetLocalDevOnly(input: { confirmLocalDevOnly: boolean }): Promise<JsonValue> {
@@ -763,6 +813,12 @@ export class PostgresStorageAdapter implements ScceStorage {
 
   requireActiveTransaction(operation: string): void {
     if (!this.transactionContext.getStore()) throw new Error(`${operation} requires an active transaction`);
+  }
+
+  /** The client owning the active transaction; COPY staging must run on it. */
+  activeTransactionClient(): PoolClient {
+    this.requireActiveTransaction("COPY batch staging");
+    return this.transactionContext.getStore()!;
   }
 
   activeLanguagePatternWrites(): ExactTransactionWriteCache<LanguagePatternRecord> {
@@ -851,9 +907,13 @@ export async function deferBulkLoadIndexes(
 ): Promise<{ deferred: string[]; alreadyDeferred: string[] }> {
   const alreadyDeferred = await deferredBulkLoadIndexes(storage);
   const present = await storage.query<{ indexname: string; tablename: string }>(
-    `SELECT indexname, tablename FROM pg_indexes
-     WHERE schemaname=$1 AND tablename=ANY($2) AND indexname NOT LIKE '%\\_pkey'
-     ORDER BY indexname`,
+    `SELECT i.indexname, i.tablename FROM pg_indexes i
+     JOIN pg_class c ON c.relname = i.indexname
+     JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = i.schemaname
+     JOIN pg_index x ON x.indexrelid = c.oid
+     WHERE i.schemaname=$1 AND i.tablename=ANY($2) AND i.indexname NOT LIKE '%\\_pkey'
+       AND NOT x.indisunique AND NOT x.indisprimary
+     ORDER BY i.indexname`,
     [schema, [...BULK_LOAD_DEFERRABLE_TABLES]]
   );
   const deferred = [...new Set([...alreadyDeferred, ...present.map(row => row.indexname)])].sort();
@@ -867,6 +927,32 @@ export async function deferBulkLoadIndexes(
   );
   for (const row of present) await storage.query(`DROP INDEX IF EXISTS "${schema}"."${row.indexname}"`);
   return { deferred, alreadyDeferred };
+}
+
+/**
+ * Intern one label value into the brain's label dictionary and return its id
+ * (schema 48). Same insert-or-select shape as graphLabelResolutionCtes: the
+ * inserted row wins, otherwise the already-stored row for the exact value.
+ */
+async function internInformationLabelId(
+  storage: PostgresStorageAdapter,
+  label: InformationLabel
+): Promise<number> {
+  const rows = await storage.query<{ id: string }>(
+    `WITH inserted AS (
+       INSERT INTO ${storage.table("graph_information_labels")}(information_label) VALUES($1::jsonb)
+       ON CONFLICT(information_label) DO NOTHING
+       RETURNING id
+     ) SELECT id FROM inserted
+       UNION ALL
+       SELECT stored.id FROM ${storage.table("graph_information_labels")} stored
+       WHERE stored.information_label=$1::jsonb
+         AND NOT EXISTS(SELECT 1 FROM inserted)
+       LIMIT 1`,
+    [JSON.stringify(label)]
+  );
+  if (!rows.length) throw new Error("information label interning returned no dictionary row");
+  return Number(rows[0]!.id);
 }
 
 export async function joinDurableRecordLabels(
@@ -893,6 +979,9 @@ export async function joinDurableRecordLabels(
   // on its bucket) while bounding this transaction's lock-table use to at
   // most 256 entries regardless of batch size; unrelated ids sharing a
   // bucket only ever cost a short wait, never a correctness change.
+  // The FOR UPDATE reads below ORDER BY id so concurrent lane transactions
+  // take shared label-row locks in the same order instead of plan order;
+  // residual deadlocks are retried at the lane layer (lane-execution.mjs).
   // Advisory lock keys are database-wide, so the bucket alone made every schema and every labeled table
   // share one 256-bucket space: an ingest into one schema deadlocked an ingest into another over records
   // that have nothing to do with each other. The first key namespaces the buckets to this qualified table.
@@ -908,12 +997,14 @@ export async function joinDurableRecordLabels(
      ) buckets`,
     [ids, storage.table(table)]
   );
-  const existing = table === "language_units"
+  const existing = table === "language_units" || table === "graph_nodes" || table === "graph_edges" || table === "graph_hyperedges"
+    || table === "evidence_spans" || table === "source_versions"
     ? await storage.query<{ id: string; information_label: InformationLabel }>(
       `SELECT unit.id,label.information_label
-       FROM ${storage.table("language_units")} unit
-       JOIN ${storage.table(LANGUAGE_UNIT_INFORMATION_LABEL_RELATION)} label ON label.id=unit.information_label_id
+       FROM ${storage.table(table)} unit
+       JOIN ${storage.table(table === "language_units" ? LANGUAGE_UNIT_INFORMATION_LABEL_RELATION : "graph_information_labels")} label ON label.id=unit.information_label_id
        WHERE unit.id=ANY($1)
+       ORDER BY unit.id
        FOR UPDATE OF unit`,
       [ids]
     )
@@ -921,6 +1012,7 @@ export async function joinDurableRecordLabels(
       `SELECT id, information_label
        FROM ${storage.table(table)}
        WHERE id=ANY($1)
+       ORDER BY id
        FOR UPDATE`,
       [ids]
     );
@@ -943,6 +1035,19 @@ function appendInformationAccess(
   readShape: InformationAccessReadShape = "unbounded"
 ): void {
   const access = storage.informationAccessPredicate(alias, params.length + 1, readShape);
+  where.push(access.sql);
+  params.push(...access.params);
+}
+
+/** appendInformationAccess for tables whose labels are interned (schema 45/48). */
+function appendInternedInformationAccess(
+  storage: PostgresStorageAdapter,
+  alias: string,
+  params: unknown[],
+  where: string[],
+  readShape: InformationAccessReadShape = "unbounded"
+): void {
+  const access = storage.internedInformationAccessPredicate(alias, params.length + 1, readShape);
   where.push(access.sql);
   params.push(...access.params);
 }
@@ -989,19 +1094,25 @@ async function migrateGraphEvidenceAssociations(
   }
 
   await client.query(
-    `INSERT INTO ${storage.table("graph_evidence_associations")}(entity_kind,entity_id,evidence_id)
-     SELECT entity_kind,entity_id,evidence_id FROM (
-       SELECT 'node' AS entity_kind,id AS entity_id,evidence_id,ordinality
-       FROM ${storage.table("graph_nodes")} CROSS JOIN LATERAL unnest(evidence_ids) WITH ORDINALITY evidence(evidence_id,ordinality)
+    `INSERT INTO ${storage.table("graph_evidence_associations")}(entity_kind,entity_key,evidence_key)
+     SELECT entity_kind,entity_key,evidence_key FROM (
+       SELECT 1 AS entity_kind,parent.surrogate_key AS entity_key,evidence.surrogate_key AS evidence_key,parent.id AS entity_id,legacy.ordinality
+       FROM ${storage.table("graph_nodes")} parent
+       CROSS JOIN LATERAL unnest(parent.evidence_ids) WITH ORDINALITY legacy(evidence_id,ordinality)
+       JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=legacy.evidence_id
        UNION ALL
-       SELECT 'edge',id,evidence_id,ordinality
-       FROM ${storage.table("graph_edges")} CROSS JOIN LATERAL unnest(evidence_ids) WITH ORDINALITY evidence(evidence_id,ordinality)
+       SELECT 2,parent.surrogate_key,evidence.surrogate_key,parent.id,legacy.ordinality
+       FROM ${storage.table("graph_edges")} parent
+       CROSS JOIN LATERAL unnest(parent.evidence_ids) WITH ORDINALITY legacy(evidence_id,ordinality)
+       JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=legacy.evidence_id
        UNION ALL
-       SELECT 'hyperedge',id,evidence_id,ordinality
-       FROM ${storage.table("graph_hyperedges")} CROSS JOIN LATERAL unnest(evidence_ids) WITH ORDINALITY evidence(evidence_id,ordinality)
+       SELECT 3,parent.surrogate_key,evidence.surrogate_key,parent.id,legacy.ordinality
+       FROM ${storage.table("graph_hyperedges")} parent
+       CROSS JOIN LATERAL unnest(parent.evidence_ids) WITH ORDINALITY legacy(evidence_id,ordinality)
+       JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=legacy.evidence_id
      ) existing
      ORDER BY entity_kind,entity_id,ordinality
-     ON CONFLICT(entity_kind,entity_id,evidence_id) DO NOTHING`
+     ON CONFLICT(evidence_key,entity_kind,entity_key) DO NOTHING`
   );
 
   const explicitMergeAuthority = storage.informationAccess?.explicitMergeAuthority === true;
@@ -1011,16 +1122,16 @@ async function migrateGraphEvidenceAssociations(
       `SELECT association.association_order::text AS association_order
        FROM ${storage.table("graph_evidence_associations")} association
        WHERE association.entity_kind=$1 AND (
-         NOT EXISTS (SELECT 1 FROM ${parentTable} parent WHERE parent.id=association.entity_id)
+         NOT EXISTS (SELECT 1 FROM ${parentTable} parent WHERE parent.surrogate_key=association.entity_key)
          OR NOT EXISTS (
            SELECT 1 FROM ${storage.table("evidence_spans")} evidence
            JOIN ${storage.table("source_versions")} version ON version.id=evidence.source_version_id
-           WHERE evidence.id=association.evidence_id
+           WHERE evidence.surrogate_key=association.evidence_key
          )
        )
        ORDER BY association.association_order
        LIMIT 1`,
-      [ownerKind]
+      [graphEvidenceKindCode(ownerKind)]
     );
     if (invalid.rows.length) {
       throw new Error(`graph evidence association migration has an unresolved ${ownerKind} dependency`);
@@ -1030,19 +1141,22 @@ async function migrateGraphEvidenceAssociations(
     for (;;) {
       const result = await client.query<GraphEvidenceMigrationRow>(
         `SELECT association.association_order::text AS association_order,
-                association.entity_id,
-                parent.information_label AS parent_information_label,
-                evidence.information_label AS evidence_information_label,
-                version.information_label AS version_information_label
+                parent.id AS entity_id,
+                parent_label.information_label AS parent_information_label,
+                evidence_label.information_label AS evidence_information_label,
+                version_label.information_label AS version_information_label
          FROM ${storage.table("graph_evidence_associations")} association
-         JOIN ${parentTable} parent ON parent.id=association.entity_id
-         JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=association.evidence_id
+         JOIN ${parentTable} parent ON parent.surrogate_key=association.entity_key
+         JOIN ${storage.table("graph_information_labels")} parent_label ON parent_label.id=parent.information_label_id
+         JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+         JOIN ${storage.table("graph_information_labels")} evidence_label ON evidence_label.id=evidence.information_label_id
          JOIN ${storage.table("source_versions")} version ON version.id=evidence.source_version_id
+         JOIN ${storage.table("graph_information_labels")} version_label ON version_label.id=version.information_label_id
          WHERE association.entity_kind=$1 AND association.association_order>$2::bigint
          ORDER BY association.association_order
          LIMIT $3
          FOR UPDATE OF parent`,
-        [ownerKind, afterAssociationOrder, GRAPH_EVIDENCE_MIGRATION_PAGE_SIZE]
+        [graphEvidenceKindCode(ownerKind), afterAssociationOrder, GRAPH_EVIDENCE_MIGRATION_PAGE_SIZE]
       );
       if (!result.rows.length) break;
       const labelsByParent = new Map<string, InformationLabel[]>();
@@ -1066,10 +1180,25 @@ async function migrateGraphEvidenceAssociations(
         information_label: joinInformationLabels(labels, { explicitMergeAuthority })
       }));
       await client.query(
-        `UPDATE ${parentTable} parent
-         SET information_label=input.information_label
-         FROM jsonb_to_recordset($1::jsonb) AS input(id text,information_label jsonb)
-         WHERE parent.id=input.id AND parent.information_label IS DISTINCT FROM input.information_label`,
+        `WITH input AS MATERIALIZED (
+           SELECT * FROM jsonb_to_recordset($1::jsonb) AS row(id text,information_label jsonb)
+         ), inserted_labels AS (
+           INSERT INTO ${storage.table("graph_information_labels")}(information_label)
+           SELECT DISTINCT information_label FROM input
+           ON CONFLICT(information_label) DO NOTHING
+           RETURNING id,information_label
+         ), labels AS (
+           SELECT id,information_label FROM inserted_labels
+           UNION ALL
+           SELECT stored.id,stored.information_label
+           FROM ${storage.table("graph_information_labels")} stored
+           JOIN (SELECT DISTINCT information_label FROM input) requested ON requested.information_label=stored.information_label
+           WHERE NOT EXISTS(SELECT 1 FROM inserted_labels inserted WHERE inserted.id=stored.id)
+         )
+         UPDATE ${parentTable} parent
+         SET information_label_id=labels.id
+         FROM input JOIN labels ON labels.information_label=input.information_label
+         WHERE parent.id=input.id AND parent.information_label_id IS DISTINCT FROM labels.id`,
         [canonicalStringify(payload)]
       );
       afterAssociationOrder = result.rows[result.rows.length - 1]!.association_order;
@@ -1129,6 +1258,7 @@ function canonicalCodecHost(storage: PostgresStorageAdapter, client?: PoolClient
     transaction: operation => client ? operation() : storage.transaction(operation),
     requireWritableInformationLabel: label => storage.requireWritableInformationLabel(label),
     informationAccessPredicate: (alias, firstParameter) => storage.informationAccessPredicate(alias, firstParameter),
+    internedInformationAccessPredicate: (alias, firstParameter) => storage.internedInformationAccessPredicate(alias, firstParameter),
     informationAccess: storage.informationAccess
   };
 }
@@ -1277,22 +1407,34 @@ async function sourceReplayComponent(storage: PostgresStorageAdapter, host: Crea
   return rows[0]!.pattern_json;
 }
 
-async function readEvidenceBatch(host: Pick<CreativeEventStorageHost, "table" | "query" | "informationAccessPredicate">, ids: readonly string[]): Promise<EvidenceSpan[]> {
+async function readEvidenceBatch(host: Pick<CreativeEventStorageHost, "table" | "query" | "informationAccessPredicate" | "internedInformationAccessPredicate">, ids: readonly string[]): Promise<EvidenceSpan[]> {
   if (!ids.length) return [];
-  const access = host.informationAccessPredicate("evidence", 2);
+  const access = host.internedInformationAccessPredicate!("evidence", 2);
   const rows = await host.query<EvidenceRow>(`SELECT * FROM ${host.table("evidence_spans")} evidence WHERE id=ANY($1) AND ${access.sql}`, [ids, ...access.params]);
   return (await hydrateEvidenceRows(host, rows)).map(value => value.span);
 }
 
 /** Authorize source headers before any bytes are read; retain one bounded source body per group and restore input order. */
 async function hydrateEvidenceRows<T extends EvidenceRow>(
-  host: Pick<CreativeEventStorageHost, "table" | "query" | "informationAccessPredicate">,
+  host: Pick<CreativeEventStorageHost, "table" | "query" | "informationAccessPredicate" | "internedInformationAccessPredicate">,
   rows: readonly T[]
 ): Promise<Array<{ row: T; span: EvidenceSpan }>> {
   if (!rows.length) return [];
+  // Schema 48: spans carry an interned label id; resolve the distinct ids
+  // once per batch so rowToCanonicalEvidence sees the exact label value,
+  // exactly as it did when the value was stored on the row.
+  const labelIds = [...new Set(rows.map(row => String(row.information_label_id)))];
+  const labelRows = await host.query<{ id: string; information_label: JsonValue }>(
+    `SELECT id::text AS id, information_label FROM ${host.table("graph_information_labels")} WHERE id=ANY($1::bigint[])`, [labelIds]);
+  const labelsById = new Map(labelRows.map(row => [row.id, row.information_label]));
+  for (const row of rows) {
+    const label = labelsById.get(String(row.information_label_id));
+    if (label === undefined) throw new Error("evidence row references an unknown information label");
+    row.information_label = label;
+  }
   const ids = [...new Set(rows.map(row => row.source_version_id))], sources = new Map<string, CanonicalEvidenceSpanSource>();
   for (let offset = 0; offset < ids.length; offset += 4096) {
-    const access = host.informationAccessPredicate("sv", 2);
+    const access = host.internedInformationAccessPredicate!("sv", 2);
     const owners = await host.query<{ id: string; source_id: string; content_hash: string; byte_length: string }>(
       `SELECT sv.id,sv.source_id,sv.content_hash,sv.byte_length FROM ${host.table("source_versions")} sv
        WHERE sv.id=ANY($1::text[]) AND ${access.sql}`, [ids.slice(offset, offset + 4096), ...access.params]);
@@ -1311,15 +1453,26 @@ async function hydrateEvidenceRows<T extends EvidenceRow>(
     group.push({ row, index }); groups.set(row.source_version_id, group);
   }
   const read = createCanonicalBlobReader(host), restored = new Map<number, { row: T; span: EvidenceSpan }>();
-  for (const [sourceVersionId, group] of groups) {
-    const owner = sources.get(sourceVersionId)!;
-    const readSource = (hash: string): Promise<Uint8Array> => {
-      if (hash !== owner.contentHash) throw new Error("canonical evidence requested another source body");
-      return read(hash);
-    };
-    const spans = await hydrateCanonicalEvidenceSpanTextBatch(group.map(({ row }) => rowToCanonicalEvidence(row)), owner, readSource);
-    for (const [offset, { row, index }] of group.entries()) restored.set(index, { row, span: spans[offset]! });
-  }
+  // Groups are independent source bodies; hydrating them strictly serially
+  // made one 64-candidate anchor search pay 64 sequential archive decodes
+  // (~100ms each, measured 2026-12-17). Bounded parallelism overlaps decode
+  // process startup and I/O; the archive layer's own semaphore and LRU
+  // bounds keep resident memory explicit. Input order is restored by index.
+  const groupEntries = [...groups.entries()];
+  let nextGroup = 0;
+  const hydrateGroup = async (): Promise<void> => {
+    while (nextGroup < groupEntries.length) {
+      const [sourceVersionId, group] = groupEntries[nextGroup++]!;
+      const owner = sources.get(sourceVersionId)!;
+      const readSource = (hash: string): Promise<Uint8Array> => {
+        if (hash !== owner.contentHash) throw new Error("canonical evidence requested another source body");
+        return read(hash);
+      };
+      const spans = await hydrateCanonicalEvidenceSpanTextBatch(group.map(({ row }) => rowToCanonicalEvidence(row)), owner, readSource);
+      for (const [offset, { row, index }] of group.entries()) restored.set(index, { row, span: spans[offset]! });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, groupEntries.length) }, hydrateGroup));
   return rows.flatMap((_row, index) => restored.has(index) ? [restored.get(index)!] : []);
 }
 
@@ -1454,11 +1607,11 @@ async function mergedSourceArtifactValues(storage: PostgresStorageAdapter, table
       `SELECT unit.id,unit.metadata_json AS value,unit.source_version_id,label.information_label
        FROM ${storage.table("language_units")} unit
        JOIN ${storage.table(LANGUAGE_UNIT_INFORMATION_LABEL_RELATION)} label ON label.id=unit.information_label_id
-       WHERE unit.id=ANY($1::text[]) FOR UPDATE OF unit`,
+       WHERE unit.id=ANY($1::text[]) ORDER BY unit.id FOR UPDATE OF unit`,
       [inputs.map(input => input.id)]
     )
     : await storage.query<{ id: string; value: JsonValue; source_version_id?: string; information_label: InformationLabel }>(
-      `SELECT id,${column} AS value,information_label FROM ${storage.table(table)} WHERE id=ANY($1::text[]) FOR UPDATE`,
+      `SELECT id,${column} AS value,information_label FROM ${storage.table(table)} WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE`,
       [inputs.map(input => input.id)]
     );
   if (!rows.length) return inputs.map(input => input.value);
@@ -1769,7 +1922,7 @@ function segmentationArchiveStorageAccess(storage: PostgresStorageAdapter, clien
       const unique = [...new Set(ownerDocumentIds)];
       const result = new Map<string, { text: string; sourceVersionId: string }>();
       for (let offset = 0; offset < unique.length; offset += 4096) {
-        const access = storage.informationAccessPredicate("owner", 2);
+        const access = storage.internedInformationAccessPredicate("owner", 2);
         const rows = await query<EvidenceRow>(
           `SELECT owner.*
            FROM ${storage.table("evidence_spans")} owner
@@ -1953,17 +2106,18 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
           [{ id: source.sourceVersionId, informationLabel: source.informationLabel }]
         );
         const informationLabel = labels.get(source.sourceVersionId)!;
+        const informationLabelId = await internInformationLabelId(storage, informationLabel);
         await storage.query(`INSERT INTO ${storage.table("sources")}(id, namespace, canonical_uri, first_seen_at, last_seen_at) VALUES($1,$2,$3,TO_TIMESTAMP($4/1000.0),TO_TIMESTAMP($4/1000.0)) ON CONFLICT(id) DO UPDATE SET last_seen_at=GREATEST(sources.last_seen_at,EXCLUDED.last_seen_at)`, [source.sourceId, source.namespace, source.canonicalUri, source.observedAt]);
-        const changes = await storage.query<{ id: string; information_label: InformationLabel; label_changed: boolean }>(`WITH prior AS MATERIALIZED (
-          SELECT id,information_label,metadata_json FROM ${storage.table("source_versions")} WHERE id=$1
+        const changes = await storage.query<{ id: string; information_label_id: string; label_changed: boolean }>(`WITH prior AS MATERIALIZED (
+          SELECT id,information_label_id,metadata_json FROM ${storage.table("source_versions")} WHERE id=$1
         ), written AS (
-        INSERT INTO ${storage.table("source_versions")} AS stored(id, source_id, content_hash, media_type, observed_at, byte_length, trust_vector, metadata_json, information_label) VALUES($1,$2,$3,$4,TO_TIMESTAMP($5/1000.0),$6,$7::jsonb,$8::jsonb,$9::jsonb) ON CONFLICT(id) DO UPDATE SET information_label=EXCLUDED.information_label,
+        INSERT INTO ${storage.table("source_versions")} AS stored(id, source_id, content_hash, media_type, observed_at, byte_length, trust_vector, metadata_json, information_label_id) VALUES($1,$2,$3,$4,TO_TIMESTAMP($5/1000.0),$6,$7::jsonb,$8::jsonb,$9) ON CONFLICT(id) DO UPDATE SET information_label_id=EXCLUDED.information_label_id,
           metadata_json=CASE WHEN stored.source_id=EXCLUDED.source_id AND stored.content_hash=EXCLUDED.content_hash
             AND EXCLUDED.metadata_json->>'identityRecipe'='scce.gutenberg.source_identity.v2'
             THEN stored.metadata_json || jsonb_build_object('title', EXCLUDED.metadata_json->'title', 'identity', EXCLUDED.metadata_json->'identity', 'identityRecipe', EXCLUDED.metadata_json->'identityRecipe')
             ELSE stored.metadata_json END
           || CASE WHEN stored.source_id=EXCLUDED.source_id AND stored.content_hash=EXCLUDED.content_hash
-            AND stored.information_label=EXCLUDED.information_label
+            AND stored.information_label_id=EXCLUDED.information_label_id
             AND stored.metadata_json ? 'sourceMetadata'
             AND stored.metadata_json->'sourceMetadata'=EXCLUDED.metadata_json->'sourceMetadata'
             AND EXCLUDED.metadata_json->'sourceMetadataBinding'->>'schema'='${SOURCE_METADATA_BINDING_SCHEMA}'
@@ -1971,17 +2125,17 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
             AND (NOT (stored.metadata_json ? 'sourceMetadataBinding')
               OR stored.metadata_json->'sourceMetadataBinding'=EXCLUDED.metadata_json->'sourceMetadataBinding')
             THEN jsonb_build_object('sourceMetadataBinding', EXCLUDED.metadata_json->'sourceMetadataBinding') ELSE '{}'::jsonb END
-          || ${sourceTranscriptArchiveAppendSql(storage.table("blobs"), storage.table("sources"))}
-          RETURNING id,information_label,metadata_json
-        ) SELECT 1 AS language_memory_changed,written.id,written.information_label,
-            (prior.id IS NULL OR written.information_label IS DISTINCT FROM prior.information_label) AS label_changed
+          || ${sourceTranscriptArchiveAppendSql(storage.table("blobs"), storage.table("sources"), storage.table("graph_information_labels"))}
+          RETURNING id,information_label_id,metadata_json
+        ) SELECT 1 AS language_memory_changed,written.id,written.information_label_id,
+            (prior.id IS NULL OR written.information_label_id IS DISTINCT FROM prior.information_label_id) AS label_changed
           FROM written LEFT JOIN prior USING(id)
-          WHERE prior.id IS NULL OR (written.information_label,written.metadata_json)
-            IS DISTINCT FROM (prior.information_label,prior.metadata_json)`, [source.sourceVersionId, source.sourceId, source.contentHash, source.mediaType, source.observedAt, source.byteLength, JSON.stringify(source.sourceTrust), JSON.stringify(sourceVersionStorageMetadata(source)), JSON.stringify(informationLabel)]);
+          WHERE prior.id IS NULL OR (written.information_label_id,written.metadata_json)
+            IS DISTINCT FROM (prior.information_label_id,prior.metadata_json)`, [source.sourceVersionId, source.sourceId, source.contentHash, source.mediaType, source.observedAt, source.byteLength, JSON.stringify(source.sourceTrust), JSON.stringify(sourceVersionStorageMetadata(source)), informationLabelId]);
         if (changes.length) storage.markLanguageMemoryChanged();
         const tightenedLabels = new Map(changes
           .filter(row => row.label_changed)
-          .map(row => [row.id, normalizeInformationLabel(row.information_label)]));
+          .map(row => [row.id, informationLabel]));
         if (tightenedLabels.size) {
           await tightenGraphLabelsForDependencies(storage, { sourceVersionLabels: tightenedLabels });
         }
@@ -1996,7 +2150,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
     async searchEvidenceByVisual(input) {
       const params: unknown[] = [vectorLiteral([...input.embedding], 512)];
       const where: string[] = ["ev.visual_embedding IS NOT NULL", "ev.status='promoted'"];
-      appendInformationAccess(storage, "ev", params, where);
+      appendInternedInformationAccess(storage, "ev", params, where);
       params.push(Math.max(1, Math.min(256, Math.floor(input.limit))));
       const rows = await storage.query<EvidenceRow & { visual_regions: unknown; visual_score: string }>(
         `SELECT ev.*, (1 - (ev.visual_embedding <=> $1::vector)) AS visual_score
@@ -2022,7 +2176,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
       if (ids.length === 0) return 0;
       return storage.transaction(async () => {
         const rows = await storage.query<{ id: string; admission_changed: boolean }>(`WITH prior AS MATERIALIZED (
-          SELECT id,status FROM ${storage.table("evidence_spans")} WHERE id=ANY($1) FOR UPDATE
+          SELECT id,status FROM ${storage.table("evidence_spans")} WHERE id=ANY($1) ORDER BY id FOR UPDATE
         ), written AS (UPDATE ${storage.table("evidence_spans")} SET status='promoted', provenance_json=provenance_json || $2::jsonb
           WHERE id IN (SELECT id FROM prior) RETURNING id)
         SELECT written.id,prior.status IS DISTINCT FROM 'promoted' AS admission_changed FROM written JOIN prior USING(id)`, [ids, JSON.stringify({ promotionReason: reason })]);
@@ -2031,7 +2185,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
       });
     },
     async getEvidence(id) {
-      const access = storage.informationAccessPredicate("evidence", 2);
+      const access = storage.internedInformationAccessPredicate("evidence", 2);
       const rows = await storage.query<EvidenceRow>(`SELECT * FROM ${storage.table("evidence_spans")} evidence WHERE id=$1 AND ${access.sql}`, [id, ...access.params]);
       return (await hydrateEvidenceRows(storage, rows))[0]?.span ?? null;
     },
@@ -2051,7 +2205,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
     },
     async openingEvidenceForSourceVersions(sourceVersionIds) {
       if (sourceVersionIds.length === 0) return [];
-      const access = storage.informationAccessPredicate("evidence", 2);
+      const access = storage.internedInformationAccessPredicate("evidence", 2);
       const rows = await storage.query<EvidenceRow>(
         `SELECT * FROM ${storage.table("evidence_spans")} evidence
          WHERE source_version_id=ANY($1) AND char_start=0 AND status='promoted' AND id LIKE 'evidence_span.%' AND ${access.sql}
@@ -2105,7 +2259,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
     async sourceSpreadDistribution(sampleSize: number) {
       // The identity vocabulary sampled at random, then measured the same way a request's runs are, so the
       // threshold derived from it is on the same scale as what it will be compared against.
-      const vocabularyAccess = storage.informationAccessPredicate("evidence", 2);
+      const vocabularyAccess = storage.internedInformationAccessPredicate("evidence", 2);
       const sampleLimit = Math.max(1, Math.trunc(sampleSize));
       const vocabulary = await storage.query<{ unit: string }>(
         `SELECT unit FROM (
@@ -2126,8 +2280,8 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
       }
       const features = evidenceQueryFeatures(query.features ?? []);
       const openingBlockPrior = query.openingBlockPrior !== false;
-      if (features.length && features.every(isEvidenceAnchorFeature) && !query.sourceId && !query.sourceVersionId) {
-        const access = storage.informationAccessPredicate("evidence", 3);
+      if (features.length && !query.sourceId && !query.sourceVersionId) {
+        const access = storage.internedInformationAccessPredicate("evidence", 3);
         // Okapi BM25 ranking over anchor postings, with presence-only term
         // frequency (the index stores a feature SET, so tf is 1 wherever a
         // feature occurs and the tf saturation term collapses to a constant).
@@ -2299,39 +2453,6 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
         );
         return (await hydrateEvidenceRows(storage, rows)).map(({ row, span }) => ({ span, score: Number(row.alpha), reason: "postgres anchor-posting BM25 evidence search" }));
       }
-      if (features.length && !query.sourceId && !query.sourceVersionId) {
-        // Same posting cap as the BM25 branch: an uncapped common feature
-        // materialises the whole corpus per branch.
-        const featureBranches = features.map((_, index) =>
-          `(SELECT id, ${index + 1}::bigint AS feature_ord FROM ${storage.table("evidence_spans")} WHERE features @> ARRAY[$${index + 1}]::text[] LIMIT ${EVIDENCE_FEATURE_POSTING_CAP})`
-        );
-        const limitIndex = features.length + 1;
-        const access = storage.informationAccessPredicate("ev", limitIndex + 1);
-        const rows = await storage.query<EvidenceRow>(
-          `WITH feature_hits AS MATERIALIZED (
-             ${featureBranches.join("\nUNION ALL\n")}
-           ),
-           candidate_hits AS (
-             SELECT id, COUNT(*) AS overlap_count, MIN(feature_ord) AS first_feature_ord
-             FROM feature_hits
-             GROUP BY id
-           )
-           SELECT ev.*
-           FROM candidate_hits hits
-           JOIN ${storage.table("evidence_spans")} ev ON ev.id=hits.id
-           WHERE ${evidenceStatusCondition("ev", query.status)}
-             AND ${access.sql}
-           ORDER BY ${sourceKindDeprioritized(evidenceSourceKindExpression("ev"), limitIndex + 1 + access.params.length)} ASC,
-                    hits.overlap_count DESC,
-                    hits.first_feature_ord ASC,
-                    CASE WHEN ev.status='promoted' THEN 0 WHEN ev.status='pending' THEN 1 ELSE 2 END ASC,
-                    ev.alpha DESC,
-                    ev.observed_at DESC
-           LIMIT $${limitIndex}`,
-          [...features, query.limit ?? 80, ...access.params, query.deprioritizeSourceKinds ?? []]
-        );
-        return (await hydrateEvidenceRows(storage, rows)).map(({ row, span }) => ({ span, score: Number(row.alpha), reason: "postgres GIN feature-hit evidence search" }));
-      }
       const params: unknown[] = [];
       const where: string[] = [];
       if (query.sourceId) { params.push(query.sourceId); where.push(`ev.source_id=$${params.length}`); }
@@ -2344,7 +2465,7 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
       }
       if (where.length === 0) return [];
       where.push(evidenceStatusCondition("ev", query.status));
-      const access = storage.informationAccessPredicate("ev", params.length + 1);
+      const access = storage.internedInformationAccessPredicate("ev", params.length + 1);
       where.push(access.sql);
       params.push(...access.params);
       const sourceKindRank = query.sourceSampleSeed === undefined
@@ -2366,14 +2487,14 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
     },
     async sourceVersionsForEvidence(ids) {
       if (ids.length === 0) return [];
-      const evidenceAccess = storage.informationAccessPredicate("e", 2);
-      const versionAccess = storage.informationAccessPredicate("sv", 2 + evidenceAccess.params.length);
+      const evidenceAccess = storage.internedInformationAccessPredicate("e", 2);
+      const versionAccess = storage.internedInformationAccessPredicate("sv", 2 + evidenceAccess.params.length);
       const rows = await storage.query<SourceVersionRow>(
         `WITH evidence_owners AS MATERIALIZED (
            SELECT DISTINCT e.source_id,e.source_version_id FROM ${storage.table("evidence_spans")} e
            WHERE e.id=ANY($1::text[]) AND ${evidenceAccess.sql}
          )
-         SELECT sv.*,s.namespace,s.canonical_uri FROM evidence_owners owner
+         SELECT sv.*, (SELECT graph_label.information_label FROM ${storage.table("graph_information_labels")} graph_label WHERE graph_label.id=sv.information_label_id) AS information_label, s.namespace, s.canonical_uri FROM evidence_owners owner
          CROSS JOIN LATERAL (
            SELECT sv.* FROM ${storage.table("source_versions")} sv
            WHERE sv.id=owner.source_version_id AND sv.source_id=owner.source_id AND ${versionAccess.sql}
@@ -2385,18 +2506,18 @@ function createEvidenceStore(storage: PostgresStorageAdapter): EvidenceStore {
       return rows.map(rowToSourceVersion);
     },
     async sourceVersionById(id) {
-      const access = storage.informationAccessPredicate("sv", 2);
+      const access = storage.internedInformationAccessPredicate("sv", 2);
       const rows = await storage.query<SourceVersionRow>(
-        `SELECT sv.*, s.namespace, s.canonical_uri FROM ${storage.table("source_versions")} sv JOIN ${storage.table("sources")} s ON s.id=sv.source_id WHERE sv.id=$1 AND ${access.sql}`,
+        `SELECT sv.*, (SELECT graph_label.information_label FROM ${storage.table("graph_information_labels")} graph_label WHERE graph_label.id=sv.information_label_id) AS information_label, s.namespace, s.canonical_uri FROM ${storage.table("source_versions")} sv JOIN ${storage.table("sources")} s ON s.id=sv.source_id WHERE sv.id=$1 AND ${access.sql}`,
         [id, ...access.params]
       );
       return rows[0] ? rowToSourceVersion(rows[0]) : null;
     },
     async sourceVersionsByContentHashes(hashes) {
       if (!hashes.length) return [];
-      const versionAccess = storage.informationAccessPredicate("sv", 2);
+      const versionAccess = storage.internedInformationAccessPredicate("sv", 2);
       const rows = await storage.query<SourceVersionRow>(
-        `SELECT sv.*, s.namespace, s.canonical_uri FROM ${storage.table("source_versions")} sv JOIN ${storage.table("sources")} s ON s.id=sv.source_id WHERE sv.content_hash=ANY($1) AND ${versionAccess.sql}`,
+        `SELECT sv.*, (SELECT graph_label.information_label FROM ${storage.table("graph_information_labels")} graph_label WHERE graph_label.id=sv.information_label_id) AS information_label, s.namespace, s.canonical_uri FROM ${storage.table("source_versions")} sv JOIN ${storage.table("sources")} s ON s.id=sv.source_id WHERE sv.content_hash=ANY($1) AND ${versionAccess.sql}`,
         [[...hashes], ...versionAccess.params]
       );
       return rows.map(rowToSourceVersion);
@@ -2493,8 +2614,8 @@ function evidenceBackedSourcePredicates(storage: PostgresStorageAdapter, query: 
   if (query.afterSourceVersionId !== undefined) { params.push(query.afterSourceVersionId); where.push(`sv.id COLLATE "C" > $${params.length}::text COLLATE "C"`); }
   if (applyDerivedFilter && query.excludeTrainingDerived) where.push(`NOT (${DERIVED_TRAINING_SOURCE_SQL})`);
   const access = applyByteBounds
-    ? storage.informationAccessPredicate("sv", params.length + 1, "bounded_by_order_and_limit")
-    : storage.informationAccessPredicate("sv", params.length + 1);
+    ? storage.internedInformationAccessPredicate("sv", params.length + 1, "bounded_by_order_and_limit")
+    : storage.internedInformationAccessPredicate("sv", params.length + 1);
   params.push(...access.params);
   where.push(access.sql);
   return { params, sourceWhere: where, evidenceWhere, where: [...evidenceWhere, ...where] };
@@ -2528,14 +2649,28 @@ async function putEvidenceSpansBatch(storage: PostgresStorageAdapter, spans: rea
       information_label: labels.get(span.id)!
     }));
     const tightenedLabels = new Map<string, InformationLabel>();
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_evidence_spans",
+      columns: [
+        { name: "id", type: "text" }, { name: "source_id", type: "text" }, { name: "source_version_id", type: "text" },
+        { name: "chunk_id", type: "text" }, { name: "content_hash", type: "text" }, { name: "media_type", type: "text" },
+        { name: "byte_start", type: "bigint" }, { name: "byte_end", type: "bigint" },
+        { name: "char_start", type: "bigint" }, { name: "char_end", type: "bigint" },
+        { name: "text_preview", type: "text" }, { name: "language_hints", type: "jsonb" },
+        { name: "script_hints", type: "jsonb" }, { name: "trust_vector", type: "jsonb" },
+        { name: "provenance_json", type: "jsonb" }, { name: "features_json", type: "jsonb" },
+        { name: "status", type: "text" }, { name: "alpha", type: "double precision" },
+        { name: "observed_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, ids, params }) => {
       const changes = await storage.query<{ id: string; information_label: InformationLabel; label_changed: boolean }>(
-        `WITH prior AS MATERIALIZED (
-       SELECT id,status,alpha,trust_vector,provenance_json,information_label,features
+        `${graphLabelResolutionCtes(storage, source)}, prior AS MATERIALIZED (
+       SELECT id,status,alpha,trust_vector,provenance_json,information_label_id,features
        FROM ${storage.table("evidence_spans")}
-       WHERE id IN (SELECT value->>'id' FROM jsonb_array_elements($1::jsonb) AS input(value))
+       WHERE id IN (${ids})
      ), upserted AS (
-       INSERT INTO ${storage.table("evidence_spans")} AS ev(id, source_id, source_version_id, chunk_id, content_hash, media_type, byte_start, byte_end, char_start, char_end, text_preview, language_hints, script_hints, trust_vector, provenance_json, features, status, alpha, observed_at, information_label)
+       INSERT INTO ${storage.table("evidence_spans")} AS ev(id, source_id, source_version_id, chunk_id, content_hash, media_type, byte_start, byte_end, char_start, char_end, text_preview, language_hints, script_hints, trust_vector, provenance_json, features, status, alpha, observed_at, information_label_id)
      SELECT
        r.id,
        r.source_id,
@@ -2556,29 +2691,9 @@ async function putEvidenceSpansBatch(storage: PostgresStorageAdapter, spans: rea
        r.status,
        r.alpha,
        TO_TIMESTAMP(r.observed_at_ms/1000.0),
-       r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       source_id text,
-       source_version_id text,
-       chunk_id text,
-       content_hash text,
-       media_type text,
-       byte_start bigint,
-       byte_end bigint,
-       char_start bigint,
-       char_end bigint,
-       text_preview text,
-       language_hints jsonb,
-       script_hints jsonb,
-       trust_vector jsonb,
-       provenance_json jsonb,
-       features_json jsonb,
-       status text,
-       alpha double precision,
-       observed_at_ms double precision,
-       information_label jsonb
-     )
+       labels.id
+     FROM input r
+     JOIN labels ON labels.information_label=r.information_label
      ON CONFLICT(id) DO UPDATE SET
        -- Re-observing the same bytes is not a reason to unlearn them: a span the owner promoted stays
        -- promoted, so asking again after confirming a source cannot silently re-quarantine it.
@@ -2586,21 +2701,23 @@ async function putEvidenceSpansBatch(storage: PostgresStorageAdapter, spans: rea
        alpha=GREATEST(ev.alpha, EXCLUDED.alpha),
        trust_vector=ev.trust_vector || EXCLUDED.trust_vector,
        provenance_json=ev.provenance_json || EXCLUDED.provenance_json,
-       information_label=EXCLUDED.information_label,
+       information_label_id=EXCLUDED.information_label_id,
        features=ARRAY(SELECT DISTINCT value FROM unnest(ev.features || EXCLUDED.features) AS merged(value) ORDER BY value)
-      RETURNING id,status,alpha,trust_vector,provenance_json,information_label,features
-      ) SELECT 1 AS language_memory_changed,upserted.id,upserted.information_label,
-          (prior.id IS NULL OR upserted.information_label IS DISTINCT FROM prior.information_label) AS label_changed
-        FROM upserted LEFT JOIN prior USING(id)
-       WHERE prior.id IS NULL OR (upserted.status,upserted.alpha,upserted.trust_vector,upserted.provenance_json,upserted.information_label,upserted.features)
-         IS DISTINCT FROM (prior.status,prior.alpha,prior.trust_vector,prior.provenance_json,prior.information_label,prior.features)`,
-        [payloadChunk]
+      RETURNING id,status,alpha,trust_vector,provenance_json,information_label_id,features
+      ) SELECT 1 AS language_memory_changed,upserted.id,dict.information_label,
+          (prior.id IS NULL OR upserted.information_label_id IS DISTINCT FROM prior.information_label_id) AS label_changed
+        FROM upserted
+        JOIN ${storage.table("graph_information_labels")} dict ON dict.id=upserted.information_label_id
+        LEFT JOIN prior ON prior.id=upserted.id
+       WHERE prior.id IS NULL OR (upserted.status,upserted.alpha,upserted.trust_vector,upserted.provenance_json,upserted.information_label_id,upserted.features)
+         IS DISTINCT FROM (prior.status,prior.alpha,prior.trust_vector,prior.provenance_json,prior.information_label_id,prior.features)`,
+        params
       );
       if (changes.length) storage.markLanguageMemoryChanged();
       for (const row of changes) {
         if (row.label_changed) tightenedLabels.set(row.id, normalizeInformationLabel(row.information_label));
       }
-    }
+    });
     if (tightenedLabels.size) {
       await tightenGraphLabelsForDependencies(storage, { evidenceLabels: tightenedLabels });
     }
@@ -2632,7 +2749,7 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
       const limit = Math.max(1, Math.min(200_000, Math.floor(query.limit)));
       const offset = Math.max(0, Math.floor(query.offset ?? 0));
       const rows = await storage.query<GraphEdgeRow>(
-        `SELECT ${graphEdgeColumns(storage, "edge_row")} FROM ${storage.table("graph_edges")} edge_row ORDER BY source_node_id, target_node_id, id LIMIT $1 OFFSET $2`,
+        `SELECT ${graphEdgeColumns(storage, "edge_row")} FROM ${storage.table("graph_edges")} edge_row ORDER BY source_key, target_key, id LIMIT $1 OFFSET $2`,
         [limit, offset]
       );
       return rows.map(rowToGraphEdge);
@@ -2644,24 +2761,24 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
       const limit = boundedGraphAssociationLimit(query.limit);
       const maxDecodedBytes = boundedGraphAssociationBytes(query.maxDecodedBytes);
       const ownerTable = storage.table(graphOwnerTable(ownerKind));
-      const ownerAccess = storage.informationAccessPredicate("owner_record", 5);
-      const evidenceAccess = storage.informationAccessPredicate("evidence", 5 + ownerAccess.params.length);
-      const versionAccess = storage.informationAccessPredicate("version", 5 + ownerAccess.params.length + evidenceAccess.params.length);
+      const ownerAccess = storage.graphInformationAccessPredicate("owner_record", 5);
+      const evidenceAccess = storage.internedInformationAccessPredicate("evidence", 5 + ownerAccess.params.length);
+      const versionAccess = storage.internedInformationAccessPredicate("version", 5 + ownerAccess.params.length + evidenceAccess.params.length);
       const rows = await storage.query<GraphEvidenceAssociationRow>(
         `SELECT association.association_order::text AS association_order,
-                association.entity_kind,association.entity_id,association.evidence_id,
+                ${graphEvidenceKindSql("association")} AS entity_kind,owner_record.id AS entity_id,evidence.id AS evidence_id,
                 evidence.source_version_id,
                 COALESCE(NULLIF(version.trust_vector->>'independenceGroup',''),evidence.source_id,evidence.source_version_id) AS source_family
          FROM ${storage.table("graph_evidence_associations")} association
-         JOIN ${ownerTable} owner_record ON owner_record.id=association.entity_id
-         JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=association.evidence_id
+         JOIN ${ownerTable} owner_record ON owner_record.surrogate_key=association.entity_key
+         JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
          JOIN ${storage.table("source_versions")} version ON version.id=evidence.source_version_id
-         WHERE association.entity_kind=$1 AND association.entity_id=$2
+         WHERE association.entity_kind=$1 AND owner_record.id=$2
            AND association.association_order>$3::bigint
            AND ${ownerAccess.sql} AND ${evidenceAccess.sql} AND ${versionAccess.sql}
          ORDER BY association.association_order
          LIMIT $4`,
-        [ownerKind, ownerId, after, limit + 1, ...ownerAccess.params, ...evidenceAccess.params, ...versionAccess.params]
+        [graphEvidenceKindCode(ownerKind), ownerId, after, limit + 1, ...ownerAccess.params, ...evidenceAccess.params, ...versionAccess.params]
       );
       return graphEvidenceAssociationPage(rows, limit, maxDecodedBytes, "authorized_owner", "association_order");
     },
@@ -2674,24 +2791,24 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
       const limit = boundedGraphAssociationLimit(query.limit);
       const maxDecodedBytes = boundedGraphAssociationBytes(query.maxDecodedBytes);
       const ownerTable = storage.table(graphOwnerTable(ownerKind));
-      const ownerAccess = storage.informationAccessPredicate("owner_record", 5);
-      const evidenceAccess = storage.informationAccessPredicate("evidence", 5 + ownerAccess.params.length);
-      const versionAccess = storage.informationAccessPredicate("version", 5 + ownerAccess.params.length + evidenceAccess.params.length);
+      const ownerAccess = storage.graphInformationAccessPredicate("owner_record", 5);
+      const evidenceAccess = storage.internedInformationAccessPredicate("evidence", 5 + ownerAccess.params.length);
+      const versionAccess = storage.internedInformationAccessPredicate("version", 5 + ownerAccess.params.length + evidenceAccess.params.length);
       const rows = await storage.query<GraphEvidenceAssociationRow>(
         `SELECT association.association_order::text AS association_order,
-                association.entity_kind,association.entity_id,association.evidence_id,
+                ${graphEvidenceKindSql("association")} AS entity_kind,owner_record.id AS entity_id,evidence.id AS evidence_id,
                 evidence.source_version_id,
                 COALESCE(NULLIF(version.trust_vector->>'independenceGroup',''),evidence.source_id,evidence.source_version_id) AS source_family
          FROM ${storage.table("graph_evidence_associations")} association
-         JOIN ${ownerTable} owner_record ON owner_record.id=association.entity_id
-         JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=association.evidence_id
+         JOIN ${ownerTable} owner_record ON owner_record.surrogate_key=association.entity_key
+         JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
          JOIN ${storage.table("source_versions")} version ON version.id=evidence.source_version_id
-         WHERE association.entity_kind=$1 AND association.evidence_id=$2
-           AND association.entity_id>$3
+         WHERE association.entity_kind=$1 AND evidence.id=$2
+           AND owner_record.id>$3
            AND ${ownerAccess.sql} AND ${evidenceAccess.sql} AND ${versionAccess.sql}
-         ORDER BY association.entity_id
+         ORDER BY owner_record.id
          LIMIT $4`,
-        [ownerKind, evidenceId, afterOwnerId, limit + 1, ...ownerAccess.params, ...evidenceAccess.params, ...versionAccess.params]
+        [graphEvidenceKindCode(ownerKind), evidenceId, afterOwnerId, limit + 1, ...ownerAccess.params, ...evidenceAccess.params, ...versionAccess.params]
       );
       return graphEvidenceAssociationPage(rows, limit, maxDecodedBytes, "authorized_evidence", "entity_id");
     },
@@ -2700,19 +2817,19 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
       const ownerId = requiredGraphAssociationIdentity(query.ownerId, "ownerId");
       const evidenceId = requiredGraphAssociationIdentity(query.evidenceId, "evidenceId");
       const ownerTable = storage.table(graphOwnerTable(ownerKind));
-      const ownerAccess = storage.informationAccessPredicate("owner_record", 4);
-      const evidenceAccess = storage.informationAccessPredicate("evidence", 4 + ownerAccess.params.length);
-      const versionAccess = storage.informationAccessPredicate("version", 4 + ownerAccess.params.length + evidenceAccess.params.length);
+      const ownerAccess = storage.graphInformationAccessPredicate("owner_record", 4);
+      const evidenceAccess = storage.internedInformationAccessPredicate("evidence", 4 + ownerAccess.params.length);
+      const versionAccess = storage.internedInformationAccessPredicate("version", 4 + ownerAccess.params.length + evidenceAccess.params.length);
       const rows = await storage.query<{ present: boolean }>(
         `SELECT EXISTS(
            SELECT 1 FROM ${storage.table("graph_evidence_associations")} association
-           JOIN ${ownerTable} owner_record ON owner_record.id=association.entity_id
-           JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=association.evidence_id
+           JOIN ${ownerTable} owner_record ON owner_record.surrogate_key=association.entity_key
+           JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
            JOIN ${storage.table("source_versions")} version ON version.id=evidence.source_version_id
-           WHERE association.entity_kind=$1 AND association.entity_id=$2 AND association.evidence_id=$3
+           WHERE association.entity_kind=$1 AND owner_record.id=$2 AND evidence.id=$3
              AND ${ownerAccess.sql} AND ${evidenceAccess.sql} AND ${versionAccess.sql}
          ) AS present`,
-        [ownerKind, ownerId, evidenceId, ...ownerAccess.params, ...evidenceAccess.params, ...versionAccess.params]
+        [graphEvidenceKindCode(ownerKind), ownerId, evidenceId, ...ownerAccess.params, ...evidenceAccess.params, ...versionAccess.params]
       );
       const present = rows[0]?.present === true;
       return {
@@ -2734,19 +2851,20 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
       const edgeLimit = query.limitEdges ?? 2000;
       if (query.evidenceBoundOnly && query.evidenceIds?.length) {
         const evidenceIds = [...new Set(query.evidenceIds.map(String))];
-        const access = storage.informationAccessPredicate("edge_row", 3);
+        const access = storage.graphInformationAccessPredicate("edge_row", 3);
         const groups: string[][] = [];
         for (let index = 0; index < evidenceIds.length; index += EVIDENCE_LOOKUP_GROUP) groups.push(evidenceIds.slice(index, index + EVIDENCE_LOOKUP_GROUP));
         const edgeRowsByGroup = await queryEvidenceGroups(groups, group => storage.query<GraphEdgeRow>(
             // Resolve the admitted evidence membership before probing parent rows. The lateral fence keeps an
             // underestimated access predicate from scanning every edge and testing each owner's associations.
             `WITH requested_edges AS MATERIALIZED (
-               SELECT DISTINCT association.entity_id FROM ${storage.table("graph_evidence_associations")} association
-               WHERE association.entity_kind='edge' AND association.evidence_id=ANY($1::text[])
+               SELECT DISTINCT association.entity_key FROM ${storage.table("graph_evidence_associations")} association
+               JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+               WHERE association.entity_kind=2 AND evidence.id=ANY($1::text[])
              )
              SELECT ${graphEdgeColumns(storage, "edge_row")} FROM requested_edges requested
              CROSS JOIN LATERAL (
-               SELECT * FROM ${storage.table("graph_edges")} WHERE id=requested.entity_id OFFSET 0
+               SELECT * FROM ${storage.table("graph_edges")} WHERE surrogate_key=requested.entity_key OFFSET 0
              ) AS edge_row
              WHERE ${access.sql}
              ORDER BY alpha DESC, updated_at DESC, id LIMIT $2`,
@@ -2755,7 +2873,7 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
         const edgeRows = new Map<string, GraphEdgeRow>();
         for (const rows of edgeRowsByGroup) for (const row of rows) if (!edgeRows.has(row.id)) edgeRows.set(row.id, row);
         const hyperedgeLimit = Math.max(1, Math.min(edgeLimit, Math.floor(edgeLimit / 2) || 1));
-        const hyperedgeAccess = storage.informationAccessPredicate("hyperedge", 3);
+        const hyperedgeAccess = storage.graphInformationAccessPredicate("hyperedge", 3);
         const hyperedgeRowsByGroup = await queryEvidenceGroups(groups, group => storage.query<HyperedgeRow>(
             `SELECT ${graphHyperedgeColumns(storage, "hyperedge")} FROM ${storage.table("graph_hyperedges")} AS hyperedge
              WHERE ${graphEvidenceMatchSql(storage, "hyperedge", "hyperedge", 1)} AND ${hyperedgeAccess.sql}
@@ -2776,12 +2894,13 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
       const nodes = await nodesPromise;
       const ids = nodes.map(node => node.id);
       const perSeedEdgeLimit = ids.length ? Math.max(4, Math.ceil(edgeLimit / ids.length)) : 0;
-      const edgeAccess = storage.informationAccessPredicate("edge_row", 4);
+      const edgeAccess = storage.graphInformationAccessPredicate("edge_row", 4);
       const edges = ids.length
         ? (await storage.query<GraphEdgeRow>(
-          `WITH seeds(seed_id, seed_ord) AS (
-             SELECT seed_id, seed_ord
+          `WITH seeds(seed_id, seed_ord, seed_key) AS (
+             SELECT seed.seed_id, seed.seed_ord, seed_node.surrogate_key
              FROM unnest($1::text[]) WITH ORDINALITY AS seed(seed_id, seed_ord)
+             LEFT JOIN ${storage.table("graph_nodes")} seed_node ON seed_node.id=seed.seed_id
            ),
            source_candidates AS (
              SELECT edge_row.id, edge_row.alpha, edge_row.updated_at, seeds.seed_ord
@@ -2789,7 +2908,7 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
              CROSS JOIN LATERAL (
                SELECT id, alpha, updated_at
                FROM ${storage.table("graph_edges")}
-               WHERE source_node_id=seeds.seed_id
+               WHERE source_key=seeds.seed_key
                ORDER BY alpha DESC, updated_at DESC, id
                LIMIT $3
              ) edge_row
@@ -2800,7 +2919,7 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
              CROSS JOIN LATERAL (
                SELECT id, alpha, updated_at
                FROM ${storage.table("graph_edges")}
-               WHERE target_node_id=seeds.seed_id
+               WHERE target_key=seeds.seed_key
                ORDER BY alpha DESC, updated_at DESC, id
                LIMIT $3
              ) edge_row
@@ -2824,7 +2943,7 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
         )).map(rowToGraphEdge)
         : [];
       const hyperedgeMemberIds = ids.slice(0, Math.max(32, Math.min(ids.length, Math.floor((query.limitNodes ?? 800) / 3))));
-      const hyperedgeAccess = storage.informationAccessPredicate("hyperedge", 3);
+      const hyperedgeAccess = storage.graphInformationAccessPredicate("hyperedge", 3);
       // The same overlap-estimate cliff as the node lookup: 20ms at 32 member ids, 765ms at 213, for the same
       // rows. Asking in index-sized groups keeps it on the GIN index.
       const hyperedgeLimit = Math.max(64, Math.floor((query.limitEdges ?? 2000) / 4));
@@ -2847,7 +2966,50 @@ function createGraphStore(storage: PostgresStorageAdapter): GraphStore {
         .sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
         .slice(0, hyperedgeLimit)
         .map(rowToHyperedge);
-      return { nodes, edges, hyperedges, bounded: true, query };
+      // Radius was accepted and ignored: the slice returned seed nodes
+      // plus their incident edges, but not the edges' other endpoints,
+      // so field diffusion dropped every dangling edge
+      // (boundedEdges filters to in-slice endpoints) and a chunk seed's
+      // states edges never delivered their proposition nodes to proof.
+      // One expansion hop, bounded to half the seed budget on top of
+      // the seeds, proposition-bearing states edges first.
+      const radius = Math.max(0, Math.min(2, Math.floor(query.radius ?? 0)));
+      if (!radius || !edges.length && !hyperedges.length) return { nodes, edges, hyperedges, bounded: true, query };
+      const seedIds = new Set(nodes.map(node => String(node.id)));
+      const expansionBudget = Math.max(0, (query.limitNodes ?? 800) + Math.floor((query.limitNodes ?? 800) / 2) - nodes.length);
+      if (!expansionBudget) return { nodes, edges, hyperedges, bounded: true, query };
+      const candidateRank = new Map<string, number>();
+      const rankCandidate = (id: string, rank: number) => {
+        if (!id || seedIds.has(id)) return;
+        candidateRank.set(id, Math.max(candidateRank.get(id) ?? -Infinity, rank));
+      };
+      for (const edge of edges) {
+        const relation = edge.metadata && typeof edge.metadata === "object" && !Array.isArray(edge.metadata)
+          ? (edge.metadata as Record<string, unknown>).relation : undefined;
+        const rank = (relation === "states" ? 2 : 0) + edge.alpha;
+        rankCandidate(String(edge.source), rank);
+        rankCandidate(String(edge.target), rank);
+      }
+      for (const hyperedge of hyperedges) {
+        for (const memberId of hyperedge.memberNodeIds) rankCandidate(String(memberId), 0.5);
+      }
+      const expansionIds = [...candidateRank.entries()]
+        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+        .slice(0, expansionBudget)
+        .map(([id]) => id);
+      if (!expansionIds.length) return { nodes, edges, hyperedges, bounded: true, query };
+      const expanded = await queryNodes(storage, {
+        seedNodeIds: expansionIds as GraphNode["id"][],
+        limitNodes: expansionIds.length
+      });
+      const expandedById = new Map(expanded.map(node => [String(node.id), node]));
+      return {
+        nodes: [...nodes, ...expansionIds.flatMap(id => expandedById.get(id) ?? [])],
+        edges,
+        hyperedges,
+        bounded: true,
+        query
+      };
     },
     async getTemporalSlice(query: TemporalGraphQuery): Promise<TemporalGraph> {
       const slice = await this.getSlice(query);
@@ -2975,6 +3137,15 @@ function graphEvidenceOwnerKind(value: unknown): GraphEvidenceOwnerKind {
   return value;
 }
 
+/** Schema 45: associations store smallint kind codes and surrogate keys (see postgres-schema). */
+function graphEvidenceKindCode(kind: GraphEvidenceOwnerKind): number {
+  return kind === "node" ? 1 : kind === "edge" ? 2 : 3;
+}
+
+function graphEvidenceKindSql(alias: string): string {
+  return `CASE ${alias}.entity_kind WHEN 1 THEN 'node' WHEN 2 THEN 'edge' ELSE 'hyperedge' END`;
+}
+
 function graphOwnerTable(kind: GraphEvidenceOwnerKind): "graph_nodes" | "graph_edges" | "graph_hyperedges" {
   if (kind === "node") return "graph_nodes";
   if (kind === "edge") return "graph_edges";
@@ -2991,10 +3162,11 @@ function graphEvidenceIdsSql(
       SELECT legacy.evidence_id,0 AS lane,legacy.ordinality::bigint AS first_seen
       FROM unnest(${alias}.evidence_ids) WITH ORDINALITY legacy(evidence_id,ordinality)
       UNION ALL
-      SELECT association.evidence_id,1 AS lane,association.association_order AS first_seen
+      SELECT evidence.id AS evidence_id,1 AS lane,association.association_order AS first_seen
       FROM ${storage.table("graph_evidence_associations")} association
-      WHERE association.entity_kind='${kind}' AND association.entity_id=${alias}.id
-        AND NOT association.evidence_id=ANY(${alias}.evidence_ids)
+      JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+      WHERE association.entity_kind=${graphEvidenceKindCode(kind)} AND association.entity_key=${alias}.surrogate_key
+        AND NOT evidence.id=ANY(${alias}.evidence_ids)
     ) ordered ORDER BY ordered.lane,ordered.first_seen
   )`;
 }
@@ -3005,56 +3177,87 @@ function graphEvidenceMatchSql(
   alias: string,
   parameter: number
 ): string {
-  return `${alias}.id IN (
-    SELECT association.entity_id FROM ${storage.table("graph_evidence_associations")} association
-    WHERE association.entity_kind='${kind}'
-      AND association.evidence_id=ANY($${parameter}::text[])
+  return `${alias}.surrogate_key IN (
+    SELECT association.entity_key FROM ${storage.table("graph_evidence_associations")} association
+    JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+    WHERE association.entity_kind=${graphEvidenceKindCode(kind)}
+      AND evidence.id=ANY($${parameter}::text[])
   )`;
 }
 
 function graphNodeColumns(storage: PostgresStorageAdapter, alias: string): string {
-  return `${alias}.id,${alias}.type_id,${alias}.representation_json,${alias}.alpha,
+  // Proposition metadata diet (see dietPropositionMetadata): absent
+  // predicate/constraints/sourceVersionId are recomputed from the
+  // representation and the first evidence association; stored values
+  // from pre-diet rows win because the stored object merges last.
+  const metadata = `CASE WHEN ${alias}.representation_json->>'schema'='scce.proposition_node.v1'
+      THEN jsonb_strip_nulls(jsonb_build_object(
+        'predicate',${alias}.representation_json->'predicate',
+        'constraints',CASE WHEN jsonb_typeof(${alias}.representation_json->'constraints')='array'
+          THEN jsonb_array_length(${alias}.representation_json->'constraints') END,
+        'sourceVersionId',CASE WHEN ${alias}.metadata_json ? 'sourceVersionId' THEN NULL
+          ELSE (SELECT evidence.source_version_id
+                FROM ${storage.table("graph_evidence_associations")} association
+                JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+                WHERE association.entity_kind=1 AND association.entity_key=${alias}.surrogate_key
+                ORDER BY association.association_order LIMIT 1) END
+      )) || ${alias}.metadata_json
+      ELSE ${alias}.metadata_json END`;
+  return `${alias}.id,(SELECT graph_term.term FROM ${storage.table("graph_terms")} graph_term WHERE graph_term.id=${alias}.type_key) AS type_id,${alias}.representation_json,${alias}.alpha,
     ${graphEvidenceIdsSql(storage, "node", alias)} AS evidence_ids,
-    ${alias}.features,${alias}.created_at,${alias}.updated_at,${alias}.metadata_json,${alias}.information_label`;
+    ${alias}.features,${alias}.created_at,${alias}.updated_at,${metadata} AS metadata_json,(SELECT graph_label.information_label FROM ${storage.table("graph_information_labels")} graph_label WHERE graph_label.id=${alias}.information_label_id) AS information_label`;
 }
 
 function graphEdgeColumns(storage: PostgresStorageAdapter, alias: string): string {
-  return `${alias}.id,${alias}.source_node_id,${alias}.target_node_id,${alias}.relation_id,${alias}.alpha,${alias}.weight,${alias}.temporal_scope,
+  return `${alias}.id,(SELECT endpoint.id FROM ${storage.table("graph_nodes")} endpoint WHERE endpoint.surrogate_key=${alias}.source_key) AS source_node_id,(SELECT endpoint.id FROM ${storage.table("graph_nodes")} endpoint WHERE endpoint.surrogate_key=${alias}.target_key) AS target_node_id,(SELECT graph_term.term FROM ${storage.table("graph_terms")} graph_term WHERE graph_term.id=${alias}.relation_key) AS relation_id,${alias}.alpha,${alias}.weight,${alias}.temporal_scope,
     ${graphEvidenceIdsSql(storage, "edge", alias)} AS evidence_ids,
-    ${alias}.created_at,${alias}.updated_at,${alias}.metadata_json,${alias}.information_label`;
+    ${alias}.created_at,${alias}.updated_at,${alias}.metadata_json,(SELECT graph_label.information_label FROM ${storage.table("graph_information_labels")} graph_label WHERE graph_label.id=${alias}.information_label_id) AS information_label`;
 }
 
 function graphHyperedgeColumns(storage: PostgresStorageAdapter, alias: string): string {
   return `${alias}.id,${alias}.schema_id,${alias}.relation_id,${alias}.participant_ports,${alias}.member_node_ids,${alias}.qualifiers_json,${alias}.modality_json,
     ${graphEvidenceIdsSql(storage, "hyperedge", alias)} AS evidence_ids,
-    ${alias}.weight_vector,${alias}.temporal_scope,${alias}.provenance_refs,${alias}.created_at,${alias}.updated_at,${alias}.information_label`;
+    ${alias}.weight_vector,${alias}.temporal_scope,${alias}.provenance_refs,${alias}.created_at,${alias}.updated_at,(SELECT graph_label.information_label FROM ${storage.table("graph_information_labels")} graph_label WHERE graph_label.id=${alias}.information_label_id) AS information_label`;
 }
 
 async function upsertGraphEvidenceAssociations(
   storage: PostgresStorageAdapter,
   ownerKind: GraphEvidenceOwnerKind,
   parentTable: "graph_nodes" | "graph_edges" | "graph_hyperedges",
-  payloadChunk: string
+  staged: BatchMergeSource
 ): Promise<void> {
+  const requestedSource = staged.tempTable
+    ? `pg_temp.${staged.tempTable} AS r`
+    : `ROWS FROM (
+         jsonb_to_recordset($1::jsonb) AS (
+           id text,evidence_ids_json jsonb,updated_at_ms double precision
+         )
+       ) WITH ORDINALITY AS r(id,evidence_ids_json,updated_at_ms,payload_ordinality)`;
   await storage.query(
     `WITH requested AS MATERIALIZED (
        SELECT r.id,r.updated_at_ms,evidence.value AS evidence_id,
               r.payload_ordinality,evidence.evidence_ordinality
-       FROM ROWS FROM (
-         jsonb_to_recordset($1::jsonb) AS (
-           id text,evidence_ids_json jsonb,updated_at_ms double precision
-         )
-       ) WITH ORDINALITY AS r(id,evidence_ids_json,updated_at_ms,payload_ordinality)
+       FROM ${requestedSource}
        CROSS JOIN LATERAL jsonb_array_elements_text(r.evidence_ids_json)
          WITH ORDINALITY evidence(value,evidence_ordinality)
+     ), resolved AS (
+       -- Parent was upserted above and evidence existence was verified by
+       -- graphRecordLabelsWithEvidence in this transaction, so both joins
+       -- resolve; the surrogate keys are the interned dictionary entries.
+       SELECT parent.surrogate_key AS entity_key,evidence.surrogate_key AS evidence_key,
+              requested.payload_ordinality,requested.evidence_ordinality
+       FROM requested
+       JOIN ${storage.table(parentTable)} parent ON parent.id=requested.id
+       JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=requested.evidence_id
      ), inserted AS (
-       INSERT INTO ${storage.table("graph_evidence_associations")}(entity_kind,entity_id,evidence_id)
-       SELECT '${ownerKind}',id,evidence_id FROM requested
+       INSERT INTO ${storage.table("graph_evidence_associations")}(entity_kind,entity_key,evidence_key)
+       SELECT ${graphEvidenceKindCode(ownerKind)},entity_key,evidence_key FROM resolved
        ORDER BY payload_ordinality,evidence_ordinality
-       ON CONFLICT(entity_kind,entity_id,evidence_id) DO NOTHING
-       RETURNING entity_id
+       ON CONFLICT(evidence_key,entity_kind,entity_key) DO NOTHING
+       RETURNING entity_key
      ), changed AS (
-       SELECT DISTINCT entity_id FROM inserted
+       SELECT DISTINCT parent.id AS entity_id FROM inserted
+       JOIN ${storage.table(parentTable)} parent ON parent.surrogate_key=inserted.entity_key
      ), timestamps AS (
        SELECT requested.id,MAX(requested.updated_at_ms) AS updated_at_ms
        FROM requested JOIN changed ON changed.entity_id=requested.id
@@ -3065,7 +3268,7 @@ async function upsertGraphEvidenceAssociations(
      FROM timestamps
      WHERE parent.id=timestamps.id
        AND parent.updated_at IS DISTINCT FROM TO_TIMESTAMP(timestamps.updated_at_ms/1000.0)`,
-    [payloadChunk]
+    staged.params
   );
 }
 
@@ -3086,14 +3289,16 @@ interface GraphEvidenceLabeledRecord {
 async function graphRecordLabelsWithEvidence(
   storage: PostgresStorageAdapter,
   records: readonly GraphEvidenceLabeledRecord[]
-): Promise<Array<{ id: string; informationLabel: InformationLabel }>> {
+): Promise<Array<{ id: string; informationLabel: InformationLabel; evidenceSourceVersionIds: string[] }>> {
   const evidenceIds = [...new Set(records.flatMap(record => record.evidenceIds.map(String)))].sort();
   const rows = evidenceIds.length
-    ? await storage.query<{ id: string; information_label: InformationLabel; source_information_label: InformationLabel }>(
-      `SELECT evidence.id,evidence.information_label,
-              version.information_label AS source_information_label
+    ? await storage.query<{ id: string; information_label: InformationLabel; source_information_label: InformationLabel; source_version_id: string }>(
+      `SELECT evidence.id,evidence_label.information_label,evidence.source_version_id,
+              version_label.information_label AS source_information_label
        FROM ${storage.table("evidence_spans")} evidence
+       JOIN ${storage.table("graph_information_labels")} evidence_label ON evidence_label.id=evidence.information_label_id
        JOIN ${storage.table("source_versions")} version ON version.id=evidence.source_version_id
+       JOIN ${storage.table("graph_information_labels")} version_label ON version_label.id=version.information_label_id
        WHERE evidence.id=ANY($1::text[])
        ORDER BY evidence.id
        FOR SHARE OF evidence,version`,
@@ -3104,28 +3309,40 @@ async function graphRecordLabelsWithEvidence(
     normalizeInformationLabel(row.information_label),
     normalizeInformationLabel(row.source_information_label)
   ] as const]));
+  const sourceVersionByEvidenceId = new Map(rows
+    .filter(row => typeof row.source_version_id === "string")
+    .map(row => [row.id, row.source_version_id] as const));
   if (labelsByEvidenceId.size !== evidenceIds.length) {
     throw new Error("graph evidence association requires every evidence record to exist");
   }
   const access = storage.requireInformationAccess();
   return records.map(record => {
     const labels = [storage.requireWritableInformationLabel(record.informationLabel)];
+    const evidenceSourceVersionIds: string[] = [];
     for (const evidenceId of record.evidenceIds) {
       const dependencyLabels = labelsByEvidenceId.get(String(evidenceId));
       if (dependencyLabels) labels.push(...dependencyLabels);
+      const sourceVersionId = sourceVersionByEvidenceId.get(String(evidenceId));
+      if (sourceVersionId && !evidenceSourceVersionIds.includes(sourceVersionId)) {
+        evidenceSourceVersionIds.push(sourceVersionId);
+      }
     }
     const informationLabel = joinInformationLabels(labels, {
       explicitMergeAuthority: access.explicitMergeAuthority === true
     });
-    return { id: record.id, informationLabel: storage.requireWritableInformationLabel(informationLabel) };
+    return {
+      id: record.id,
+      informationLabel: storage.requireWritableInformationLabel(informationLabel),
+      evidenceSourceVersionIds
+    };
   });
 }
 
 interface GraphEvidenceDependencyAssociationRow {
   association_order: string;
   entity_kind: GraphEvidenceOwnerKind;
-  entity_id: string;
-  evidence_id: string;
+  entity_id: string | null;
+  evidence_id: string | null;
   source_version_id: string | null;
 }
 
@@ -3150,12 +3367,20 @@ async function tightenGraphLabelsForDependencies(
   for (;;) {
     const rows = await storage.query<GraphEvidenceDependencyAssociationRow>(
       `SELECT association.association_order::text AS association_order,
-              association.entity_kind,association.entity_id,association.evidence_id,
+              ${graphEvidenceKindSql("association")} AS entity_kind,
+              COALESCE(node_parent.id,edge_parent.id,hyperedge_parent.id) AS entity_id,
+              evidence.id AS evidence_id,
               evidence.source_version_id
        FROM ${storage.table("graph_evidence_associations")} association
-       LEFT JOIN ${storage.table("evidence_spans")} evidence ON evidence.id=association.evidence_id
+       LEFT JOIN ${storage.table("evidence_spans")} evidence ON evidence.surrogate_key=association.evidence_key
+       LEFT JOIN ${storage.table("graph_nodes")} node_parent
+         ON association.entity_kind=1 AND node_parent.surrogate_key=association.entity_key
+       LEFT JOIN ${storage.table("graph_edges")} edge_parent
+         ON association.entity_kind=2 AND edge_parent.surrogate_key=association.entity_key
+       LEFT JOIN ${storage.table("graph_hyperedges")} hyperedge_parent
+         ON association.entity_kind=3 AND hyperedge_parent.surrogate_key=association.entity_key
        WHERE association.association_order>$1::bigint
-         AND (association.evidence_id=ANY($2::text[]) OR evidence.source_version_id=ANY($3::text[]))
+         AND (evidence.id=ANY($2::text[]) OR evidence.source_version_id=ANY($3::text[]))
        ORDER BY association.association_order
        LIMIT $4`,
       [afterAssociationOrder, evidenceIds, sourceVersionIds, GRAPH_EVIDENCE_MIGRATION_PAGE_SIZE]
@@ -3164,13 +3389,13 @@ async function tightenGraphLabelsForDependencies(
     const grouped = new Map<GraphEvidenceOwnerKind, Map<string, InformationLabel[]>>();
     for (const row of rows) {
       const labels: InformationLabel[] = [];
-      const evidenceLabel = input.evidenceLabels?.get(row.evidence_id);
+      const evidenceLabel = row.evidence_id === null ? undefined : input.evidenceLabels?.get(row.evidence_id);
       if (evidenceLabel) labels.push(evidenceLabel);
       const sourceVersionLabel = row.source_version_id
         ? input.sourceVersionLabels?.get(row.source_version_id)
         : undefined;
       if (sourceVersionLabel) labels.push(sourceVersionLabel);
-      if (!labels.length || row.source_version_id === null) {
+      if (!labels.length || row.source_version_id === null || row.entity_id === null || row.evidence_id === null) {
         throw new Error("graph evidence association label propagation has an unresolved dependency");
       }
       let byOwner = grouped.get(row.entity_kind);
@@ -3206,17 +3431,29 @@ async function tightenGraphParentLabels(
     const result = await storage.query<{ parents_present: boolean; updated_count: string }>(
       `WITH input AS MATERIALIZED (
          SELECT * FROM jsonb_to_recordset($1::jsonb) AS row(id text,information_label jsonb)
+       ), inserted_labels AS (
+         INSERT INTO ${storage.table("graph_information_labels")}(information_label)
+         SELECT DISTINCT information_label FROM input
+         ON CONFLICT(information_label) DO NOTHING
+         RETURNING id,information_label
+       ), labels AS (
+         SELECT id,information_label FROM inserted_labels
+         UNION ALL
+         SELECT stored.id,stored.information_label
+         FROM ${storage.table("graph_information_labels")} stored
+         JOIN (SELECT DISTINCT information_label FROM input) requested ON requested.information_label=stored.information_label
+         WHERE NOT EXISTS(SELECT 1 FROM inserted_labels inserted WHERE inserted.id=stored.id)
        ), missing AS MATERIALIZED (
          SELECT input.id FROM input
          LEFT JOIN ${storage.table(parentTable)} parent ON parent.id=input.id
          WHERE parent.id IS NULL
        ), updated AS (
          UPDATE ${storage.table(parentTable)} parent
-         SET information_label=input.information_label
-         FROM input
+         SET information_label_id=labels.id
+         FROM input JOIN labels ON labels.information_label=input.information_label
          WHERE parent.id=input.id
            AND NOT EXISTS (SELECT 1 FROM missing)
-           AND parent.information_label IS DISTINCT FROM input.information_label
+           AND parent.information_label_id IS DISTINCT FROM labels.id
          RETURNING parent.id
        )
        SELECT NOT EXISTS (SELECT 1 FROM missing) AS parents_present,
@@ -3229,6 +3466,84 @@ async function tightenGraphParentLabels(
   }
 }
 
+/**
+ * Resolve staged information_label values to dictionary ids (schema 45
+ * interning) and, when termColumns are named, staged type/relation ids to
+ * graph_terms dictionary ids (schema 46 interning).
+ */
+function graphLabelResolutionCtes(
+  storage: PostgresStorageAdapter,
+  stagedSource: string,
+  termColumns: readonly string[] = []
+): string {
+  const termUnion = termColumns.map(column => `SELECT ${column} AS term FROM input`).join(" UNION ");
+  const terms = termColumns.length ? `,
+     inserted_terms AS (
+       INSERT INTO ${storage.table("graph_terms")}(term)
+       SELECT DISTINCT term FROM (${termUnion}) staged_terms
+       ON CONFLICT(term) DO NOTHING
+       RETURNING id,term
+     ), terms AS (
+       SELECT id,term FROM inserted_terms
+       UNION ALL
+       SELECT stored.id,stored.term
+       FROM ${storage.table("graph_terms")} stored
+       JOIN (SELECT DISTINCT term FROM (${termUnion}) staged_terms) requested ON requested.term=stored.term
+       WHERE NOT EXISTS(SELECT 1 FROM inserted_terms inserted WHERE inserted.id=stored.id)
+     )` : "";
+  return `WITH input AS MATERIALIZED (
+       SELECT r.* FROM ${stagedSource}
+     ), inserted_labels AS (
+       INSERT INTO ${storage.table("graph_information_labels")}(information_label)
+       SELECT DISTINCT information_label FROM input
+       ON CONFLICT(information_label) DO NOTHING
+       RETURNING id,information_label
+     ), labels AS (
+       SELECT id,information_label FROM inserted_labels
+       UNION ALL
+       SELECT stored.id,stored.information_label
+       FROM ${storage.table("graph_information_labels")} stored
+       JOIN (SELECT DISTINCT information_label FROM input) requested ON requested.information_label=stored.information_label
+       WHERE NOT EXISTS(SELECT 1 FROM inserted_labels inserted WHERE inserted.id=stored.id)
+     )${terms}`;
+}
+
+/**
+ * Proposition-node metadata diet. graphbuild stamps proposition metadata
+ * with predicate (= representation.predicate), constraints (=
+ * representation.constraints length) and sourceVersionId (= the source
+ * version of the node's single evidence association): ~140B repeated on
+ * each of 6,273 proposition nodes of the 166-article slice. Drop each
+ * field only when it is exactly derivable from what is already stored;
+ * graphNodeColumns recomputes absent fields on read, and rows written
+ * before the diet keep their stored values (stored wins on read).
+ */
+function dietPropositionMetadata(
+  node: GraphNode,
+  evidenceSourceVersionIds: readonly string[]
+): JsonValue {
+  const representation = node.representation;
+  const metadata = node.metadata;
+  if (!representation || typeof representation !== "object" || Array.isArray(representation)
+    || representation.schema !== "scce.proposition_node.v1"
+    || !metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return node.metadata;
+  }
+  const dieted: Record<string, JsonValue> = { ...metadata };
+  if (typeof representation.predicate === "string" && dieted.predicate === representation.predicate) {
+    delete dieted.predicate;
+  }
+  if (dieted.constraints !== undefined && Array.isArray(representation.constraints)
+    && dieted.constraints === representation.constraints.length) {
+    delete dieted.constraints;
+  }
+  if (dieted.sourceVersionId !== undefined && evidenceSourceVersionIds.length === 1
+    && dieted.sourceVersionId === evidenceSourceVersionIds[0]) {
+    delete dieted.sourceVersionId;
+  }
+  return dieted;
+}
+
 async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: readonly GraphNode[]): Promise<void> {
   if (!nodes.length) return;
   await storage.transaction(async () => {
@@ -3238,7 +3553,11 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
       "graph_nodes",
       evidenceJoinedLabels
     );
-    const payload = nodes.map(node => ({
+    const sourceVersionsByNodeId = new Map(
+      evidenceJoinedLabels.map(record => [record.id, record.evidenceSourceVersionIds] as const)
+    );
+    const payload = nodes.map((node, index) => ({
+      payload_ordinality: index + 1,
       id: node.id,
       type_id: node.typeId,
       representation_json: node.representation,
@@ -3247,15 +3566,24 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
       features_json: ginIndexableFeatures(node.features),
       created_at_ms: node.createdAt,
       updated_at_ms: node.updatedAt,
-      metadata_json: node.metadata,
+      metadata_json: dietPropositionMetadata(node, sourceVersionsByNodeId.get(node.id) ?? []),
       information_label: labels.get(node.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_graph_nodes",
+      columns: [{ name: "payload_ordinality", type: "bigint" }, { name: "id", type: "text" }, { name: "type_id", type: "text" },
+        { name: "representation_json", type: "jsonb" }, { name: "alpha", type: "double precision" },
+        { name: "evidence_ids_json", type: "jsonb" }, { name: "features_json", type: "jsonb" },
+        { name: "created_at_ms", type: "double precision" }, { name: "updated_at_ms", type: "double precision" },
+        { name: "metadata_json", type: "jsonb" }, { name: "information_label", type: "jsonb" }],
+      payload
+    }, async staged => {
       await storage.query(
-        `INSERT INTO ${storage.table("graph_nodes")} AS n(id,type_id,representation_json,alpha,evidence_ids,features,created_at,updated_at,metadata_json,information_label)
+        `${graphLabelResolutionCtes(storage, staged.source, ["type_id"])}
+     INSERT INTO ${storage.table("graph_nodes")} AS n(id,type_key,representation_json,alpha,evidence_ids,features,created_at,updated_at,metadata_json,information_label_id)
      SELECT
        r.id,
-       r.type_id,
+       terms.id,
        r.representation_json,
        r.alpha,
        ARRAY[]::text[],
@@ -3263,31 +3591,22 @@ async function upsertGraphNodesBatch(storage: PostgresStorageAdapter, nodes: rea
        TO_TIMESTAMP(r.created_at_ms/1000.0),
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.metadata_json,
-       r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       type_id text,
-       representation_json jsonb,
-       alpha double precision,
-       evidence_ids_json jsonb,
-       features_json jsonb,
-       created_at_ms double precision,
-       updated_at_ms double precision,
-       metadata_json jsonb,
-       information_label jsonb
-     )
-     ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(n.alpha,EXCLUDED.alpha), features=(SELECT ARRAY(SELECT DISTINCT unnest(n.features || EXCLUDED.features))), updated_at=EXCLUDED.updated_at, metadata_json=n.metadata_json || EXCLUDED.metadata_json, information_label=EXCLUDED.information_label
+       labels.id
+     FROM input r
+     JOIN labels ON labels.information_label=r.information_label
+     JOIN terms ON terms.term=r.type_id
+     ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(n.alpha,EXCLUDED.alpha), features=(SELECT ARRAY(SELECT DISTINCT unnest(n.features || EXCLUDED.features))), updated_at=EXCLUDED.updated_at, metadata_json=n.metadata_json || EXCLUDED.metadata_json, information_label_id=EXCLUDED.information_label_id
      -- Evidence membership is published separately in the same transaction. The parent row changes only
      -- when its compact intrinsic fields change; association insertion updates updated_at only for a genuinely
      -- first-seen membership and never rewrites a growing evidence array.
      WHERE EXCLUDED.alpha > n.alpha
         OR NOT (EXCLUDED.features <@ n.features)
         OR n.metadata_json <> (n.metadata_json || EXCLUDED.metadata_json)
-        OR n.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        OR n.information_label_id IS DISTINCT FROM EXCLUDED.information_label_id`,
+        staged.params
       );
-      await upsertGraphEvidenceAssociations(storage, "node", "graph_nodes", payloadChunk);
-    }
+      await upsertGraphEvidenceAssociations(storage, "node", "graph_nodes", staged);
+    });
   });
 }
 
@@ -3300,7 +3619,8 @@ async function upsertGraphEdgesBatch(storage: PostgresStorageAdapter, edges: rea
       "graph_edges",
       evidenceJoinedLabels
     );
-    const payload = edges.map(edge => ({
+    const payload = edges.map((edge, index) => ({
+      payload_ordinality: index + 1,
       id: edge.id,
       source_node_id: edge.source,
       target_node_id: edge.target,
@@ -3314,14 +3634,46 @@ async function upsertGraphEdgesBatch(storage: PostgresStorageAdapter, edges: rea
       metadata_json: edge.metadata,
       information_label: labels.get(edge.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_graph_edges",
+      columns: [{ name: "payload_ordinality", type: "bigint" }, { name: "id", type: "text" },
+        { name: "source_node_id", type: "text" }, { name: "target_node_id", type: "text" },
+        { name: "relation_id", type: "text" }, { name: "alpha", type: "double precision" },
+        { name: "weight", type: "double precision" }, { name: "temporal_scope", type: "jsonb" },
+        { name: "evidence_ids_json", type: "jsonb" }, { name: "created_at_ms", type: "double precision" },
+        { name: "updated_at_ms", type: "double precision" }, { name: "metadata_json", type: "jsonb" },
+        { name: "information_label", type: "jsonb" }],
+      payload
+    }, async staged => {
+      // Schema 46: endpoints intern to graph_nodes.surrogate_key, so the
+      // node table is the dictionary and a missing endpoint fails closed
+      // exactly as a missing evidence record does for associations.
+      // Producers upsert nodes before edges; a dangling endpoint is a
+      // producer bug, not a row to publish half-resolved.
+      const unresolved = await storage.query<{ id: string; source_node_id: string; target_node_id: string }>(
+        `SELECT r.id,r.source_node_id,r.target_node_id
+         FROM ${staged.source}
+         LEFT JOIN ${storage.table("graph_nodes")} source_node ON source_node.id=r.source_node_id
+         LEFT JOIN ${storage.table("graph_nodes")} target_node ON target_node.id=r.target_node_id
+         WHERE source_node.id IS NULL OR target_node.id IS NULL
+         ORDER BY r.payload_ordinality
+         LIMIT 5`,
+        staged.params
+      );
+      if (unresolved.length) {
+        throw new Error(
+          `graph edge endpoint requires every endpoint node to exist: ${
+            unresolved.map(row => `${row.id} (${row.source_node_id} -> ${row.target_node_id})`).join(", ")}`
+        );
+      }
       await storage.query(
-        `INSERT INTO ${storage.table("graph_edges")} AS e(id,source_node_id,target_node_id,relation_id,alpha,weight,temporal_scope,evidence_ids,created_at,updated_at,metadata_json,information_label)
+        `${graphLabelResolutionCtes(storage, staged.source, ["relation_id"])}
+     INSERT INTO ${storage.table("graph_edges")} AS e(id,source_key,target_key,relation_key,alpha,weight,temporal_scope,evidence_ids,created_at,updated_at,metadata_json,information_label_id)
      SELECT
        r.id,
-       r.source_node_id,
-       r.target_node_id,
-       r.relation_id,
+       source_node.surrogate_key,
+       target_node.surrogate_key,
+       terms.id,
        r.alpha,
        r.weight,
        r.temporal_scope,
@@ -3329,29 +3681,20 @@ async function upsertGraphEdgesBatch(storage: PostgresStorageAdapter, edges: rea
        TO_TIMESTAMP(r.created_at_ms/1000.0),
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.metadata_json,
-       r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       source_node_id text,
-       target_node_id text,
-       relation_id text,
-       alpha double precision,
-       weight double precision,
-       temporal_scope jsonb,
-       evidence_ids_json jsonb,
-       created_at_ms double precision,
-       updated_at_ms double precision,
-       metadata_json jsonb,
-       information_label jsonb
-     )
-     ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(e.alpha,EXCLUDED.alpha), weight=GREATEST(e.weight,EXCLUDED.weight), updated_at=EXCLUDED.updated_at, metadata_json=e.metadata_json || EXCLUDED.metadata_json, information_label=EXCLUDED.information_label
+       labels.id
+     FROM input r
+     JOIN labels ON labels.information_label=r.information_label
+     JOIN terms ON terms.term=r.relation_id
+     JOIN ${storage.table("graph_nodes")} source_node ON source_node.id=r.source_node_id
+     JOIN ${storage.table("graph_nodes")} target_node ON target_node.id=r.target_node_id
+     ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(e.alpha,EXCLUDED.alpha), weight=GREATEST(e.weight,EXCLUDED.weight), updated_at=EXCLUDED.updated_at, metadata_json=e.metadata_json || EXCLUDED.metadata_json, information_label_id=EXCLUDED.information_label_id
      WHERE EXCLUDED.alpha > e.alpha OR EXCLUDED.weight > e.weight
        OR e.metadata_json <> (e.metadata_json || EXCLUDED.metadata_json)
-       OR e.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+       OR e.information_label_id IS DISTINCT FROM EXCLUDED.information_label_id`,
+        staged.params
       );
-      await upsertGraphEvidenceAssociations(storage, "edge", "graph_edges", payloadChunk);
-    }
+      await upsertGraphEvidenceAssociations(storage, "edge", "graph_edges", staged);
+    });
   });
 }
 
@@ -3365,7 +3708,8 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
       "graph_hyperedges",
       evidenceJoinedLabels
     );
-    const payload = edges.map(edge => ({
+    const payload = edges.map((edge, index) => ({
+      payload_ordinality: index + 1,
       id: edge.id,
       schema_id: edge.schema,
       relation_id: edge.relationId,
@@ -3381,9 +3725,20 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
       updated_at_ms: edge.updatedAt,
       information_label: labels.get(edge.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_graph_hyperedges",
+      columns: [{ name: "payload_ordinality", type: "bigint" }, { name: "id", type: "text" }, { name: "schema_id", type: "text" },
+        { name: "relation_id", type: "text" }, { name: "participant_ports_json", type: "jsonb" },
+        { name: "member_node_ids_json", type: "jsonb" }, { name: "qualifiers_json", type: "jsonb" },
+        { name: "modality_json", type: "jsonb" }, { name: "evidence_ids_json", type: "jsonb" },
+        { name: "weight_vector", type: "jsonb" }, { name: "temporal_scope", type: "jsonb" },
+        { name: "provenance_refs_json", type: "jsonb" }, { name: "created_at_ms", type: "double precision" },
+        { name: "updated_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }],
+      payload
+    }, async staged => {
       await storage.query(
-        `INSERT INTO ${storage.table("graph_hyperedges")} AS h(id,schema_id,relation_id,participant_ports,member_node_ids,qualifiers_json,modality_json,evidence_ids,weight_vector,temporal_scope,provenance_refs,created_at,updated_at,information_label)
+        `${graphLabelResolutionCtes(storage, staged.source)}
+     INSERT INTO ${storage.table("graph_hyperedges")} AS h(id,schema_id,relation_id,participant_ports,member_node_ids,qualifiers_json,modality_json,evidence_ids,weight_vector,temporal_scope,provenance_refs,created_at,updated_at,information_label_id)
      SELECT
        r.id,
        r.schema_id,
@@ -3398,24 +3753,9 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
        (SELECT COALESCE(array_agg(v.value), ARRAY[]::text[]) FROM jsonb_array_elements_text(r.provenance_refs_json) AS v(value)),
        TO_TIMESTAMP(r.created_at_ms/1000.0),
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
-       r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       schema_id text,
-       relation_id text,
-       participant_ports_json jsonb,
-       member_node_ids_json jsonb,
-       qualifiers_json jsonb,
-       modality_json jsonb,
-       evidence_ids_json jsonb,
-       weight_vector jsonb,
-       temporal_scope jsonb,
-       provenance_refs_json jsonb,
-       created_at_ms double precision,
-       updated_at_ms double precision,
-       information_label jsonb
-     )
-     ON CONFLICT(id) DO UPDATE SET schema_id=EXCLUDED.schema_id, participant_ports=EXCLUDED.participant_ports, member_node_ids=EXCLUDED.member_node_ids, qualifiers_json=EXCLUDED.qualifiers_json, modality_json=EXCLUDED.modality_json, weight_vector=EXCLUDED.weight_vector, temporal_scope=EXCLUDED.temporal_scope, provenance_refs=(SELECT ARRAY(SELECT DISTINCT unnest(h.provenance_refs || EXCLUDED.provenance_refs))), updated_at=EXCLUDED.updated_at, information_label=EXCLUDED.information_label
+       labels.id
+     FROM input r JOIN labels ON labels.information_label=r.information_label
+     ON CONFLICT(id) DO UPDATE SET schema_id=EXCLUDED.schema_id, participant_ports=EXCLUDED.participant_ports, member_node_ids=EXCLUDED.member_node_ids, qualifiers_json=EXCLUDED.qualifiers_json, modality_json=EXCLUDED.modality_json, weight_vector=EXCLUDED.weight_vector, temporal_scope=EXCLUDED.temporal_scope, provenance_refs=(SELECT ARRAY(SELECT DISTINCT unnest(h.provenance_refs || EXCLUDED.provenance_refs))), updated_at=EXCLUDED.updated_at, information_label_id=EXCLUDED.information_label_id
      WHERE h.schema_id IS DISTINCT FROM EXCLUDED.schema_id
         OR h.participant_ports IS DISTINCT FROM EXCLUDED.participant_ports
         OR h.member_node_ids IS DISTINCT FROM EXCLUDED.member_node_ids
@@ -3424,11 +3764,11 @@ async function upsertGraphHyperedgesBatch(storage: PostgresStorageAdapter, edges
         OR h.weight_vector IS DISTINCT FROM EXCLUDED.weight_vector
         OR h.temporal_scope IS DISTINCT FROM EXCLUDED.temporal_scope
         OR NOT (EXCLUDED.provenance_refs <@ h.provenance_refs)
-        OR h.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        OR h.information_label_id IS DISTINCT FROM EXCLUDED.information_label_id`,
+        staged.params
       );
-      await upsertGraphEvidenceAssociations(storage, "hyperedge", "graph_hyperedges", payloadChunk);
-    }
+      await upsertGraphEvidenceAssociations(storage, "hyperedge", "graph_hyperedges", staged);
+    });
   });
 }
 
@@ -3448,7 +3788,7 @@ async function measureCanonicalSourceSpreads(storage: PostgresStorageAdapter, ru
     features: uniquePostgresStrings(anchorSymbolUnits(run).map(unit => `anchor:sym:${unit}`))
   }));
   if (candidates.every(candidate => !candidate.features.length)) return candidates.map(candidate => ({ run: candidate.run, sources: 0 }));
-  const access = storage.informationAccessPredicate("evidence", 2);
+  const access = storage.internedInformationAccessPredicate("evidence", 2);
   return queryIndexedEvidence<{ run: string; sources: number }>(storage,
     `WITH candidate AS MATERIALIZED (
        SELECT item->>'run' AS run,
@@ -3459,7 +3799,7 @@ async function measureCanonicalSourceSpreads(storage: PostgresStorageAdapter, ru
       SELECT candidate.run AS run, LEAST(measured.sources, ${SPREAD_SCAN_CAP})::int AS sources
       FROM candidate CROSS JOIN LATERAL (
         WITH matching_evidence AS MATERIALIZED (
-          SELECT evidence.source_id, evidence.status, evidence.information_label
+          SELECT evidence.source_id, evidence.status, evidence.information_label_id
           FROM ${storage.table("evidence_spans")} evidence
           WHERE cardinality(candidate.features)>0 AND evidence.features @> candidate.features
         )
@@ -3499,13 +3839,13 @@ export function clearSourceTitleCache(): void { sourceTitleCaches = new WeakMap(
 async function sourceIdentityRevision(storage: PostgresStorageAdapter): Promise<string> {
   const revision = await storage.languageMemory.readRevision!();
   if (typeof revision !== "string" || !revision) throw new Error("source identity revision must be a nonempty opaque string");
-  return canonicalStringify({ revision, access: storage.informationAccessPredicate("evidence", 1),
+  return canonicalStringify({ revision, access: storage.internedInformationAccessPredicate("evidence", 1),
     transaction: storage.sourceIdentityTransactionScope() ?? null });
 }
 
 async function sourceTitlesCached(storage: PostgresStorageAdapter): Promise<SourceTitleMetadata> {
   for (;;) {
-    const revision = await sourceIdentityRevision(storage), access = storage.informationAccessPredicate("evidence", 1);
+    const revision = await sourceIdentityRevision(storage), access = storage.internedInformationAccessPredicate("evidence", 1);
     // A transaction may see its uncommitted writes. The same loader answers it, but no shared title cache observes them.
     if (storage.sourceIdentityTransactionScope() !== undefined) {
       const titles = await loadSourceTitles(storage, access);
@@ -3576,14 +3916,14 @@ async function queryEvidenceGroups<T>(
 
 async function queryNodes(storage: PostgresStorageAdapter, query: GraphSliceQuery): Promise<GraphNode[]> {
   if (query.seedNodeIds?.length) {
-    const access = storage.informationAccessPredicate("node", 3);
+    const access = storage.graphInformationAccessPredicate("node", 3);
     return (await storage.query<GraphNodeRow>(
       `SELECT ${graphNodeColumns(storage, "node")} FROM ${storage.table("graph_nodes")} node WHERE id=ANY($1) AND ${access.sql} LIMIT $2`,
       [query.seedNodeIds, query.limitNodes ?? 800, ...access.params]
     )).map(rowToGraphNode);
   }
   if (query.evidenceIds?.length) {
-    const access = storage.informationAccessPredicate("node", 3);
+    const access = storage.graphInformationAccessPredicate("node", 3);
     const limit = query.limitNodes ?? 800;
     // Evidence spans carry the answer surface. A giant raw representation
     // cannot improve an evidence-addressed proof route, and transferring one
@@ -3608,29 +3948,45 @@ async function queryNodes(storage: PostgresStorageAdapter, query: GraphSliceQuer
      )
      SELECT *
      FROM evidence_candidates
-     ORDER BY alpha DESC, updated_at DESC
+     -- Proof-bearing nodes boosted, not alpha alone: figure
+     -- observations (alpha ~0.96) crowded propositions (~0.61) and
+     -- sometimes the chunk itself out of the 16-node evidence-bound
+     -- slice (66 associated nodes/span measured; 5/329 spans carried
+     -- zero propositions, chunk present in 97%). A +0.3 score bonus
+     -- for proposition/chunk nodes measured 10.32->11.70 propositions
+     -- per slice, chunk 0.97->1.00, zero-proposition spans 5->0.
+     ORDER BY alpha + CASE WHEN representation_json->>'schema'='scce.proposition_node.v1' OR representation_json ? 'chunkId' THEN 0.3 ELSE 0 END DESC, alpha DESC, updated_at DESC
      LIMIT $2`,
         [group, limit, ...access.params]
       ));
     const seen = new Map<string, GraphNodeRow>();
     for (const rows of rowsByGroup) for (const row of rows) if (!seen.has(row.id)) seen.set(row.id, row);
+    const proofBearingScore = (row: GraphNodeRow) => {
+      const representation = row.representation_json;
+      const proofBearing = Boolean(representation)
+        && typeof representation === "object" && !Array.isArray(representation)
+        && ((representation as Record<string, unknown>).schema === "scce.proposition_node.v1"
+          || "chunkId" in (representation as Record<string, unknown>));
+      return Number(row.alpha ?? 0) + (proofBearing ? 0.3 : 0);
+    };
     return [...seen.values()]
       .sort((left, right) =>
-        Number(right.alpha ?? 0) - Number(left.alpha ?? 0)
+        proofBearingScore(right) - proofBearingScore(left)
+        || Number(right.alpha ?? 0) - Number(left.alpha ?? 0)
         || new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
       .slice(0, limit)
       .map(rowToGraphNode);
   }
   const features = graphQueryFeatures(query);
   if (features.length) {
-    const access = storage.informationAccessPredicate("node", 3);
+    const access = storage.graphInformationAccessPredicate("node", 3);
     return (await storage.query<GraphNodeRow>(
       `SELECT ${graphNodeColumns(storage, "node")} FROM ${storage.table("graph_nodes")} node WHERE features && $1 AND ${access.sql} ORDER BY (SELECT COALESCE(SUM(1.0 / GREATEST(1, array_position($1::text[], feature))), 0) FROM unnest(features) feature WHERE feature=ANY($1)) DESC, alpha DESC, updated_at DESC LIMIT $2`,
       [features, query.limitNodes ?? 800, ...access.params]
     )).map(rowToGraphNode);
   }
   if (query.allowLatestFallback) {
-    const access = storage.informationAccessPredicate("node", 2);
+    const access = storage.graphInformationAccessPredicate("node", 2);
     // A warm-up asks for the highest-alpha nodes, and on a repo-ingested corpus those are code observations
     // carrying whole source files: measured 180KB average and 15MB maximum against a 641-byte corpus average,
     // so one warm-up dragged roughly 116MB across the connection mid-turn. A node too large to be worth caching
@@ -3689,8 +4045,46 @@ function referencedProfileFlagAvailable(store: { query<T>(sql: string, params?: 
   return referencedProfileFlagProbe;
 }
 
+/**
+ * Stored evidence features are anchor:* only (schema 47), so every query
+ * feature is translated into that namespace before it reaches SQL.
+ * Callers still speak sym/bi/tri (graph retrieval features, training
+ * node features): sym:x becomes the anchor symbols of x's units, and
+ * bi:/tri: become the anchor bigrams spanning their units -- the same
+ * adjacency the stored index recorded, split the way the index split it
+ * (anchorSymbolUnits), so "bi:moby-dick|whale" seeds on
+ * anchor:bi:moby|dick and anchor:bi:dick|whale. Admission thresholds are
+ * the former isEvidenceRetrievalFeature gates, unchanged: anchor:sym
+ * needs 3+ characters, sym: needs 4+, phrases always pass. Anything
+ * else (char:, section:, media:, ...) matched no stored posting and is
+ * dropped here instead of silently seeding nothing in SQL.
+ */
 function evidenceQueryFeatures(features: readonly string[]): string[] {
-  return uniquePostgresStrings(features.filter(isEvidenceRetrievalFeature)).slice(0, 512);
+  const translated: string[] = [];
+  for (const raw of features) {
+    const feature = raw.trim();
+    if (!feature) continue;
+    if (feature.startsWith("anchor:bi:")) { translated.push(feature); continue; }
+    if (feature.startsWith("anchor:sym:")) {
+      if ([...feature.slice("anchor:sym:".length)].length >= 3) translated.push(feature);
+      continue;
+    }
+    if (feature.startsWith("sym:")) {
+      const body = feature.slice(4);
+      if ([...body].length < 4) continue;
+      for (const unit of anchorSymbolUnits(body)) translated.push(`anchor:sym:${unit}`);
+      continue;
+    }
+    if (feature.startsWith("bi:") || feature.startsWith("tri:")) {
+      const units = feature.slice(feature.indexOf(":") + 1).split("|").flatMap(part => anchorSymbolUnits(part));
+      if (units.length >= 2) {
+        for (let index = 0; index < units.length - 1; index++) translated.push(`anchor:bi:${units[index]}|${units[index + 1]}`);
+      } else {
+        for (const unit of units) if ([...unit].length >= 3) translated.push(`anchor:sym:${unit}`);
+      }
+    }
+  }
+  return uniquePostgresStrings(translated).slice(0, 512);
 }
 
 function isGraphRetrievalFeature(feature: string): boolean {
@@ -3701,16 +4095,6 @@ function isGraphRetrievalFeature(feature: string): boolean {
   return false;
 }
 
-function isEvidenceRetrievalFeature(feature: string): boolean {
-  const cleanFeature = feature.trim();
-  if (!cleanFeature) return false;
-  if (cleanFeature.startsWith("anchor:bi:")) return true;
-  if (cleanFeature.startsWith("anchor:sym:")) return [...cleanFeature.slice("anchor:sym:".length)].length >= 3;
-  if (cleanFeature.startsWith("tri:") || cleanFeature.startsWith("bi:")) return true;
-  if (cleanFeature.startsWith("sym:")) return [...cleanFeature.slice(4)].length >= 4;
-  return false;
-}
-
 function uniquePostgresStrings(values: readonly string[]): string[] {
   return [...new Set(values.map(value => value.trim()).filter(Boolean))];
 }
@@ -3718,7 +4102,14 @@ function uniquePostgresStrings(values: readonly string[]): string[] {
 function createQuarantineStore(storage: PostgresStorageAdapter): QuarantineStore {
   return {
     async put(source) {
-      await storage.query(`INSERT INTO ${storage.table("quarantine_sources")} AS quarantine(id,source_id,source_version_id,uri,content_hash,media_type,fetched_at,trust_vector,permission_vector,license_hint,decision,decision_json) VALUES($1,$2,$3,$4,$5,$6,TO_TIMESTAMP($7/1000.0),$8::jsonb,$9::jsonb,$10,$11,$12::jsonb) ON CONFLICT(id) DO UPDATE SET decision=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision ELSE EXCLUDED.decision END, decision_json=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision_json ELSE EXCLUDED.decision_json END`, [source.id, source.sourceId, source.sourceVersionId, source.uri, source.contentHash, source.mediaType, source.fetchedAt, JSON.stringify(source.trustVector), JSON.stringify(source.permissionVector), source.licenseHint ?? null, source.decision, JSON.stringify(source.decisionJson ?? null)]);
+      // A decided row is only the re-quarantine guard; its trust/permission/
+      // decision payloads have no reader (listPending/get serve pending
+      // review) and cost ~360KB per 166 promoted slice rows. Slim on write.
+      const decided = source.decision !== "pending";
+      const decisionJson = decided && source.decisionJson && typeof source.decisionJson === "object" && !Array.isArray(source.decisionJson)
+        ? { disposition: (source.decisionJson as Record<string, JsonValue>).disposition ?? source.decision }
+        : source.decisionJson ?? null;
+      await storage.query(`INSERT INTO ${storage.table("quarantine_sources")} AS quarantine(id,source_id,source_version_id,uri,content_hash,media_type,fetched_at,trust_vector,permission_vector,license_hint,decision,decision_json) VALUES($1,$2,$3,$4,$5,$6,TO_TIMESTAMP($7/1000.0),$8::jsonb,$9::jsonb,$10,$11,$12::jsonb) ON CONFLICT(id) DO UPDATE SET decision=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision ELSE EXCLUDED.decision END, decision_json=CASE WHEN quarantine.decision <> 'pending' THEN quarantine.decision_json ELSE EXCLUDED.decision_json END, trust_vector=CASE WHEN EXCLUDED.decision <> 'pending' THEN '{}'::jsonb ELSE quarantine.trust_vector END, permission_vector=CASE WHEN EXCLUDED.decision <> 'pending' THEN '{}'::jsonb ELSE quarantine.permission_vector END`, [source.id, source.sourceId, source.sourceVersionId, source.uri, source.contentHash, source.mediaType, source.fetchedAt, JSON.stringify(decided ? {} : source.trustVector), JSON.stringify(decided ? {} : source.permissionVector), source.licenseHint ?? null, source.decision, JSON.stringify(decisionJson)]);
     },
     async get(id) {
       const rows = await storage.query<QuarantineRow>(`SELECT * FROM ${storage.table("quarantine_sources")} WHERE id=$1`, [id]);
@@ -3732,7 +4123,7 @@ function createQuarantineStore(storage: PostgresStorageAdapter): QuarantineStore
       return (await storage.query<QuarantineRow>(`SELECT * FROM ${storage.table("quarantine_sources")} WHERE ${where.join(" AND ")} ORDER BY fetched_at LIMIT $${params.length}`, params)).map(rowToQuarantine);
     },
     async markDecision(id, decision) {
-      await storage.query(`UPDATE ${storage.table("quarantine_sources")} SET decision=$2, decision_json=$3::jsonb WHERE id=$1`, [id, decision.decision, JSON.stringify(decision)]);
+      await storage.query(`UPDATE ${storage.table("quarantine_sources")} SET decision=$2, decision_json=$3::jsonb, trust_vector='{}'::jsonb, permission_vector='{}'::jsonb WHERE id=$1`, [id, decision.decision, JSON.stringify({ decision: decision.decision, decidedAt: decision.decidedAt, reason: decision.reason })]);
     }
   };
 }
@@ -3977,231 +4368,6 @@ function createPolicyEvolutionStore(storage: PostgresStorageAdapter): PolicyEvol
         params
       );
       return rows.map(rowToPolicyGenome);
-    }
-  };
-}
-
-interface SparseRankingModelRow {
-  model_id: string;
-  task_class: string;
-  feature_schema_id: string;
-  lifecycle: string;
-  state_json: JsonValue;
-  training_window_json: JsonValue;
-  examples_seen: string | number;
-  evaluation_json: JsonValue | null;
-  previous_active_model_id: string | null;
-  rollback_reason: string | null;
-  information_label: JsonValue;
-  created_at: Date;
-}
-
-function rowToSparseRankingCheckpoint(row: SparseRankingModelRow): SparseRankingCheckpoint {
-  return {
-    modelId: row.model_id,
-    taskClass: row.task_class,
-    featureSchemaId: row.feature_schema_id,
-    lifecycle: row.lifecycle as SparseRankingModelLifecycle,
-    state: row.state_json as never,
-    trainingWindow: row.training_window_json as never,
-    examplesSeen: Number(row.examples_seen),
-    evaluation: row.evaluation_json ?? undefined,
-    previousActiveModelId: row.previous_active_model_id ?? undefined,
-    rollbackReason: row.rollback_reason ?? undefined,
-    informationLabel: normalizeInformationLabel(row.information_label as never),
-    createdAt: row.created_at.getTime()
-  };
-}
-
-/**
- * Durable FTRL reranker model lifecycle store (Part A finding 9, stage 5).
- * `activate()` structurally enforces the held-out-evaluation-gate
- * requirement -- it refuses to move a model into the single active slot
- * for its (taskClass, featureSchemaId) unless that model's own stored row
- * already has lifecycle "approved". Nothing here decides *when* to approve
- * a model; that judgment belongs to a held-out evaluation pass (not yet
- * built -- see the handoff doc) that would call `putCheckpoint` with an
- * "approved" lifecycle once it is satisfied.
- */
-function createSparseRankingModelStore(storage: PostgresStorageAdapter): SparseRankingModelStore {
-  return {
-    async readActive(taskClass, featureSchemaId) {
-      const activeRows = await storage.query<{ model_id: string }>(
-        `SELECT model_id FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2`,
-        [taskClass, featureSchemaId]
-      );
-      const modelId = activeRows[0]?.model_id;
-      if (!modelId) return undefined;
-      const rows = await storage.query<SparseRankingModelRow>(
-        `SELECT * FROM ${storage.table("sparse_ranking_models")} WHERE model_id=$1`,
-        [modelId]
-      );
-      return rows[0] ? rowToSparseRankingCheckpoint(rows[0]) : undefined;
-    },
-    async putCheckpoint(checkpoint) {
-      await storage.query(
-        `INSERT INTO ${storage.table("sparse_ranking_models")}(model_id,task_class,feature_schema_id,lifecycle,state_json,training_window_json,examples_seen,evaluation_json,previous_active_model_id,rollback_reason,information_label,created_at)
-         VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8::jsonb,$9,$10,$11::jsonb,TO_TIMESTAMP($12/1000.0))
-         ON CONFLICT(model_id) DO UPDATE SET
-           lifecycle=EXCLUDED.lifecycle,
-           state_json=EXCLUDED.state_json,
-           training_window_json=EXCLUDED.training_window_json,
-           examples_seen=EXCLUDED.examples_seen,
-           evaluation_json=EXCLUDED.evaluation_json,
-           previous_active_model_id=EXCLUDED.previous_active_model_id,
-           rollback_reason=EXCLUDED.rollback_reason`,
-        [
-          checkpoint.modelId,
-          checkpoint.taskClass,
-          checkpoint.featureSchemaId,
-          checkpoint.lifecycle,
-          JSON.stringify(checkpoint.state),
-          JSON.stringify(checkpoint.trainingWindow),
-          checkpoint.examplesSeen,
-          checkpoint.evaluation === undefined ? null : JSON.stringify(checkpoint.evaluation),
-          checkpoint.previousActiveModelId ?? null,
-          checkpoint.rollbackReason ?? null,
-          JSON.stringify(checkpoint.informationLabel),
-          checkpoint.createdAt
-        ]
-      );
-    },
-    async activate(input) {
-      await storage.transaction(async () => {
-        const targetRows = await storage.query<SparseRankingModelRow>(
-          `SELECT * FROM ${storage.table("sparse_ranking_models")} WHERE model_id=$1 FOR UPDATE`,
-          [input.modelId]
-        );
-        const target = targetRows[0];
-        if (!target) throw new Error(`sparse ranking model not found: ${input.modelId}`);
-        if (target.lifecycle !== "approved") {
-          throw new Error(`sparse ranking model ${input.modelId} cannot activate from lifecycle "${target.lifecycle}" -- only "approved" models may activate`);
-        }
-        if (target.task_class !== input.taskClass || target.feature_schema_id !== input.featureSchemaId) {
-          throw new Error(`sparse ranking model ${input.modelId} does not match the requested task/feature-schema class`);
-        }
-        const currentRows = await storage.query<{ model_id: string }>(
-          `SELECT model_id FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2 FOR UPDATE`,
-          [input.taskClass, input.featureSchemaId]
-        );
-        const currentModelId = currentRows[0]?.model_id;
-        if (input.expectedCurrentModelId !== undefined && (currentModelId ?? null) !== (input.expectedCurrentModelId ?? null)) {
-          throw new Error(`sparse ranking active model conflict: expected ${input.expectedCurrentModelId ?? "none"}, found ${currentModelId ?? "none"}`);
-        }
-        if (currentModelId && currentModelId !== input.modelId) {
-          await storage.query(
-            `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='approved' WHERE model_id=$1 AND lifecycle='active'`,
-            [currentModelId]
-          );
-        }
-        await storage.query(
-          `INSERT INTO ${storage.table("sparse_ranking_active_model")}(task_class,feature_schema_id,model_id,activated_at)
-           VALUES($1,$2,$3,NOW())
-           ON CONFLICT(task_class,feature_schema_id) DO UPDATE SET model_id=EXCLUDED.model_id, activated_at=EXCLUDED.activated_at`,
-          [input.taskClass, input.featureSchemaId, input.modelId]
-        );
-        await storage.query(
-          `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='active' WHERE model_id=$1`,
-          [input.modelId]
-        );
-      });
-    },
-    async rollback(input) {
-      await storage.transaction(async () => {
-        const currentRows = await storage.query<{ model_id: string }>(
-          `SELECT model_id FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2 FOR UPDATE`,
-          [input.taskClass, input.featureSchemaId]
-        );
-        const currentModelId = currentRows[0]?.model_id;
-        if (!currentModelId) throw new Error(`no active sparse ranking model to roll back for ${input.taskClass}/${input.featureSchemaId}`);
-        const currentModelRows = await storage.query<SparseRankingModelRow>(
-          `SELECT * FROM ${storage.table("sparse_ranking_models")} WHERE model_id=$1 FOR UPDATE`,
-          [currentModelId]
-        );
-        const previousActiveModelId = currentModelRows[0]?.previous_active_model_id ?? undefined;
-        await storage.query(
-          `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='rolled_back', rollback_reason=$2 WHERE model_id=$1`,
-          [currentModelId, input.reason]
-        );
-        if (previousActiveModelId) {
-          await storage.query(
-            `UPDATE ${storage.table("sparse_ranking_models")} SET lifecycle='active' WHERE model_id=$1`,
-            [previousActiveModelId]
-          );
-          await storage.query(
-            `INSERT INTO ${storage.table("sparse_ranking_active_model")}(task_class,feature_schema_id,model_id,activated_at)
-             VALUES($1,$2,$3,NOW())
-             ON CONFLICT(task_class,feature_schema_id) DO UPDATE SET model_id=EXCLUDED.model_id, activated_at=EXCLUDED.activated_at`,
-            [input.taskClass, input.featureSchemaId, previousActiveModelId]
-          );
-        } else {
-          await storage.query(
-            `DELETE FROM ${storage.table("sparse_ranking_active_model")} WHERE task_class=$1 AND feature_schema_id=$2`,
-            [input.taskClass, input.featureSchemaId]
-          );
-        }
-      });
-    }
-  };
-}
-
-interface SparseRankingComparisonRow {
-  id: string;
-  task_class: string;
-  feature_schema_id: string;
-  recorded_at: Date;
-  candidates_json: JsonValue;
-  preferred_index: number;
-  weight: number;
-  source: string;
-  information_label: JsonValue;
-}
-
-function rowToSparseRankingComparisonExample(row: SparseRankingComparisonRow): SparseRankingComparisonExample {
-  return {
-    id: row.id,
-    taskClass: row.task_class,
-    featureSchemaId: row.feature_schema_id,
-    recordedAt: row.recorded_at.getTime(),
-    candidates: row.candidates_json as never,
-    preferredIndex: row.preferred_index,
-    weight: row.weight,
-    source: row.source as PairwiseLabelSource,
-    informationLabel: normalizeInformationLabel(row.information_label as never)
-  };
-}
-
-function createSparseRankingComparisonLogStore(storage: PostgresStorageAdapter): SparseRankingComparisonLogStore {
-  return {
-    async append(example) {
-      await storage.query(
-        `INSERT INTO ${storage.table("sparse_ranking_comparisons")}(id,task_class,feature_schema_id,recorded_at,candidates_json,preferred_index,weight,source,information_label)
-         VALUES($1,$2,$3,TO_TIMESTAMP($4/1000.0),$5::jsonb,$6,$7,$8,$9::jsonb)
-         ON CONFLICT(id) DO NOTHING`,
-        [
-          example.id,
-          example.taskClass,
-          example.featureSchemaId,
-          example.recordedAt,
-          JSON.stringify(example.candidates),
-          example.preferredIndex,
-          example.weight,
-          example.source,
-          JSON.stringify(example.informationLabel)
-        ]
-      );
-    },
-    async listRecent(input) {
-      const rows = await storage.query<SparseRankingComparisonRow>(
-        `SELECT * FROM (
-           SELECT * FROM ${storage.table("sparse_ranking_comparisons")}
-           WHERE task_class=$1 AND feature_schema_id=$2
-           ORDER BY recorded_at DESC
-           LIMIT $3
-         ) recent ORDER BY recorded_at ASC`,
-        [input.taskClass, input.featureSchemaId, input.limit]
-      );
-      return rows.map(rowToSparseRankingComparisonExample);
     }
   };
 }
@@ -4603,9 +4769,9 @@ function createLanguageIdentityStore(storage: PostgresStorageAdapter): LanguageI
     async profileAssignments() {
       const params: unknown[] = [];
       const profileAccess = storage.informationAccessPredicate("lp", params.length + 1); params.push(...profileAccess.params);
-      const versionAccess = storage.informationAccessPredicate("sv", params.length + 1); params.push(...versionAccess.params);
-      const newerAccess = storage.informationAccessPredicate("newer_version", params.length + 1); params.push(...newerAccess.params);
-      const evidenceAccess = storage.informationAccessPredicate("newer_evidence", params.length + 1); params.push(...evidenceAccess.params);
+      const versionAccess = storage.internedInformationAccessPredicate("sv", params.length + 1); params.push(...versionAccess.params);
+      const newerAccess = storage.internedInformationAccessPredicate("newer_version", params.length + 1); params.push(...newerAccess.params);
+      const evidenceAccess = storage.internedInformationAccessPredicate("newer_evidence", params.length + 1); params.push(...evidenceAccess.params);
       const pooledOwnerSql = pooledProfileOwnershipSql(storage, params, "lp.id", "lp.source_version_id", "(lp.profile_json->'pooledSourceBinding')");
       const rows = await storage.query<{ id: string; source_version_id: string; language_id: string | null }>(
         `SELECT lp.id,lp.source_version_id,lp.language_id FROM ${storage.table("language_profiles")} lp
@@ -4646,9 +4812,9 @@ function createLanguageIdentityStore(storage: PostgresStorageAdapter): LanguageI
     async listProfileSignatures(query) {
       const params: unknown[] = [query.afterId ?? "", Math.max(1, Math.min(10000, Math.floor(query.limit)))];
       const profileAccess = storage.informationAccessPredicate("src", params.length + 1); params.push(...profileAccess.params);
-      const versionAccess = storage.informationAccessPredicate("sv", params.length + 1); params.push(...versionAccess.params);
-      const newerAccess = storage.informationAccessPredicate("newer_version", params.length + 1); params.push(...newerAccess.params);
-      const evidenceAccess = storage.informationAccessPredicate("newer_evidence", params.length + 1); params.push(...evidenceAccess.params);
+      const versionAccess = storage.internedInformationAccessPredicate("sv", params.length + 1); params.push(...versionAccess.params);
+      const newerAccess = storage.internedInformationAccessPredicate("newer_version", params.length + 1); params.push(...newerAccess.params);
+      const evidenceAccess = storage.internedInformationAccessPredicate("newer_evidence", params.length + 1); params.push(...evidenceAccess.params);
       const preferredProfileAccess = storage.informationAccessPredicate("preferred_full", params.length + 1); params.push(...preferredProfileAccess.params);
       // Trained shard profiles and page signatures are one discovery population. Unioned rather than replaced:
       // a brain ingested before page signatures existed still has only shard profiles, and must still discover.
@@ -4671,11 +4837,11 @@ function createLanguageIdentityStore(storage: PostgresStorageAdapter): LanguageI
          JOIN ${storage.table("source_versions")} sv ON sv.id = src.source_version_id
          LEFT JOIN ${storage.table("sources")} s ON s.id = sv.source_id
          LEFT JOIN LATERAL (
-           SELECT m.model_json->>'sourceSystem' AS source_system
+           SELECT m.source_system
            FROM ${storage.table("ngram_models")} m
            WHERE (s.namespace IS NULL OR s.namespace NOT LIKE 'corpus:%')
-             AND m.model_json->>'profileId' = src.id
-             AND NULLIF(m.model_json->>'sourceSystem', '') IS NOT NULL
+             AND m.profile_id = src.id
+             AND NULLIF(m.source_system, '') IS NOT NULL
            ORDER BY m.updated_at DESC, m.id
            LIMIT 1
          ) ngram_source ON TRUE
@@ -4870,9 +5036,9 @@ function createModelStore(storage: PostgresStorageAdapter): ModelStore {
             : `AND (
                EXISTS (SELECT 1 FROM ${storage.table("language_units")} u WHERE u.profile_id=lp.id OFFSET 0)
                OR EXISTS (SELECT 1 FROM ${storage.table("language_patterns")} p WHERE p.profile_id=lp.id AND p.pattern_kind<>'source_compilation' OFFSET 0)
-               OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.model_json->>'profileId'=lp.id OFFSET 0)
+               OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.profile_id=lp.id OFFSET 0)
                OR ${observationReferencedProfileFilterSql(storage)}
-               OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.frame_json->>'profileId'=lp.id OFFSET 0)
+               OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.profile_id=lp.id OFFSET 0)
              )`
           : "";
         const access = storage.informationAccessPredicate("lp", 3);
@@ -4918,9 +5084,9 @@ function createModelStore(storage: PostgresStorageAdapter): ModelStore {
             : `AND (
                EXISTS (SELECT 1 FROM ${storage.table("language_units")} u WHERE u.profile_id=lp.id OFFSET 0)
                OR EXISTS (SELECT 1 FROM ${storage.table("language_patterns")} p WHERE p.profile_id=lp.id AND p.pattern_kind<>'source_compilation' OFFSET 0)
-               OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.model_json->>'profileId'=lp.id OFFSET 0)
+               OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.profile_id=lp.id OFFSET 0)
                OR ${observationReferencedProfileFilterSql(storage)}
-               OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.frame_json->>'profileId'=lp.id OFFSET 0)
+               OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.profile_id=lp.id OFFSET 0)
              )`
           : "";
         const access = storage.informationAccessPredicate("lp", 3);
@@ -4958,9 +5124,9 @@ function createModelStore(storage: PostgresStorageAdapter): ModelStore {
             : `AND (
                EXISTS (SELECT 1 FROM ${storage.table("language_units")} u WHERE u.profile_id=lp.id OFFSET 0)
                OR EXISTS (SELECT 1 FROM ${storage.table("language_patterns")} p WHERE p.profile_id=lp.id AND p.pattern_kind<>'source_compilation' OFFSET 0)
-               OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.model_json->>'profileId'=lp.id OFFSET 0)
+               OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.profile_id=lp.id OFFSET 0)
                OR ${observationReferencedProfileFilterSql(storage)}
-               OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.frame_json->>'profileId'=lp.id OFFSET 0)
+               OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.profile_id=lp.id OFFSET 0)
              )`
           : "";
         const access = storage.informationAccessPredicate("lp", 3);
@@ -4989,9 +5155,9 @@ function createModelStore(storage: PostgresStorageAdapter): ModelStore {
            WHERE (
                 EXISTS (SELECT 1 FROM ${storage.table("language_units")} u WHERE u.profile_id=lp.id OFFSET 0)
              OR EXISTS (SELECT 1 FROM ${storage.table("language_patterns")} p WHERE p.profile_id=lp.id AND p.pattern_kind<>'source_compilation' OFFSET 0)
-             OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.model_json->>'profileId'=lp.id OFFSET 0)
+             OR EXISTS (SELECT 1 FROM ${storage.table("ngram_models")} m WHERE m.profile_id=lp.id OFFSET 0)
              OR ${observationReferencedProfileFilterSql(storage)}
-             OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.frame_json->>'profileId'=lp.id OFFSET 0)
+             OR EXISTS (SELECT 1 FROM ${storage.table("semantic_frames")} f WHERE f.profile_id=lp.id OFFSET 0)
            )
              AND ${access.sql} AND ${pooledSql}
            ORDER BY lp.created_at DESC, lp.id ASC
@@ -5148,11 +5314,6 @@ async function putLanguageProfilesBatch(storage: PostgresStorageAdapter, profile
   });
 }
 
-function isEvidenceAnchorFeature(feature: string): boolean {
-  const cleanFeature = feature.trim();
-  return cleanFeature.startsWith("anchor:bi:") || cleanFeature.startsWith("anchor:sym:");
-}
-
 function sourceOwnedLanguageAliasRows(profiles: readonly LanguageProfile[]): Array<{
   alias_key: string;
   alias_surface: string;
@@ -5277,6 +5438,56 @@ function batchRowId(row: unknown): string {
   return String((row as { id?: unknown })?.id ?? "(no id)");
 }
 
+interface BatchMergeSource {
+  /** Relation expression aliased as r: temp table (COPY) or jsonb_to_recordset. */
+  source: string;
+  /** Subquery yielding the batch's ids, for prior-row CTEs. */
+  ids: string;
+  params: unknown[];
+  /** Set on the COPY path; undefined on the jsonb path. */
+  tempTable?: string;
+  /** Set on the jsonb path; undefined on the COPY path. */
+  payloadChunk?: string;
+}
+
+/**
+ * Run a batch merge once per staged source (item 11): at/above the COPY
+ * threshold the payload is COPYed into a transaction-local temp table and
+ * merged once; below it, the existing serialized-jsonb chunks merge as
+ * before. Merge SQL is identical except for the source relation.
+ */
+async function forEachBatchMergeSource(
+  storage: PostgresStorageAdapter,
+  spec: { tempTable: string; columns: readonly CopyColumn[]; payload: readonly Record<string, unknown>[] },
+  run: (source: BatchMergeSource) => Promise<void>
+): Promise<void> {
+  if (copyBatchEnabled(spec.payload.length)) {
+    await copyRowsToTempTable(storage.activeTransactionClient(), {
+      tempTable: spec.tempTable,
+      columns: spec.columns,
+      rows: spec.payload.map(row => spec.columns.map(column =>
+        column.type === "jsonb" ? copyJsonValue(row[column.name])
+          : row[column.name] as string | number | boolean | null | undefined))
+    });
+    await run({
+      source: `pg_temp.${spec.tempTable} AS r`,
+      ids: `SELECT id FROM pg_temp.${spec.tempTable}`,
+      params: [],
+      tempTable: spec.tempTable
+    });
+    return;
+  }
+  const definitions = spec.columns.map(column => `${column.name} ${column.type}`).join(", ");
+  for (const payloadChunk of serializedJsonRowBatches(spec.payload, batchRowId)) {
+    await run({
+      source: `jsonb_to_recordset($1::jsonb) AS r(${definitions})`,
+      ids: `SELECT value->>'id' FROM jsonb_array_elements($1::jsonb) AS input(value)`,
+      params: [payloadChunk],
+      payloadChunk
+    });
+  }
+}
+
 function* serializedNgramObservationBatches(observations: readonly NgramObservation[]): Generator<string> {
   let rows: string[] = [];
   let payloadBytes = 2;
@@ -5384,7 +5595,8 @@ async function currentLanguagePatternCompilations(storage: PostgresStorageAdapte
   if (query?.sourceSystem) { params.push(query.sourceSystem); where.push(`model.source_system=$${params.length}`); }
   if (query?.sourceSystems) { params.push([...new Set(query.sourceSystems)]); where.push(`model.source_system=ANY($${params.length}::text[])`); }
   if (query?.languageId) { params.push(query.languageId); where.push(`(profile.language_id=$${params.length} OR profile.language_id IS NULL)`); }
-  for (const alias of ["model", "profile", "version"]) appendInformationAccess(storage, alias, params, where);
+  for (const alias of ["model", "profile"]) appendInformationAccess(storage, alias, params, where);
+  appendInternedInformationAccess(storage, "version", params, where);
   const receiptAccess = storage.informationAccessPredicate("receipt", params.length + 1);
   params.push(...receiptAccess.params);
   let artifactReceipts = `${storage.table("language_patterns")} receipt`;
@@ -5404,7 +5616,8 @@ async function currentLanguagePatternCompilations(storage: PostgresStorageAdapte
   if (query?.sourceSystem) { params.push(query.sourceSystem); artifactWhere.push(`receipt.source_system=$${params.length}`); }
   if (query?.sourceSystems) { params.push([...new Set(query.sourceSystems)]); artifactWhere.push(`receipt.source_system=ANY($${params.length}::text[])`); }
   if (query?.languageId) { params.push(query.languageId); artifactWhere.push(`(profile.language_id=$${params.length} OR profile.language_id IS NULL)`); }
-  for (const alias of ["receipt", "profile", "version"]) appendInformationAccess(storage, alias, params, artifactWhere);
+  for (const alias of ["receipt", "profile"]) appendInformationAccess(storage, alias, params, artifactWhere);
+  appendInternedInformationAccess(storage, "version", params, artifactWhere);
   artifactWhere.push(profileSourceOwnershipSql(storage, params, "profile"));
   const rows = await storage.query<CurrentCompilationHeaderRow>(
     `SELECT model.id,model.stream_id,model.profile_id,model.source_system,version.source_id,version.id AS source_version_id,version.content_hash,
@@ -5600,6 +5813,7 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
       return revision;
     },
     async putNgramObservation(observation) {
+      if (ngramObservationsSkipped()) return;
       await storage.transaction(async () => {
         const labels = await joinDurableRecordLabels(
           storage,
@@ -5624,7 +5838,9 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
       });
     },
     async putNgramObservationsBatch(observations) {
-      if (!observations.length) return;
+      // Item 6 default: skip the observation copy; model replay + continuation
+      // projections remain. No opt-out.
+      if (!observations.length || ngramObservationsSkipped()) return;
       await storage.transaction(async () => {
         const labels = await joinDurableRecordLabels(
           storage,
@@ -5876,7 +6092,7 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
         if (sourceDependent || projection.patternSchema === REQUEST_COMMUNICATIVE_ACT_PATTERN_SCHEMA) {
           const params: unknown[] = [projection.profileId, projection.sourceVersionId, projection.sourceId];
           const profileAccess = storage.informationAccessPredicate("owner_profile", params.length + 1); params.push(...profileAccess.params);
-          const versionAccess = storage.informationAccessPredicate("owner_version", params.length + 1); params.push(...versionAccess.params);
+          const versionAccess = storage.internedInformationAccessPredicate("owner_version", params.length + 1); params.push(...versionAccess.params);
           const owner = await storage.query<{ source_owner_valid: boolean }>(`SELECT TRUE AS source_owner_valid
             FROM ${storage.table("language_profiles")} owner_profile JOIN ${storage.table("source_versions")} owner_version ON owner_version.id=owner_profile.source_version_id
             WHERE owner_profile.id=$1 AND owner_version.id=$2 AND owner_version.source_id=$3 AND ${profileAccess.sql} AND ${versionAccess.sql}`, params);
@@ -5885,9 +6101,9 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
         if (projectContract) {
           const versionIds = [...new Set(dependencies!.flatMap(dependency => [dependency.sourceVersionId, dependency.originalSourceVersionId!]))].sort();
           const evidenceIds = [...dependencyEvidenceIds].sort();
-          const versionAccess = storage.informationAccessPredicate("locked_version", 2);
+          const versionAccess = storage.internedInformationAccessPredicate("locked_version", 2);
           await storage.query(`SELECT locked_version.id FROM ${storage.table("source_versions")} locked_version WHERE locked_version.id=ANY($1::text[]) AND ${versionAccess.sql} ORDER BY locked_version.id FOR SHARE`, [versionIds,...versionAccess.params]);
-          const evidenceAccess = storage.informationAccessPredicate("locked_evidence", 2);
+          const evidenceAccess = storage.internedInformationAccessPredicate("locked_evidence", 2);
           await storage.query(`SELECT locked_evidence.id FROM ${storage.table("evidence_spans")} locked_evidence WHERE locked_evidence.id=ANY($1::text[]) AND ${evidenceAccess.sql} ORDER BY locked_evidence.id FOR SHARE`, [evidenceIds,...evidenceAccess.params]);
           await storage.query(`SELECT id FROM ${storage.table("ingestion_checkpoints")} WHERE id=ANY($1::text[]) ORDER BY id FOR SHARE`, [[projection.sourceContractRoot!.checkpointId,projection.sourceContractRoot!.snapshotCheckpointId].sort()]);
           await storage.query(`SELECT id FROM ${storage.table("language_profiles")} WHERE id=$1 FOR SHARE`, [projection.profileId]);
@@ -5993,7 +6209,7 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
     async listSourceCompilationArtifactIds(query) {
       const family = query.family === "units" ? { table: LANGUAGE_UNIT_VALUES_RELATION, json: "metadata_json", profile: "artifact.profile_id" }
         : query.family === "patterns" ? { table: "language_patterns", json: "pattern_json", profile: "artifact.profile_id" }
-        : { table: "semantic_frames", json: "frame_json", profile: "artifact.frame_json->>'profileId'" };
+        : { table: "semantic_frames", json: "frame_json", profile: "artifact.profile_id" };
       const params: unknown[] = [query.compilationId, query.profileId];
       const where = [`artifact.${family.json}->>'sourceCompilationId'=$1`, `${family.profile}=$2`];
       if (query.afterId !== undefined) { params.push(query.afterId); where.push(`artifact.id COLLATE "C">$${params.length} COLLATE "C"`); }
@@ -6590,22 +6806,22 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
         const lexical = lexicalPatternRecipe(patternSchema) !== undefined;
         const computation = patternSchema === SOURCE_COMPUTATION_CONSTRUCTION_SCHEMA || requestEdit || lexical;
         const induced = INDUCED_LANGUAGE_MEMORY_PATTERN_SCHEMAS.includes(patternSchema);
-        const actAccess = ownedAct ? storage.informationAccessPredicate("owned_evidence", params.length + 1) : undefined;
+        const actAccess = ownedAct ? storage.internedInformationAccessPredicate("owned_evidence", params.length + 1) : undefined;
         if (actAccess) params.push(...actAccess.params);
         const actProfileAccess = ownedAct ? storage.informationAccessPredicate("projection_profile", params.length + 1) : undefined;
         if (actProfileAccess) params.push(...actProfileAccess.params);
-        const actVersionAccess = ownedAct ? storage.informationAccessPredicate("projection_version", params.length + 1) : undefined;
+        const actVersionAccess = ownedAct ? storage.internedInformationAccessPredicate("projection_version", params.length + 1) : undefined;
         if (actVersionAccess) params.push(...actVersionAccess.params);
-        const newerActVersionAccess = ownedAct ? storage.informationAccessPredicate("newer_act_version", params.length + 1) : undefined;
+        const newerActVersionAccess = ownedAct ? storage.internedInformationAccessPredicate("newer_act_version", params.length + 1) : undefined;
         if (newerActVersionAccess) params.push(...newerActVersionAccess.params);
-        const newerActEvidenceAccess = ownedAct ? storage.informationAccessPredicate("newer_act_evidence", params.length + 1) : undefined;
+        const newerActEvidenceAccess = ownedAct ? storage.internedInformationAccessPredicate("newer_act_evidence", params.length + 1) : undefined;
         if (newerActEvidenceAccess) params.push(...newerActEvidenceAccess.params);
         const projectionSet = `active_projection_ids_${projectionSets.length}`;
         const conversationalGuard = patternSchema === LANGUAGE_CONSTRUCTION_PATTERN_SCHEMA ? conversationalProjectionEligibilitySql(storage, params) : undefined;
         // Lexical entries have independent witnesses, checked below for the complete selected scope.
         // Pooled models and the inventory getter/publisher retain whole-dependency evidence admission.
         const computationGuard = computation ? conversationalProjectionEligibilitySql(storage, params, lexical, lexical ? "selected" : "all") : undefined;
-        const selectedEvidenceAccess = lexical ? storage.informationAccessPredicate("selected_evidence", params.length + 1) : undefined;
+        const selectedEvidenceAccess = lexical ? storage.internedInformationAccessPredicate("selected_evidence", params.length + 1) : undefined;
         if (selectedEvidenceAccess) params.push(...selectedEvidenceAccess.params);
         const projectGuard = patternSchema === "scce.source_owned_test_contract.v1" ? projectContractDependencyEligibilitySql(storage, params) : undefined;
         // This materialized lexical header identity is query-local; persisted projection keys stay unchanged.
@@ -7026,7 +7242,7 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
       const where: string[] = [];
       const projectedView = query.view === "request_seed" || query.view === "prediction_scoring";
       const normalizedRequestSurface = query.requestSurface === undefined ? undefined : normalizePriorKey(query.requestSurface);
-      if (query.sourceSystem) { params.push(query.sourceSystem); where.push(`frame.frame_json->>'sourceSystem'=$${params.length}`); }
+      if (query.sourceSystem) { params.push(query.sourceSystem); where.push(`frame.source_system=$${params.length}`); }
       if (query.surface) {
         params.push(query.surface); where.push(`frame.frame_json->>'surface'=$${params.length}`);
         params.push(semanticFrameSurfaceHash(query.surface));
@@ -7045,7 +7261,7 @@ function createLanguageMemoryStore(storage: PostgresStorageAdapter): LanguageMem
       if (query.profileIds) {
         if (!query.profileIds.length) return [];
         params.push([...query.profileIds]);
-        where.push(`frame.frame_json->>'profileId'=ANY($${params.length}::text[])`);
+        where.push(`frame.profile_id=ANY($${params.length}::text[])`);
       }
       appendInformationAccess(storage, "frame", params, where, "bounded_by_order_and_limit");
       params.push(query.limit ?? 500);
@@ -7160,26 +7376,26 @@ async function putNgramModelsBatch(storage: PostgresStorageAdapter, models: read
       updated_at_ms: model.updatedAt,
       information_label: labels.get(model.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_ngram_models",
+      columns: [
+        { name: "id", type: "text" }, { name: "stream_id", type: "text" }, { name: "language_hint", type: "text" },
+        { name: "max_order", type: "integer" }, { name: "discount", type: "double precision" },
+        { name: "model_json", type: "jsonb" }, { name: "updated_at_ms", type: "double precision" },
+        { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table("ngram_models")} AS n(id,stream_id,language_hint,max_order,discount,model_json,updated_at,information_label)
      SELECT r.id, r.stream_id, r.language_hint, r.max_order, r.discount, r.model_json, TO_TIMESTAMP(r.updated_at_ms/1000.0), r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       stream_id text,
-       language_hint text,
-       max_order integer,
-       discount double precision,
-       model_json jsonb,
-       updated_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET discount=EXCLUDED.discount, model_json=EXCLUDED.model_json, updated_at=EXCLUDED.updated_at, information_label=EXCLUDED.information_label
      WHERE n.discount IS DISTINCT FROM EXCLUDED.discount OR n.model_json IS DISTINCT FROM EXCLUDED.model_json
        OR n.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
     const projectionPayload = models.map((model, index) => ({
       model_id: model.id,
       profile_id: String(objectRecord(model.modelJson)?.profileId ?? ""),
@@ -7188,20 +7404,28 @@ async function putNgramModelsBatch(storage: PostgresStorageAdapter, models: read
       information_label: labels.get(model.id)!
     }));
     if (projectionPayload.some(row => !row.profile_id)) throw new Error("ngram continuation projection requires an owned profile");
-    for (const payloadChunk of serializedJsonRowBatches(projectionPayload, row => row.model_id)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_ngram_continuations",
+      columns: [
+        { name: "model_id", type: "text" }, { name: "profile_id", type: "text" },
+        { name: "continuation_counts", type: "jsonb" }, { name: "updated_at_ms", type: "double precision" },
+        { name: "information_label", type: "jsonb" }
+      ],
+      payload: projectionPayload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table(NGRAM_MODEL_CONTINUATION_RELATION)} AS projection(model_id,profile_id,continuation_counts,model_updated_at,information_label)
-         SELECT row.model_id,row.profile_id,row.continuation_counts,TO_TIMESTAMP(row.updated_at_ms/1000.0),row.information_label
-         FROM jsonb_to_recordset($1::jsonb) AS row(model_id text,profile_id text,continuation_counts jsonb,updated_at_ms double precision,information_label jsonb)
+         SELECT r.model_id,r.profile_id,r.continuation_counts,TO_TIMESTAMP(r.updated_at_ms/1000.0),r.information_label
+         FROM ${source}
          ON CONFLICT(model_id) DO UPDATE SET profile_id=EXCLUDED.profile_id,continuation_counts=EXCLUDED.continuation_counts,
            model_updated_at=EXCLUDED.model_updated_at,information_label=EXCLUDED.information_label
          WHERE projection.profile_id IS DISTINCT FROM EXCLUDED.profile_id
            OR projection.continuation_counts IS DISTINCT FROM EXCLUDED.continuation_counts
            OR projection.model_updated_at IS DISTINCT FROM EXCLUDED.model_updated_at
            OR projection.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
   });
 }
 
@@ -7225,7 +7449,17 @@ async function putLanguageUnitsBatch(storage: PostgresStorageAdapter, units: rea
       metadata_json: encoded[index],
       information_label: labels.get(unit.id)!
     }));
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_language_units",
+      columns: [
+        { name: "id", type: "text" }, { name: "profile_id", type: "text" }, { name: "source_version_id", type: "text" },
+        { name: "script", type: "text" }, { name: "unit_kind", type: "text" }, { name: "unit_text", type: "text" },
+        { name: "features_json", type: "jsonb" }, { name: "competence_vector_json", type: "jsonb" },
+        { name: "alpha", type: "double precision" }, { name: "evidence_ids_json", type: "jsonb" },
+        { name: "metadata_json", type: "jsonb" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `WITH input AS MATERIALIZED (
        SELECT r.id,r.profile_id,r.source_version_id,r.script,r.unit_kind,r.unit_text,
@@ -7234,11 +7468,7 @@ async function putLanguageUnitsBatch(storage: PostgresStorageAdapter, units: rea
          r.alpha,
          (SELECT COALESCE(array_agg(v.value ORDER BY v.ordinality),ARRAY[]::text[]) FROM jsonb_array_elements_text(r.evidence_ids_json) WITH ORDINALITY AS v(value,ordinality)) AS incoming_evidence_ids,
          r.metadata_json,r.information_label
-       FROM jsonb_to_recordset($1::jsonb) AS r(
-         id text,profile_id text,source_version_id text,script text,unit_kind text,unit_text text,
-         features_json jsonb,competence_vector_json jsonb,alpha double precision,evidence_ids_json jsonb,
-         metadata_json jsonb,information_label jsonb
-       )
+       FROM ${source}
      ), resolved AS MATERIALIZED (
        SELECT input.*,
          CASE WHEN unit.id IS NULL THEN input.incoming_evidence_ids
@@ -7289,9 +7519,9 @@ async function putLanguageUnitsBatch(storage: PostgresStorageAdapter, units: rea
        OR unit.evidence_set_id IS DISTINCT FROM EXCLUDED.evidence_set_id
        OR unit.metadata_json IS DISTINCT FROM EXCLUDED.metadata_json
        OR unit.information_label_id IS DISTINCT FROM EXCLUDED.information_label_id`,
-        [payloadChunk]
+        params
       );
-    }
+    });
   });
 }
 
@@ -7301,6 +7531,9 @@ async function putLanguagePatternsBatch(
   reusePatternRowsFromCurrentTransaction = false
 ): Promise<void> {
   if (!patterns.length) return;
+  // Aggregate dedupe (item 3, safe form): one row per pattern id per batch,
+  // last wins -- duplicates also trip Postgres' ON CONFLICT same-row rule.
+  patterns = [...new Map(patterns.map(pattern => [pattern.id, pattern])).values()];
   await storage.transaction(async () => {
     // Coupled induced-language publication presents every component on its first
     // projection, then publishes one schema-specific ledger at a time with the
@@ -7337,7 +7570,16 @@ async function putLanguagePatternsBatch(
       updated_at_ms: pattern.updatedAt,
       information_label: labels.get(pattern.id)!
     });
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_language_patterns",
+      columns: [
+        { name: "id", type: "text" }, { name: "profile_id", type: "text" }, { name: "pattern_kind", type: "text" },
+        { name: "support", type: "double precision" }, { name: "entropy", type: "double precision" },
+        { name: "pattern_json", type: "jsonb" }, { name: "evidence_ids_json", type: "jsonb" },
+        { name: "updated_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table("language_patterns")} AS lp(id,profile_id,pattern_kind,support,entropy,pattern_json,evidence_ids,updated_at,information_label)
      SELECT
@@ -7350,24 +7592,14 @@ async function putLanguagePatternsBatch(
        (SELECT COALESCE(array_agg(v.value), ARRAY[]::text[]) FROM jsonb_array_elements_text(r.evidence_ids_json) AS v(value)),
        TO_TIMESTAMP(r.updated_at_ms/1000.0),
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       profile_id text,
-       pattern_kind text,
-       support double precision,
-       entropy double precision,
-       pattern_json jsonb,
-       evidence_ids_json jsonb,
-       updated_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET support=GREATEST(lp.support,EXCLUDED.support), entropy=EXCLUDED.entropy, pattern_json=jsonb_strip_nulls(jsonb_build_object('sourceCompilationId',lp.pattern_json->'sourceCompilationId')) || EXCLUDED.pattern_json, evidence_ids=(SELECT ARRAY(SELECT DISTINCT unnest(lp.evidence_ids || EXCLUDED.evidence_ids))), updated_at=EXCLUDED.updated_at, information_label=EXCLUDED.information_label
      WHERE lp.support IS DISTINCT FROM GREATEST(lp.support,EXCLUDED.support) OR lp.entropy IS DISTINCT FROM EXCLUDED.entropy
        OR lp.pattern_json IS DISTINCT FROM (jsonb_strip_nulls(jsonb_build_object('sourceCompilationId',lp.pattern_json->'sourceCompilationId')) || EXCLUDED.pattern_json)
        OR NOT (lp.evidence_ids @> EXCLUDED.evidence_ids) OR lp.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
     // Mark only after every codec and SQL batch completed. An exception leaves
     // the rows pending, while an outer rollback discards this client-scoped cache.
     writes?.commit(pending);
@@ -7386,7 +7618,16 @@ async function putSemanticFramesBatch(storage: PostgresStorageAdapter, frames: r
         embedding: vectorLiteral(frame.embedding, 64), evidence_ids_json: frame.evidenceIds, alpha: frame.alpha,
         created_at_ms: frame.createdAt, information_label: labels.get(frame.id)! };
     });
-    for (const payloadChunk of serializedJsonRowBatches(payload, batchRowId)) {
+    await forEachBatchMergeSource(storage, {
+      tempTable: "scce_copy_semantic_frames",
+      columns: [
+        { name: "id", type: "text" }, { name: "frame_json", type: "jsonb" },
+        { name: "normalized_surface_hash", type: "text" }, { name: "embedding", type: "text" },
+        { name: "evidence_ids_json", type: "jsonb" }, { name: "alpha", type: "double precision" },
+        { name: "created_at_ms", type: "double precision" }, { name: "information_label", type: "jsonb" }
+      ],
+      payload
+    }, async ({ source, params }) => {
       await storage.mutateLanguageMemory(
         `INSERT INTO ${storage.table("semantic_frames")} AS sf(id,frame_json,normalized_surface_hash,embedding,evidence_ids,alpha,created_at,information_label)
      SELECT
@@ -7398,23 +7639,14 @@ async function putSemanticFramesBatch(storage: PostgresStorageAdapter, frames: r
        r.alpha,
        TO_TIMESTAMP(r.created_at_ms/1000.0),
        r.information_label
-     FROM jsonb_to_recordset($1::jsonb) AS r(
-       id text,
-       frame_json jsonb,
-       normalized_surface_hash text,
-       embedding text,
-       evidence_ids_json jsonb,
-       alpha double precision,
-       created_at_ms double precision,
-       information_label jsonb
-     )
+     FROM ${source}
      ON CONFLICT(id) DO UPDATE SET alpha=GREATEST(sf.alpha,EXCLUDED.alpha), frame_json=EXCLUDED.frame_json, normalized_surface_hash=EXCLUDED.normalized_surface_hash, evidence_ids=(SELECT ARRAY(SELECT DISTINCT unnest(sf.evidence_ids || EXCLUDED.evidence_ids))), information_label=EXCLUDED.information_label
      WHERE sf.alpha IS DISTINCT FROM GREATEST(sf.alpha,EXCLUDED.alpha) OR sf.frame_json IS DISTINCT FROM EXCLUDED.frame_json
        OR sf.normalized_surface_hash IS DISTINCT FROM EXCLUDED.normalized_surface_hash
        OR NOT (sf.evidence_ids @> EXCLUDED.evidence_ids) OR sf.information_label IS DISTINCT FROM EXCLUDED.information_label`,
-        [payloadChunk]
+        params
       );
-    }
+    });
   });
 }
 
@@ -7841,7 +8073,7 @@ async function replaceRequestRequirementPatterns(
       "pattern.profile_id=$1",
       "pattern.pattern_json->>'schema'=$2",
       "pattern.pattern_json->>'sourceVersionId'=$3",
-      "pattern.pattern_json->>'sourceSystem'=$4"
+      `${languagePatternSourceSystemExpression("pattern")}=$4`
     ];
     appendInformationAccess(storage, "pattern", params, where);
     params.push(input.patterns.map(pattern => pattern.id));
@@ -7899,9 +8131,16 @@ function conversationalProjectionEligibilitySql(storage: PostgresStorageAdapter,
     params.push(...predicate.params);
     return predicate.sql;
   };
-  const profileAccess = access("auxiliary_profile"), ownerAccess = access("auxiliary_owner");
-  const versionAccess = access("dependency_version"), evidenceAccess = evidenceScope === "all" ? access("dependency_evidence") : undefined;
-  const newerVersionAccess = access("newer_dependency_version"), newerEvidenceAccess = access("newer_dependency_evidence");
+  // source_versions and evidence_spans intern their labels (schema 48);
+  // language_profiles still carries its own label column.
+  const internedAccess = (alias: string) => {
+    const predicate = storage.internedInformationAccessPredicate(alias, params.length + 1);
+    params.push(...predicate.params);
+    return predicate.sql;
+  };
+  const profileAccess = access("auxiliary_profile"), ownerAccess = internedAccess("auxiliary_owner");
+  const versionAccess = internedAccess("dependency_version"), evidenceAccess = evidenceScope === "all" ? internedAccess("dependency_evidence") : undefined;
+  const newerVersionAccess = internedAccess("newer_dependency_version"), newerEvidenceAccess = internedAccess("newer_dependency_evidence");
   // Keep this an exact correlated owner lookup. Flattening the EXISTS into a semi join can repeatedly
   // extract the toasted projection header for every unrelated profile/version before finding its owner.
   return `EXISTS (SELECT 1 FROM ${storage.table("language_profiles")} auxiliary_profile
@@ -8763,7 +9002,7 @@ function rowToConversationTurn(row: ConversationTurnRow): ConversationTurnRecord
 interface IngestionCheckpointRow { id: string; root_uri: string; item_uri: string; phase: IngestionCheckpoint["phase"]; status: IngestionCheckpoint["status"]; offset_bytes: string; content_hash: string | null; byte_length: string | null; reason: string | null; metadata_json: JsonValue; updated_at: Date }
 function rowToIngestionCheckpoint(row: IngestionCheckpointRow): IngestionCheckpoint { return { id: row.id, rootUri: row.root_uri, itemUri: row.item_uri, phase: row.phase, status: row.status, offsetBytes: Number(row.offset_bytes), contentHash: row.content_hash ? row.content_hash as ContentHash : undefined, byteLength: row.byte_length ? Number(row.byte_length) : undefined, reason: row.reason ?? undefined, updatedAt: row.updated_at.getTime(), metadata: row.metadata_json }; }
 
-interface EvidenceRow { id: string; source_id: string; source_version_id: string; chunk_id: string; content_hash: string; media_type: string; byte_start: string; byte_end: string; char_start: string; char_end: string; text_preview: string; language_hints: JsonValue; script_hints: JsonValue; trust_vector: JsonValue; provenance_json: JsonValue; features: string[]; status: "quarantined" | "promoted"; alpha: string; observed_at: Date; information_label: JsonValue }
+interface EvidenceRow { id: string; source_id: string; source_version_id: string; chunk_id: string; content_hash: string; media_type: string; byte_start: string; byte_end: string; char_start: string; char_end: string; text_preview: string; language_hints: JsonValue; script_hints: JsonValue; trust_vector: JsonValue; provenance_json: JsonValue; features: string[]; status: "quarantined" | "promoted"; alpha: string; observed_at: Date; information_label_id: string; information_label: JsonValue }
 function rowToCanonicalEvidence(row: EvidenceRow): CanonicalEvidenceSpanTextRecord { return { id: row.id as EvidenceId, sourceId: row.source_id as SourceId, sourceVersionId: row.source_version_id as SourceVersionId, chunkId: row.chunk_id as never, contentHash: row.content_hash as ContentHash, mediaType: row.media_type, byteStart: Number(row.byte_start), byteEnd: Number(row.byte_end), charStart: Number(row.char_start), charEnd: Number(row.char_end), textPreview: row.text_preview, languageHints: row.language_hints, scriptHints: row.script_hints, trustVector: row.trust_vector, provenance: row.provenance_json, features: row.features, status: row.status, alpha: Number(row.alpha), observedAt: row.observed_at.getTime(),
   // The tenancy/compartment label is a security artifact stored NOT NULL on
   // every row; dropping it on read made every hydrated span unlabeled, so

@@ -20,7 +20,7 @@ import {
 } from "./segmentation-forest.js";
 import type { SegmentationAdjacencyFactors } from "./segmentation-adjacency-factors.js";
 import { encodeSegmentationAdjacencyFactors } from "./segmentation-adjacency-storage.js";
-import { dominantScriptId, segmentUnicodeSurfaceV2 } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, buildSegmentationModel } from "./segmentation-model.js";
 import { containsSourceRoleProjectionBlank } from "./unicode-segmentation.js";
 import type { EvidenceId, Hasher, JsonValue, SourceVersionId } from "./types.js";
 import type { PreparedCorpusSegmentationMeasurement, CorpusSegmentationContextSlice } from "./corpus-segmentation-cursor.js";
@@ -467,7 +467,7 @@ function buildSurfaceLatticeInternal(options: SurfaceLatticeBuildOptions, lexica
   };
   const maxEdges = Math.max(64, Math.floor(options.maxEdges ?? 8192));
   const text = options.text;
-  const model = segmentUnicodeSurfaceV2(text, hasher);
+  const model = buildSegmentationModel(text, hasher);
   const evidenceIds = (options.evidenceIds ?? []).map(String).sort();
   const sourceVersionId = options.sourceVersionId === undefined ? undefined : String(options.sourceVersionId);
   const occurrenceSourceVersionId = sourceVersionId
@@ -1268,7 +1268,7 @@ function graphemeCandidates(text: string, coordinates: SurfaceCoordinateIndex): 
   return out;
 }
 
-function surfaceSegmentCandidates(segments: ReturnType<typeof segmentUnicodeSurfaceV2>["surfaceSegments"]): CandidateUnit[] {
+function surfaceSegmentCandidates(segments: ReturnType<typeof buildSegmentationModel>["surfaceSegments"]): CandidateUnit[] {
   return segments
     .filter(segment => segment.kind !== "whitespace" && segment.surface.length > 0
       && !containsSourceRoleProjectionBlank(segment.surface))
@@ -1282,7 +1282,7 @@ function surfaceSegmentCandidates(segments: ReturnType<typeof segmentUnicodeSurf
     }));
 }
 
-function lexicalCandidates(segments: ReturnType<typeof segmentUnicodeSurfaceV2>["lexicalSegments"]): CandidateUnit[] {
+function lexicalCandidates(segments: ReturnType<typeof buildSegmentationModel>["lexicalSegments"]): CandidateUnit[] {
   return segments.map(segment => ({
     kind: "lexical" as const,
     surface: segment.surface,
@@ -1295,7 +1295,7 @@ function lexicalCandidates(segments: ReturnType<typeof segmentUnicodeSurfaceV2>[
 
 function phraseCandidates(
   text: string,
-  segments: ReturnType<typeof segmentUnicodeSurfaceV2>["lexicalSegments"]
+  segments: ReturnType<typeof buildSegmentationModel>["lexicalSegments"]
 ): CandidateUnit[] {
   const out: CandidateUnit[] = [];
   const limit = Math.min(segments.length, 4096);
@@ -1483,7 +1483,7 @@ function sentenceLikeCandidates(text: string, indexByUtf16: readonly number[]): 
   return out;
 }
 
-function repeatedSequenceCandidates(text: string, segments: ReturnType<typeof segmentUnicodeSurfaceV2>["lexicalSegments"]): CandidateUnit[] {
+function repeatedSequenceCandidates(text: string, segments: ReturnType<typeof buildSegmentationModel>["lexicalSegments"]): CandidateUnit[] {
   const counts = new Map<string, number>();
   const occurrences = new Map<string, Array<{ start: number; end: number }>>();
   for (let width = 2; width <= 4; width++) {
@@ -1528,7 +1528,7 @@ function repeatedSequenceCandidates(text: string, segments: ReturnType<typeof se
 // linear codepoint scan (real corpus text still exceeded a 4GB heap at 32KB
 // with only those two fixed).
 function contextSketch(
-  lexical: ReturnType<typeof segmentUnicodeSurfaceV2>["lexicalSegments"],
+  lexical: ReturnType<typeof buildSegmentationModel>["lexicalSegments"],
   codePointPosition: number,
   direction: "left" | "right"
 ): string[] {
@@ -1651,7 +1651,7 @@ function untrainedStructuralBoundaryPrior(features: BoundaryFeatureVector): numb
 
 function corpusBoundaryFeaturesByPosition(input: {
   candidates: readonly QuotientedCandidateUnit[];
-  model: ReturnType<typeof segmentUnicodeSurfaceV2>;
+  model: ReturnType<typeof buildSegmentationModel>;
   coordinates: SurfaceCoordinateIndex;
   context?: CompiledBoundaryFeatureContext;
   replayFactors?: BoundaryFeatureReplayFactors;

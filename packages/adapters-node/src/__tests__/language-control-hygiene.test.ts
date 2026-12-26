@@ -19,8 +19,8 @@ describe("language control hygiene scanner", () => {
     expect(source).toContain("array_position($1::text[], feature)");
     expect(source).not.toContain("source_node_id=ANY($1) OR target_node_id=ANY($1)");
     expect(source).toContain("WITH ORDINALITY AS seed(seed_id, seed_ord)");
-    expect(source).toContain("WHERE source_node_id=seeds.seed_id");
-    expect(source).toContain("WHERE target_node_id=seeds.seed_id");
+    expect(source).toContain("WHERE source_key=seeds.seed_key");
+    expect(source).toContain("WHERE target_key=seeds.seed_key");
     expect(source).toContain("ROW_NUMBER() OVER (PARTITION BY id ORDER BY seed_ord");
     expect(source).toContain("cleanFeature.startsWith(\"tri:\")");
     expect(source).toContain("cleanFeature.startsWith(\"bi:\")");

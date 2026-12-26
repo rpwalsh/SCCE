@@ -7,10 +7,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { canonicalStringify, createClock, createEvidenceExtractor, createHasher, createIdFactory, createLanguageAcquisitionEngine, type IngestionCheckpoint } from "@scce/kernel";
-import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
+import { createWikipediaIngestor } from "../wikipedia-ingestor.js";
 import { resolveWikipediaCorpusTarget, streamWikipediaMultistream } from "../wikipedia.js";
 import * as corpusTrainer from "../language-corpus-trainer.js";
 import * as codeIdentity from "../ingestion-code-identity.js";
+import { pythonCommand } from "./fixtures/native-toolchain.js";
 
 const blocks = [
   "QlpoOTFBWSZTWZzIxvAAACMfgEAB4AUBAAQAP+ffQDAA+AKAAaAAAoABoAAAqpo1JibSnpMam1PKIPZqfDYbHBJBY8l6UvrTWqKr/taUyzXmLd0oTh2pHJy+iTgg4LGgzLFSCTwPBjCLi5YqYGaVTI3Ugbknl7dGBiYnJienzk7GTI7LELnSno0Nz2KkDbaqnR0eCcMzQzJnuZ0NUNTWpJ3/lTLKRWuDE3LjEf4u5IpwoSE5kY3g",
@@ -41,7 +42,7 @@ async function sameBlockFixture(repeats = 8, leadingBlock = false) {
   const indexPath = path.join(root, "index.txt");
   const page = (id: number, title: string) => `<page><title>${title}</title><ns>0</ns><id>${id}</id><revision><id>${id}9</id><text xml:space="preserve">${"This is source evidence for same-block cursor recovery. ".repeat(repeats)}</text></revision></page>`;
   const xml = Buffer.from(`<mediawiki>${page(1, "First")}\n${page(2, "Second")}</mediawiki>`);
-  const compressed = execFileSync("python", ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true });
+  const compressed = execFileSync(pythonCommand(), ["-c", "import bz2,sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))"], { input: xml, windowsHide: true });
   const offset = leadingBlock ? blocks[0]!.length : 0;
   await writeFile(dumpPath, leadingBlock ? Buffer.concat([blocks[0]!, compressed]) : compressed);
   await writeFile(indexPath, `${leadingBlock ? "0:1:First\n" : ""}${offset}:1:First\n${offset}:2:Second\n`);
@@ -100,7 +101,7 @@ function mockPipeline(config: any) {
       finally { transactionDepth--; }
     }
   } as any;
-  const ingestor = createWikipediaV3Ingestor({ storage, config });
+  const ingestor = createWikipediaIngestor({ storage, config });
   const counts = { sources: 1, evidence: 0, graphNodes: 0, graphEdges: 0, graphHyperedges: 0, languageProfiles: 0,
     ngramObservations: 0, ngramModels: 1, languageUnits: 0, languagePatterns: 0,
     semanticFrames: 0, relationCandidates: 0, promotedRelations: 0, warnings: [] };
@@ -257,7 +258,7 @@ describe("Wikipedia recovery boundaries", () => {
 
   it.each(["aggregate", "rows"])("propagates a failed relation-prior %s read instead of treating it as no evidence", async failedRead => {
     const unavailable = async () => { throw new Error("prior storage unavailable"); };
-    const ingestor = createWikipediaV3Ingestor({ config: { runtime: {} } as any, storage: {
+    const ingestor = createWikipediaIngestor({ config: { runtime: {} } as any, storage: {
       relationObservations: { list: unavailable, ...(failedRead === "aggregate" ? { sourceFamilyCountsForSeeds: unavailable } : {}) }
     } as any });
     const candidate = { id: "candidate", relationSeedId: "relation", sourceId: "source", channel: "fixture", participants: [],
@@ -788,7 +789,7 @@ describe("Wikipedia recovery boundaries", () => {
           try { return await fn(); } catch (error) { checkpoints = before; throw error; }
         }
       } as any;
-      const ingestor = createWikipediaV3Ingestor({ storage, config: f.config });
+      const ingestor = createWikipediaIngestor({ storage, config: f.config });
       vi.spyOn(ingestor as any, "ingestPage").mockImplementation(async (...args: any[]) => {
         const bytes = Buffer.from(args[0].text, "utf8");
         const contentHash = `sha256_${createHash("sha256").update(bytes).digest("hex")}`;

@@ -206,13 +206,10 @@ async function runQuestion(serverUrl, headers, testCase, maxLatencyMs) {
         && (!Array.isArray(responseBody?.evidence) || responseBody.evidence.length === 0)) {
         reasons.push("source_bound_answer_without_evidence");
       }
-      if (!isRecord(responseBody?.deadline)) reasons.push("missing_runtime_deadline");
-      else {
-        if (responseBody.deadline.status !== "met") reasons.push(`runtime_deadline_${String(responseBody.deadline.status ?? "unknown")}`);
-        if (Number(responseBody.deadline.budgetMs) > MAX_ALLOWED_LATENCY_MS) reasons.push("runtime_deadline_budget_above_5000ms");
-        if (Number(responseBody.deadline.elapsedMs) > maxLatencyMs) reasons.push("runtime_deadline_elapsed");
-        if (responseBody.deadline.outputSource !== "runtime") reasons.push("runtime_deadline_not_runtime_owned");
-      }
+      // No turn deadline exists to meet; the gate reads the measured
+      // timing the turn reports and applies its own latency bound.
+      if (!isRecord(responseBody?.timing)) reasons.push("missing_turn_timing");
+      else if (Number(responseBody.timing.totalMs) > maxLatencyMs) reasons.push("turn_timing_elapsed");
     }
   } catch (error) {
     reasons.push(error?.name === "AbortError" || /timeout|aborted/iu.test(safeMessage(error))
@@ -238,7 +235,7 @@ async function runQuestion(serverUrl, headers, testCase, maxLatencyMs) {
     answerHash: answer ? sha256(answer) : null,
     answerPreview: preview(answer, 360),
     episodeId: typeof responseBody?.episodeId === "string" ? responseBody.episodeId : null,
-    runtimeDeadline: isRecord(responseBody?.deadline) ? responseBody.deadline : null
+    turnTiming: isRecord(responseBody?.timing) ? responseBody.timing : null
   };
 }
 

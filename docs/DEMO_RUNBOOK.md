@@ -1,7 +1,13 @@
 # Demo runbook
 
+> As of 2026-12-16, revision `5fb7b3e`. Timings below are operator observations from the author's machine, not benchmarks; re-measure on the demo machine.
+
 How to run SCCE in front of an audience, what to ask it, and how to reproduce every number shown.
 Commands use the configured local PostgreSQL brain through the product's HTTP API.
+This runbook assumes the author's large trained brain. For a fresh clone with
+no trained brain, use the sample-brain proof instead: `pnpm scce demo` prints
+it, and the [quickstart](../QUICKSTART.md#fastest-proof-docker-sample-brain)
+has the same commands with expected output.
 
 ## Before the room
 
@@ -20,8 +26,13 @@ Commands use the configured local PostgreSQL brain through the product's HTTP AP
 2. Smoke the chat surface from the terminal before opening a browser:
 
    ```sh
-   node tools/live-probe.mjs --file tools/probe-questions.txt
+   SCCE_API_BEARER_TOKEN=<token> node tools/live-probe.mjs --file tools/probe-questions.txt
    ```
+
+   Mutating routes require the bearer token; set `SCCE_API_BEARER_TOKEN` to
+   the server's token (for the Docker path it is in `.scce/docker/api-token`)
+   or every probe returns 401. `SCCE_SERVER_URL` overrides the default
+   `http://127.0.0.1:3873` (the Docker server is on 3874).
 
    Each line prints the status, wall-clock, evidence count and the answer. Expect single-digit seconds per turn
    and a citation (`Source: <title> (<url>)`) on every factual answer. Run it once before the room: the first

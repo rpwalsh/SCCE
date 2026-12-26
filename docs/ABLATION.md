@@ -37,6 +37,12 @@ state either do the work or visibly fail to: contradiction with competing proven
 composition, and learning that changes later answers. Re-running this ablation against those is the measurement that
 establishes causal contribution for the components this set cannot separate.
 
+This sealed-set ablation has not been re-run on the current tree. The
+2026-12-17 rare-math ablation (12-prompt subset, neutralized invented
+constants) is recorded separately in
+[RARE_MATH_INVENTORY.md](RARE_MATH_INVENTORY.md) and
+[PROOF_2026-12-17.md](PROOF_2026-12-17.md); do not merge the two tables.
+
 Every figure above is read from `out-ablation-4/objective.jsonl`; nothing in this document is
 hand-written. The ablation conditions are the preregistered ones from `evaluation-flags.ts`, each run records its own
 component-boundary trace, and the graph-slice cache is namespaced per condition, so a reviewer can verify a disabled

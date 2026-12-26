@@ -14,6 +14,8 @@ import type { ConstructGraph, EvidenceSpan, JsonValue } from "./types.js";
 import { clamp01 } from "./primitives.js";
 import { hasUncasedNonLatinLetter, hasUppercaseLetter } from "./surface-linguistics.js";
 import { factualRoundTripGate } from "./semantic-round-trip.js";
+import { intendedSemanticsFromFacts } from "./intended-semantics.js";
+import { calibrated } from "./calibrations/prod-calibrations.js";
 
 export interface SemanticAnswerFact {
   subject: string;
@@ -165,7 +167,7 @@ function learnedFactSurfaceKeys(fact: SemanticAnswerFact): Set<string> {
 
 export function learnedFactRouteAdmissible(fact: SemanticAnswerFact): boolean {
   if (fact.forceClass !== "direct_evidence" || fact.answerGrade !== true) return false;
-  if (!Number.isFinite(fact.finalQuestionFit) || (fact.finalQuestionFit ?? 0) < 0.44) return false;
+  if (!Number.isFinite(fact.finalQuestionFit) || (fact.finalQuestionFit ?? 0) < calibrated("mouth.learned_fact_question_fit_floor")) return false;
   return [
     fact.support,
     fact.activation,
@@ -239,7 +241,7 @@ function optionalNumberFromJson(value: JsonValue | undefined): number | undefine
  * is the source's own title, so nothing outside the cited span enters the wording. Pure.
  */
 /** Below this there is no sentence to reword, only a fragment. */
-const EXCERPT_PARAPHRASE_FLOOR = 24;
+// Bootstrap values live in the calibration table (mouth.*), read at call time.
 
 /**
  * Faithfulness as meaning rather than vocabulary: the draft is put back through this turn's own entailment
@@ -260,7 +262,7 @@ function foldedContains(haystack: string, needle: string): boolean {
 }
 
 /** Only a passage-length surface is a recitation; a short factual span is simply the answer. */
-const VERBATIM_RECITATION_FLOOR = 160;
+
 
 /** Punctuation and spacing are cleaned on the way out, so recitation is recognised by letters and digits alone. Pure. */
 function recitationKey(text: string): string {
@@ -274,7 +276,7 @@ function recitationKey(text: string): string {
 /** A surface carrying a source passage whole is the source speaking, not the answer. Pure. */
 export function surfaceIsVerbatimSource(text: string, input: SpeakInput): boolean {
   const key = recitationKey(text);
-  if (collapseWhitespace(text).length < VERBATIM_RECITATION_FLOOR) return false;
+  if (collapseWhitespace(text).length < calibrated("mouth.verbatim_recitation_floor_chars")) return false;
   const sources = [
     String(input.selectedCandidate?.answer ?? ""),
     ...input.evidence.filter(span => span.status === "promoted").map(span => String(span.text || span.textPreview || ""))
@@ -285,34 +287,91 @@ export function surfaceIsVerbatimSource(text: string, input: SpeakInput): boolea
   });
 }
 
-export function meaningSurvives(surface: string, facts: readonly SemanticAnswerFact[], input: SpeakInput): boolean {
-  const verifier = input.meaningVerifier;
-  if (!verifier) return true;
-  // Interpret the wording back into atoms: anything it asserts that the source never did rejects it outright.
-  const intendedText = facts.map(fact => fact.object ?? "").filter(Boolean).join(" ");
-  if (intendedText && !factualRoundTripGate({ intendedText, realizedText: surface }).accepted) return false;
+export interface MeaningSurvivalVerdict {
+  survives: boolean;
+  /** What earned the verdict; "unverified" never survives. */
+  basis: "source_subset" | "round_trip_and_verifier" | "round_trip_only" | "unverified" | "rejected";
+  reason: string;
+}
+
+/**
+ * Meaning survival with no default-true (item 38). The previous shape
+ * returned true whenever no entailment verifier was supplied, so the one
+ * caller that rewords a source excerpt was unchecked exactly on the turns
+ * where the runtime had not wired a verifier. Now a surface earns survival
+ * one of three ways, and absence of a verifier is not one of them:
+ *
+ * 1. source subset -- every sentence of the surface appears in the intended
+ *    fact text (a cut, not a rewording; nothing new is asserted);
+ * 2. round trip -- re-parsing the surface mutates no intended claim and
+ *    invents no invariant symbol, and, when a verifier is supplied, its
+ *    support/contradiction also clear their floors;
+ * 3. nothing else. No facts, no intended text, or a failed check rejects,
+ *    and the caller falls back to the unreworded surface.
+ */
+export function meaningSurvivalVerdict(
+  surface: string,
+  facts: readonly SemanticAnswerFact[],
+  input: SpeakInput
+): MeaningSurvivalVerdict {
+  const intended = intendedSemanticsFromFacts(facts);
+  if (!surface.trim() || !intended.intendedText) {
+    return { survives: false, basis: "unverified", reason: "no intended semantics to survive" };
+  }
+  if (surfaceIsSourceSubset(surface, intended.intendedText)) {
+    return { survives: true, basis: "source_subset", reason: "every surface sentence is contained in the intended fact text" };
+  }
+  const roundTrip = factualRoundTripGate({ intendedText: intended.intendedText, realizedText: surface });
+  if (!roundTrip.accepted && roundTrip.rejectionKind !== "added") {
+    return { survives: false, basis: "rejected", reason: roundTrip.reason ?? "round trip rejected the surface" };
+  }
   // Leaving a date out is not a falsehood; putting in one the evidence never carried is. So a wording is
   // checked for symbols it invents, not for symbols it declines to repeat.
   const licensed = new Set(
     facts.flatMap(fact => invariantSymbols([fact.subject, fact.object].filter(Boolean).join(" ")).map(symbol => symbol.text))
   );
   for (const symbol of invariantSymbols(surface).filter(fabricationCheckable)) {
-    if (![...licensed].some(text => foldedContains(text, symbol.text) || foldedContains(symbol.text, text))) return false;
+    if (![...licensed].some(text => foldedContains(text, symbol.text) || foldedContains(symbol.text, text))) {
+      return { survives: false, basis: "rejected", reason: `surface invents invariant symbol ${symbol.text}` };
+    }
+  }
+  const verifier = input.meaningVerifier;
+  if (!verifier) {
+    // Round trip plus invariant check is a real, earned pass for a surface
+    // that added no atoms; a surface that added atoms needs the verifier's
+    // entailment judgement, and without one it does not survive.
+    return roundTrip.accepted
+      ? { survives: true, basis: "round_trip_only", reason: "round trip accepted and no invariant symbol invented; no verifier supplied" }
+      : { survives: false, basis: "unverified", reason: "surface adds atoms and no meaning verifier was supplied" };
   }
   const verdict = verifier(surface);
-  return verdict.contradiction < MEANING_CONTRADICTION_CEILING && verdict.support >= MEANING_SUPPORT_FLOOR;
+  const survives = verdict.contradiction < calibrated("mouth.meaning_contradiction_ceiling")
+    && verdict.support >= calibrated("mouth.meaning_support_floor");
+  return {
+    survives,
+    basis: survives ? "round_trip_and_verifier" : "rejected",
+    reason: survives ? "round trip and verifier both accept" : "verifier support/contradiction outside floors"
+  };
 }
 
-const MEANING_SUPPORT_FLOOR = 0.3;
+export function meaningSurvives(surface: string, facts: readonly SemanticAnswerFact[], input: SpeakInput): boolean {
+  return meaningSurvivalVerdict(surface, facts, input).survives;
+}
 
-const MEANING_CONTRADICTION_CEILING = 0.45;
+/** Sentence-level containment under whitespace/case folding. Pure. */
+function surfaceIsSourceSubset(surface: string, intendedText: string): boolean {
+  const fold = (text: string) => collapseWhitespace(text.normalize("NFKC").toLocaleLowerCase());
+  const haystack = fold(intendedText);
+  const sentences = surface.split(/(?<=[.!?\u3002\uff01\uff1f])\s+/u).map(fold).filter(Boolean);
+  return sentences.length > 0 && sentences.every(sentence => haystack.includes(sentence));
+}
 
 export function sourceExcerptFacts(input: SpeakInput): SemanticAnswerFact[] {
   const candidate = input.selectedCandidate;
   const excerpt = String(candidate?.answer ?? "").trim();
   if (!candidate || !excerpt || !candidate.evidenceIds.length) return [];
   // A short excerpt has nothing to shorten; a long one can be restated within its own vocabulary.
-  if (excerpt.length < EXCERPT_PARAPHRASE_FLOOR) return [];
+  if (excerpt.length < calibrated("mouth.excerpt_paraphrase_floor_chars")) return [];
   const span = input.evidence.find(item => candidate.evidenceIds.map(String).includes(String(item.id)));
   if (!span || span.status !== "promoted") return [];
   const provenance = jsonRecord(span.provenance);

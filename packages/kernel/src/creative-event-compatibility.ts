@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import type { DurableCreativeEventConstruction } from "./language-construction-memory.js";
 import { canonicalStringify, clamp01, toJsonValue } from "./primitives.js";
-import { segmentUnicodeSurfaceV2, type LexicalSegment } from "./unicode-segmentation-v2.js";
+import { buildSegmentationModel, type LexicalSegment } from "./segmentation-model.js";
 import type { LanguagePatternRecord } from "./storage.js";
 import { CREATIVE_SOURCE_UTTERANCE_RECIPE_ID, CREATIVE_SOURCE_REFERENCE_UTTERANCE_RECIPE_ID, CREATIVE_SOURCE_SURFACE_ACQUISITION_RECIPE_ID } from "./language-training-recipe.js";
 import type { OwnedSourceReferenceBindings } from "./source-reference-bindings.js";
@@ -319,10 +319,25 @@ function observedFrameMatches(frame: CreativeRequestFrame, row: CreativeSourceCo
   return row.requestFrameId === frame.id || frame.sourceActivationIds.includes(row.requestFrameId);
 }
 
-/** Fiction may retain the observed scene's arguments that the new request leaves unspecified. */
+/**
+ * Fiction may retain the observed scene's arguments that the new request leaves unspecified.
+ * Under a calibrated model this is per event role: a role the model has no
+ * role-compatibility row for (for this request frame) was never adjudicated, so
+ * its source argument is retained; a role with rows must match a request
+ * argument at/above threshold and is never silently retained. Without an
+ * eventRoleId the calibrated answer stays false (no blanket retention).
+ */
 export function creativeEventRetainsSourceArguments(models: readonly CreativeEventCompatibilityModel[], frame: CreativeRequestFrame,
-  event: DurableCreativeEventConstruction): boolean {
-  if (models.some(model => model.reliability === "calibrated" && model.requestCompilerId === frame.compilerId)) return false;
+  event: DurableCreativeEventConstruction,
+  eventRoleId?: "scce.role.agent" | "scce.role.patient" | "scce.role.complement"): boolean {
+  const calibrated = models.find(model => model.reliability === "calibrated" && model.requestCompilerId === frame.compilerId);
+  if (calibrated) {
+    if (!eventRoleId) return false;
+    return !calibrated.roleCompatibilities.some(row => (
+      (row.requestFrameId === frame.id || frame.sourceActivationIds.includes(row.requestFrameId))
+      && row.eventRoleId === eventRoleId
+    ));
+  }
   return models.some(model => model.reliability === "source_observed" && verifiedObservedModels.has(model)
     && model.requestCompilerId === frame.compilerId && model.eventCompilerId === event.compilerId
     && model.sourceObservations.some(row => observedFrameMatches(frame, row) && row.eventId === event.id && row.request.sourceAuthority === "creative"));
@@ -644,7 +659,7 @@ function interpretedRequestRoles(anchor: CreativeRequestFrameAnchor, interpreter
   for (const construction of constructions) {
     // Punctuation alone licenses only the observed request, not arbitrary slot substitutions.
     const punctuationOnly = !construction.sequence.some(part => part.kind === "literal"
-      && segmentUnicodeSurfaceV2(part.surface).lexicalSegments.length > 0);
+      && buildSegmentationModel(part.surface).lexicalSegments.length > 0);
     let roles: InterpretedSurfaceRole[] | undefined;
     if (punctuationOnly) {
       observedExamples ??= (anchor.requestRoleExamples ?? []).filter(example => interpreter.interpret({
@@ -675,7 +690,7 @@ function validRoleRange(value: { charStart: number; charEnd: number } | undefine
 }
 
 function requestLexicalSegments(text: string): LexicalSegment[] {
-  return segmentUnicodeSurfaceV2(text).lexicalSegments
+  return buildSegmentationModel(text).lexicalSegments
     .filter(segment => segment.normalized && segment.surface.trim());
 }
 

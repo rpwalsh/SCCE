@@ -1,6 +1,7 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { getHeapStatistics } from "node:v8";
+import { join } from "node:path";
 import { surfaceLanguageCacheBudgetForHeap } from "./runtime-language-memory-budget.js";
 import {
   createDurableExecutiveEpisode,
@@ -16,6 +17,7 @@ import {
   type DurableExecutiveEpisode,
   type EvaluationConditionConfig,
   type RelationPotentialModel,
+  type CalibrationModelSet,
   type ScceKernel,
   type ScceStorage,
   describeRelationPotentialCapability,
@@ -65,8 +67,13 @@ export interface NodeScceRuntimeOptions {
   deterministicReplay?: boolean;
   /** Override the config model; null explicitly selects the identity fallback. */
   relationPotentialModel?: RelationPotentialModel | null;
+  /** Installed calibration artifact's fitted model set; null explicitly selects the live observation refit. */
+  calibrationModelSet?: CalibrationModelSet | null;
   /** Independent process-level governance controls; defaults to process.env. */
   governanceEnvironment?: Readonly<Record<string, string | undefined>>;
+  /** Durable approval store path. Defaults to `scce.approvals.json` in the workspace root,
+   *  so consent given in one process (e.g. `scce learn consent`) is honored by later ones. */
+  approvalsFile?: string;
 }
 
 export function createNodeRuntime(config: ScceRuntimeConfig, options: NodeScceRuntimeOptions = {}): NodeScceRuntime {
@@ -83,7 +90,7 @@ export function createNodeRuntime(config: ScceRuntimeConfig, options: NodeScceRu
   });
   const files = new NodeFileIngestAdapter(config);
   const buildTest = new NodeBuildTestAdapter(config);
-  const approvals = createApprovalSession(config);
+  const approvals = createApprovalSession(config, { filePath: options.approvalsFile ?? join(config.runtime.workspaceRoot, "scce.approvals.json") });
   const connectors = new ConfiguredConnectorAdapter(config, () => approvals.policyPatch());
   const governance = createNodePostgresGovernanceProbe({
     storage,
@@ -169,10 +176,11 @@ export function createNodeRuntime(config: ScceRuntimeConfig, options: NodeScceRu
     runSeed: options.runSeed,
     deterministicReplay: options.deterministicReplay,
     relationPotentialModel: () => resolvedRelationPotentialModel,
+    // An installed calibration artifact is frozen at load time; the provider form matches the
+    // relation-potential seam and leaves the door open to a durable-store hydration later.
+    calibrationModelSet: () => options.calibrationModelSet ?? undefined,
     fieldOperatorRouting: config.runtime.fieldOperatorRouting,
-    executive,
-    sparseRankingModels: storage.sparseRanking,
-    sparseRankingComparisons: storage.sparseRankingComparisons
+    executive
   });
   const relationPotential = {
     hydrated: relationPotentialHydrated,

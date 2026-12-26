@@ -115,7 +115,8 @@ describe("code request structure", () => {
     const factualSignal = codeRequestSignal("Who created Rust?");
     const factualField = deriveTurnRequirementField({ requestText: "Who created Rust?", explicitRequirements: codeRequestObservedRequirements("Who created Rust?", factualSignal) });
     const factualOperators = activateCognitiveOperators({ requirementField: factualField });
-    expect(factualField.executableArtifactDemand).toBeLessThan(0.5);
+    // No code evidence: demand sits at the 0.5 neutral reading, which the strict gate rejects.
+    expect(factualField.executableArtifactDemand).toBeCloseTo(0.5, 12);
     expect(codeLanguageForRequirementState({ signal: factualSignal, requirementField: factualField, operators: factualOperators })).toBeUndefined();
 
     const programRequest = "Write a TypeScript function named chunk() that splits an array.";

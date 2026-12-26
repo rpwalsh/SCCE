@@ -123,6 +123,25 @@ describe("shared runtime capability execution", () => {
     expect(creates).toBe(1);
   });
 
+  it("registers connector operations only for configured families whose port method exists", () => {
+    const durable = capabilityRuntimeFixture();
+    const connectors = { outlookCreateDraft: async () => ({ id: "draft.1" }), telephoneCall: async () => ({ sid: "call.1" }) } as unknown as ConnectorPort;
+    const build = (configured: Record<string, boolean>) => createRuntimeCapabilities({ executive: durable.executive(), blobs: durable.blobs,
+      operations: createConnectorCapabilityOperations({ connectors, blobs: durable.blobs, capabilities: createCapabilityRegistry(configured).all() }) });
+
+    // Enabled + port method present: registered. Enabled but no port method (outlook.delete_draft): absent.
+    const enabled = build({ outlook: true, telephone: true });
+    expect(enabled.catalog().map(row => row.id)).toEqual(expect.arrayContaining(["outlook.create_draft", "telephone.call"]));
+    expect(enabled.catalog().map(row => row.id)).not.toContain("outlook.delete_draft");
+    expect(enabled.catalog().map(row => row.id)).not.toContain("outlook.send_mail");
+
+    // Disabled family: absent from the catalog entirely, not present with configured:false.
+    const disabled = build({ outlook: true, telephone: false });
+    expect(disabled.catalog().map(row => row.id)).not.toContain("telephone.call");
+    expect(disabled.catalog().every(row => row.configured)).toBe(true);
+    expect(disabled.operations().map(row => row.capability.id)).not.toContain("telephone.call");
+  });
+
   it("rejects malformed or unavailable operations before opening an executive episode", async () => {
     const durable = capabilityRuntimeFixture();
     let calls = 0;

@@ -2,7 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { describe, expect, it } from "vitest";
 import { totalmem } from "node:os";
-import { residentSafetyBoundMiBForTest } from "../wikipedia-v3-ingestor.js";
+import { residentSafetyBoundMiBForTest } from "../wikipedia-ingestor.js";
 
 // A clean scce5 run died inside train.compile at 598 MiB of heap and 4,390 MiB of RSS. The heap checkpoint
 // fires on heapUsed, which was nowhere near its 5,161 MiB limit, so the child was lost instead of checkpointed

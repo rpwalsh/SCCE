@@ -34,19 +34,19 @@ x-app: &app
       source: ${SCCE_CORPUS_ROOT:-./data/corpora}
       target: /data/corpora
       read_only: true
-      bind: {create_host_path: false}
+      bind: {create_host_path: true}
     - type: bind
       source: ${SCCE_MODEL_ROOT:-./models}
       target: /data/models
       read_only: true
-      bind: {create_host_path: false}
+      bind: {create_host_path: true}
     - workspace:/workspace
     - scratch:/scratch
 
 services:
   postgres:
-    # Host ingestion/training/calibration precede handoff; nothing starts by default.
-    profiles: [handoff, serve, serve-media, tools, evaluation]
+    # Default service: plain `docker compose up` starts postgres + server.
+    # Run `node tools/init.mjs` once first to create the secret files and data dirs.
     # Verified image: PostgreSQL 16.14, pgvector 0.8.3. Separate from the host's 16.11 instance.
     image: pgvector/pgvector:0.8.3-pg16-bookworm@sha256:131dcf7ff6a900545df8e7e092c270aa8c6db2f2c818e408cb45ec21316b74e6
     environment:
@@ -69,7 +69,6 @@ services:
 
   server:
     <<: *app
-    profiles: [serve]
     build: {<<: *build, target: runtime}
     image: scce-runtime:${SCCE_REVISION:-development}
     mem_limit: 2g
@@ -78,6 +77,12 @@ services:
       NODE_OPTIONS: --max-old-space-size=1536
     ports: ['127.0.0.1:${SCCE_SERVER_PORT:-3874}:3873']
     restart: unless-stopped
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3873/api/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 4
 
   # Same server with native PDF/video dependencies for deployments using those capabilities.
   server-media:

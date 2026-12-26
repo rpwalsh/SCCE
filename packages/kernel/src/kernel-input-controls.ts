@@ -124,6 +124,25 @@ export function registerIdFromMetadata(metadata: JsonValue | undefined): string 
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+/**
+ * Per-turn proof-gate posture selected by the caller. Only the exact
+ * values "grounded" and "generative" are honored; anything else is
+ * ignored so a stray metadata key can never change the system's
+ * posture by accident. Absent means the runtime default applies
+ * (generative unless the deployment sets SCCE_PROOF_POSTURE=grounded).
+ */
+export function proofPostureFromMetadata(metadata: JsonValue | undefined): "generative" | "grounded" | undefined {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
+  const record = metadata as Record<string, JsonValue>;
+  for (const key of ["proofPosture", "proof_posture"]) {
+    const value = record[key];
+    if (typeof value !== "string") continue;
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "grounded" || normalized === "generative") return normalized;
+  }
+  return undefined;
+}
+
 export function mergeCorrectionRules<T extends { id: string; updatedAt: number; weight: number }>(
   stored: readonly T[],
   detected: readonly T[]

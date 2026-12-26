@@ -1,6 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import { Fragment, Suspense, useMemo, useState, type ReactNode } from "react";
+import { Fragment, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { graphql, useLazyLoadQuery, usePaginationFragment, useRelayEnvironment, useSubscription } from "react-relay";
 import type { WorkbenchRuntimeQuery } from "./__generated__/WorkbenchRuntimeQuery.graphql";
 import type { WorkbenchReserveMutation } from "./__generated__/WorkbenchReserveMutation.graphql";
@@ -24,7 +24,10 @@ import type { WorkbenchActionPoliciesQuery } from "./__generated__/WorkbenchActi
 import type { WorkspaceActionContextInput } from "./__generated__/WorkbenchStartMutation.graphql";
 import { WorkbenchTurnController, pendingCapabilityApproval, type PendingCapabilityApproval } from "./turn-controller";
 import { createRelayTurnController } from "./relay-turn-controller";
+import { ConversationRegistry, fetchConversationHistory, historyIncludesExchange, newSessionId, type ChatMessage } from "./chat";
 import { command } from "./relay-command";
+import { declineView } from "@scce/kernel/dist/decline.js";
+import { filterEvidence, filterFrames, provenanceLines, summarizePhases } from "./trace-explorer";
 
 export const runtimeQuery = graphql`query WorkbenchRuntimeQuery { runtime { protocolVersion generation phase ready } }`;
 const sourcesQuery = graphql`query WorkbenchSourcesQuery { ...WorkbenchSources_sources }`;
@@ -69,9 +72,9 @@ const taskQuery = graphql`query WorkbenchTaskQuery($id: ID!) { turnTask(id: $id)
 const taskSubscription = graphql`subscription WorkbenchTaskSubscription($id: ID!, $afterSequence: Int!) {
   turnTaskUpdated(id: $id, afterSequence: $afterSequence) {
     id status latestSequence persistence
-    latestFrame { id phase kind answer error sequence status detail assistantForce }
+    latestFrame { id phase kind answer error sequence status detail decline assistantForce }
     result {
-      id answer error httpStatus episodeId value detail entailment
+      id answer error httpStatus episodeId value detail decline entailment
       guardFlags { sourceBacked }
       evidence { id sourceId textPreview provenance }
     }
@@ -86,7 +89,7 @@ const viewText: Record<View, { eyebrow: string; title: string; privacy: string }
   settings: { eyebrow: "LOCAL RUNTIME", title: "Settings / Capabilities", privacy: "Server-owned policy" }
 };
 
-export function Workbench({ disconnect, connectionScope, nativeCompanion }: { disconnect(): void; connectionScope: string; nativeCompanion: boolean }) {
+export function Workbench({ disconnect, connectionScope, apiToken }: { disconnect(): void; connectionScope: string; apiToken?: string }) {
   const runtime = useLazyLoadQuery<WorkbenchRuntimeQuery>(runtimeQuery, {}, { fetchPolicy: "store-or-network" });
   const environment = useRelayEnvironment();
   const [draft, setDraft] = useState("");
@@ -99,15 +102,51 @@ export function Workbench({ disconnect, connectionScope, nativeCompanion }: { di
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [view, setView] = useState<View>("work");
+  // Conversations: one daemon session per conversation. The registry is
+  // this browser's index of the conversations it started; the thread
+  // itself is always read back from the daemon's history surface, so a
+  // conversation survives reloads and matches what every other surface
+  // sees for the same session.
+  const registry = useMemo(() => new ConversationRegistry(localStorage), []);
+  const [conversations, setConversations] = useState(() => registry.list());
+  const [activeSessionId, setActiveSessionId] = useState(() => registry.list()[0]?.sessionId ?? newSessionId());
+  const [taskSessionId, setTaskSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const apiBase = useMemo(() => new URL(connectionScope).origin, [connectionScope]);
+  async function loadHistory(sessionId: string) {
+    setHistoryLoading(true); setHistoryError("");
+    try {
+      setMessages(await fetchConversationHistory({ baseUrl: apiBase, sessionId, ...(apiToken ? { token: apiToken } : {}) }));
+    } catch (failure) {
+      setMessages([]);
+      setHistoryError(`Conversation history could not be loaded: ${message(failure)}`);
+    } finally { setHistoryLoading(false); }
+  }
+  useEffect(() => { void loadHistory(activeSessionId); }, [activeSessionId]);
+  function selectConversation(sessionId: string) {
+    setActiveSessionId(sessionId);
+    setView("work");
+  }
+  function startNewConversation() {
+    setActiveSessionId(newSessionId());
+    setMessages([]);
+    setHistoryError("");
+    setView("work");
+  }
   async function submit() {
     if (busy || !draft.trim()) return;
     if (!runtime.runtime.ready) { setError("The local engine is not ready yet. Wait for readiness before starting work."); return; }
     setBusy(true); setError("");
     const text = draft;
+    const sessionId = activeSessionId;
     try {
-      await controller.submit(text, { sessionId: "workbench.default", ...(workspaceContext ? { workspaceActionContext: workspaceContext } : {}) }, id => {
-        setTaskId(id); setSubmitted(text); location.hash = id;
+      await controller.submit(text, { sessionId, conversationId: sessionId, ...(workspaceContext ? { workspaceActionContext: workspaceContext } : {}) }, id => {
+        setTaskId(id); setSubmitted(text); setTaskSessionId(sessionId); location.hash = id;
       });
+      registry.record(sessionId, text);
+      setConversations(registry.list());
       setDraft(current => current === text ? "" : current);
     } catch (failure) { setError(message(failure)); }
     finally { setBusy(false); }
@@ -122,6 +161,15 @@ export function Workbench({ disconnect, connectionScope, nativeCompanion }: { di
         <NavButton active={view === "data"} onClick={() => setView("data")}>Data / Backups</NavButton>
         <NavButton active={view === "settings"} onClick={() => setView("settings")}>Settings / Capabilities</NavButton>
       </nav>
+      <section className="conversations" aria-label="Conversations">
+        <button className="new-conversation" onClick={startNewConversation}>New conversation</button>
+        <ul className="conversation-list">
+          {conversations.map(item => <li key={item.sessionId}>
+            <button className="conversation-link" aria-current={item.sessionId === activeSessionId ? "true" : undefined}
+              onClick={() => selectConversation(item.sessionId)}>{item.title}</button>
+          </li>)}
+        </ul>
+      </section>
       <div className="connection"><span className={runtime.runtime.ready ? "dot ready" : "dot"} aria-hidden="true" />
         <span>{runtime.runtime.ready ? "Connected" : "Not ready"}: {runtime.runtime.phase}</span>
         <button onClick={disconnect}>Disconnect</button>
@@ -132,7 +180,10 @@ export function Workbench({ disconnect, connectionScope, nativeCompanion }: { di
       {!runtime.runtime.ready && <StatusNotice tone="warning" title="Local engine not ready">Phase: {runtime.runtime.phase}. Read-only data may remain available, but new work is disabled.</StatusNotice>}
       {view === "work" && <WorkView taskId={taskId} submitted={submitted} draft={draft} busy={busy} error={error}
         ready={runtime.runtime.ready} disconnect={disconnect} setDraft={setDraft} submit={submit} controller={controller}
-        nativeCompanion={nativeCompanion} workspaceContext={workspaceContext} setWorkspaceContext={setWorkspaceContext} />}
+        workspaceContext={workspaceContext} setWorkspaceContext={setWorkspaceContext}
+        messages={messages} historyLoading={historyLoading} historyError={historyError}
+        liveVisible={taskSessionId === activeSessionId} exchangeInHistory={historyIncludesExchange(messages, submitted)}
+        onTaskTerminal={() => { if (taskSessionId === activeSessionId) void loadHistory(activeSessionId); }} />}
       {view === "learning" && <Suspense fallback={<Loading label="Loading sources and learning state" />}><LearningView /></Suspense>}
       {view === "data" && <Suspense fallback={<Loading label="Loading durable data status" />}><DataView /></Suspense>}
       {view === "settings" && <Suspense fallback={<Loading label="Loading settings and capabilities" />}><CapabilitiesView /></Suspense>}
@@ -173,17 +224,28 @@ function WorkspaceActionPolicies({ selected, onSelect, disabled }: { selected?: 
 }
 
 function WorkView(props: { taskId: string | null; submitted: string; draft: string; busy: boolean; error: string; ready: boolean;
-  disconnect(): void; setDraft(value: string): void; submit(): Promise<void>; controller: WorkbenchTurnController; nativeCompanion: boolean;
-  workspaceContext?: WorkspaceActionContextInput; setWorkspaceContext(value: WorkspaceActionContextInput | undefined): void }) {
+  disconnect(): void; setDraft(value: string): void; submit(): Promise<void>; controller: WorkbenchTurnController;
+  workspaceContext?: WorkspaceActionContextInput; setWorkspaceContext(value: WorkspaceActionContextInput | undefined): void;
+  messages: ChatMessage[]; historyLoading: boolean; historyError: string;
+  liveVisible: boolean; exchangeInHistory: boolean; onTaskTerminal(): void }) {
+  // The live task is the thread tail only until its turn pair lands in the
+  // daemon's history; from then on the history renders the exchange and
+  // the task view (approvals, trace, evidence) retires with the turn.
+  const showLive = props.liveVisible && !props.exchangeInHistory;
+  const showWelcome = !props.messages.length && !showLive && !props.historyLoading;
   return <>
-    <section className="conversation" aria-label="Current work and task">
-      {!props.taskId && <div className="welcome"><div className="mark">S</div><h2>What would you like to work on?</h2><p>Ask about learned sources, explore an idea, or run a programming task on the local engine.</p>
-        <p className="availability">Task history listing is not registered in this build. This view shows the current durable task only.</p></div>}
-      {props.submitted && <article className="request"><span>You</span><p dir="auto">{props.submitted}</p></article>}
-      {props.taskId && <Suspense fallback={<Loading label="Loading task" />}><Task id={props.taskId} disconnect={props.disconnect} controller={props.controller} ready={props.ready} key={props.taskId} /></Suspense>}
+    <section className="conversation" aria-label="Conversation">
+      {showWelcome && <div className="welcome"><div className="mark">S</div><h2>What would you like to work on?</h2><p>Ask about learned sources, explore an idea, or run a programming task on the local engine.</p></div>}
+      {props.historyLoading && <Loading label="Loading conversation" />}
+      {props.historyError && <p role="alert">{props.historyError}</p>}
+      {props.messages.map(item => item.role === "user"
+        ? <article className="request" key={item.id}><span>You</span><p dir="auto">{item.text}</p></article>
+        : <article className="response history-answer" key={item.id}><div className="response-heading"><strong>SCCE</strong></div><div className="answer" dir="auto">{item.text}</div></article>)}
+      {showLive && props.submitted && <article className="request"><span>You</span><p dir="auto">{props.submitted}</p></article>}
+      {showLive && props.taskId && <Suspense fallback={<Loading label="Loading task" />}><Task id={props.taskId} disconnect={props.disconnect} controller={props.controller} ready={props.ready} key={props.taskId} onTerminal={props.onTaskTerminal} /></Suspense>}
     </section>
-    {props.nativeCompanion && <Suspense fallback={<Loading label="Loading registered workspace scopes" />}><WorkspaceActionPolicies selected={props.workspaceContext}
-      onSelect={props.setWorkspaceContext} disabled={props.busy} /></Suspense>}
+    <Suspense fallback={<Loading label="Loading registered workspace scopes" />}><WorkspaceActionPolicies selected={props.workspaceContext}
+      onSelect={props.setWorkspaceContext} disabled={props.busy} /></Suspense>
     <form className="composer" onSubmit={event => { event.preventDefault(); void props.submit(); }}>
       {props.error && <p role="alert">{props.error}</p>}
       <label htmlFor="request">Your request</label><textarea id="request" dir="auto" value={props.draft} onChange={event => props.setDraft(event.target.value)}
@@ -318,34 +380,40 @@ function Capability({ title, state, children }: { title: string; state: "availab
   return <li><div><strong>{title}</strong><span className={`state ${state}`}>{state}</span></div><p>{children}</p></li>;
 }
 
-function Task({ id, disconnect, controller, ready }: { id: string; disconnect(): void; controller: WorkbenchTurnController; ready: boolean }) {
+function Task({ id, disconnect, controller, ready, onTerminal }: { id: string; disconnect(): void; controller: WorkbenchTurnController; ready: boolean; onTerminal?: () => void }) {
   const data = useLazyLoadQuery<WorkbenchTaskQuery>(taskQuery, { id }, { fetchPolicy: "network-only" });
-  return data.turnTask ? <TaskDetails task={data.turnTask} disconnect={disconnect} controller={controller} ready={ready} />
+  return data.turnTask ? <TaskDetails task={data.turnTask} disconnect={disconnect} controller={controller} ready={ready} onTerminal={onTerminal} />
     : <StatusNotice tone="warning" title="Task unavailable">This task ID does not exist in the connected local state. Return to the current engine or start new work.</StatusNotice>;
 }
 
-function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchTask_task$key; disconnect(): void; controller: WorkbenchTurnController; ready: boolean }) {
+function TaskDetails({ task, disconnect, controller, ready, onTerminal }: { task: WorkbenchTask_task$key; disconnect(): void; controller: WorkbenchTurnController; ready: boolean; onTerminal?: () => void }) {
   const environment = useRelayEnvironment();
   const { data, hasNext, loadNext, isLoadingNext } = usePaginationFragment<WorkbenchTaskPaginationQuery, WorkbenchTask_task$key>(graphql`
     fragment WorkbenchTask_task on TurnTask
     @argumentDefinitions(count: {type: "Int", defaultValue: 20}, cursor: {type: "String"})
     @refetchable(queryName: "WorkbenchTaskPaginationQuery") {
       id status latestSequence persistence
-      latestFrame { id phase kind answer error sequence status detail assistantForce }
+      latestFrame { id phase kind answer error sequence status detail decline assistantForce }
       result {
-        id answer error httpStatus episodeId value detail entailment
+        id answer error httpStatus episodeId value detail decline entailment
         guardFlags { sourceBacked }
         evidence { id sourceId textPreview provenance }
       }
       frames(first: $count, after: $cursor) @connection(key: "WorkbenchTask_frames") {
-        edges { node { id sequence kind phase } }
+        edges { node { id sequence kind phase status error elapsedMs } }
       }
     }`, task);
   const [streamError, setStreamError] = useState("");
+  const [traceQuery, setTraceQuery] = useState("");
+  const [evidenceQuery, setEvidenceQuery] = useState("");
   const [retry, setRetry] = useState(0);
   const [deciding, setDeciding] = useState(false), [decisionError, setDecisionError] = useState("");
   const [initialSequence] = useState(data.latestSequence);
   const terminal = ["succeeded", "failed", "cancelled", "interrupted"].includes(data.status);
+  const terminalNotified = useRef(false);
+  useEffect(() => {
+    if (terminal && !terminalNotified.current) { terminalNotified.current = true; onTerminal?.(); }
+  }, [terminal, onTerminal]);
   const config = useMemo(() => ({ subscription: taskSubscription,
     variables: { id: data.id, afterSequence: retry ? data.latestSequence : initialSequence },
     onError(error: Error) { setStreamError(error.message); }
@@ -356,7 +424,17 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
     catch (failure) { setStreamError(message(failure)); }
   }
   const stale = /stale|generation|runtime changed/iu.test(streamError);
-  const evidence = (data.result?.evidence ?? []).slice(0, 12);
+  const allEvidence = data.result?.evidence ?? [];
+  const evidence = filterEvidence(allEvidence, evidenceQuery).slice(0, 12);
+  const frames = data.frames.edges.map(edge => edge.node);
+  const visibleFrames = filterFrames(frames, traceQuery);
+  const phases = summarizePhases(frames);
+  // A decline is the answer, rendered in place of the empty answer -- not as an error banner.
+  // No hint override: surfaces do not author words for the brain (canned-text ban); the
+  // decline shows the brain's realized message when it produced one, else the typed reason.
+  const decline = !data.result?.answer && !data.latestFrame?.answer
+    ? declineView(data.result?.decline ?? data.latestFrame?.decline, data.result?.detail ?? data.latestFrame?.detail)
+    : undefined;
   const outcome = taskOutcome(data.result?.value);
   const pending = data.result?.httpStatus === 202 && (data.latestFrame?.phase === "application.turn.awaiting_approval" || data.latestFrame?.kind === "result")
     ? pendingCapabilityApproval(data.result.value) : undefined;
@@ -370,15 +448,16 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
     finally { setDeciding(false); }
   }
   return <article className="response"><div className="response-heading"><strong>SCCE</strong><span className={`state ${taskStateClass(data.status)}`} role="status">{data.status}</span>{!terminal && <button onClick={() => void cancel()}>Stop task</button>}</div>
-    <div className="answer" dir="auto">{data.result?.answer || data.latestFrame?.answer || (!terminal ? "Working..." : "")}</div>
-    {(data.result?.error || data.latestFrame?.error) && <p role="alert">{data.result?.error || data.latestFrame?.error}</p>}
+    <div className="answer" dir="auto">{data.result?.answer || data.latestFrame?.answer || decline?.message || (!terminal ? "Working..." : "")}</div>
+    {decline && <p className="availability">{decline.hint ? `${decline.hint} ` : ""}<code>{decline.reasonId}</code>{decline.evidenceCount !== undefined ? ` · evidence admitted: ${decline.evidenceCount}` : ""}</p>}
+    {!decline && (data.result?.error || data.latestFrame?.error) && <p role="alert">{data.result?.error || data.latestFrame?.error}</p>}
     {data.persistence !== "durable" && <StatusNotice tone="warning" title="Persistence pending">The latest task activity is not yet confirmed durable.</StatusNotice>}
     {data.status === "interrupted" && <StatusNotice tone="warning" title="Task interrupted">The host restarted before completion. Recorded work is preserved and will not execute again automatically. Start a new task to continue.</StatusNotice>}
     {data.status === "cancelled" && <StatusNotice tone="neutral" title="Task cancelled">Execution stopped by request. Activity already committed remains available below.</StatusNotice>}
     {data.status === "failed" && <StatusNotice tone="warning" title="Task failed">Review the recorded error and activity. Retrying creates a new operation; it does not replay this task.</StatusNotice>}
     {streamError && <p role="alert">{streamError} {stale ? <button onClick={disconnect}>Reconnect local engine</button> : <button onClick={() => { setStreamError(""); setRetry(value => value + 1); }}>Reconnect task stream</button>}</p>}
     {(data.result?.guardFlags || data.result?.entailment) && <section className="result-section" aria-labelledby="uncertainty-heading"><h3 id="uncertainty-heading">Support and uncertainty</h3><dl className="facts"><dt>Source backed</dt><dd>{data.result.guardFlags?.sourceBacked === true ? "Yes" : data.result.guardFlags?.sourceBacked === false ? "No" : "Not recorded"}</dd><dt>Entailment</dt><dd>{uncertainty(data.result.entailment)}</dd></dl></section>}
-    {!!evidence.length && <section className="result-section" aria-labelledby="evidence-heading"><h3 id="evidence-heading">Evidence used</h3><ol className="evidence-list">{evidence.map((item, index) => <li key={item.id ?? `${item.sourceId ?? "evidence"}-${index}`}><strong>{item.sourceId || item.id || "Evidence span"}</strong>{item.textPreview && <p>{item.textPreview}</p>}</li>)}</ol>{(data.result?.evidence?.length ?? 0) > evidence.length && <p className="availability">Showing the first {evidence.length} evidence spans.</p>}</section>}
+    {!!allEvidence.length && <section className="result-section" aria-labelledby="evidence-heading"><h3 id="evidence-heading">Evidence explorer · {allEvidence.length} spans</h3><label htmlFor="evidence-filter">Filter evidence</label><input id="evidence-filter" type="search" value={evidenceQuery} onChange={event => setEvidenceQuery(event.target.value)} placeholder="source, text, provenance…" /><ol className="evidence-list">{evidence.map((item, index) => <li key={item.id ?? `${item.sourceId ?? "evidence"}-${index}`}><strong>{item.sourceId || item.id || "Evidence span"}</strong>{item.textPreview && <p>{item.textPreview}</p>}{provenanceLines(item.provenance).length > 0 && <details><summary>Provenance</summary><ul>{provenanceLines(item.provenance).map(line => <li key={line}><code>{line}</code></li>)}</ul></details>}</li>)}</ol>{!evidence.length && <p className="availability">No evidence span matches that filter.</p>}{allEvidence.length > evidence.length && <p className="availability">Showing {evidence.length} of {allEvidence.length} evidence spans.</p>}</section>}
     {pending ? <section className="result-section" aria-labelledby="action-approval-heading"><h3 id="action-approval-heading">Review proposed action</h3>
       <dl className="facts"><dt>Capability</dt><dd>{pending.capabilityId}</dd><dt>Reason</dt><dd>{pending.reason || "Owner approval required"}</dd>
         <dt>Plan</dt><dd><code>{pending.planId}</code></dd><dt>Action fingerprint</dt><dd><code>{pending.fingerprint}</code></dd></dl>
@@ -391,7 +470,7 @@ function TaskDetails({ task, disconnect, controller, ready }: { task: WorkbenchT
         <button disabled={!saved || deciding || !ready || stale} onClick={() => void decide(pending, "refresh")}>Refresh proposal</button></div>
       <p className="availability">If the host restarted, refresh the proposal before deciding. Refresh uses the saved request and grants no approval.</p>
     </section> : outcome && <section className="result-section" aria-labelledby="outcome-heading"><h3 id="outcome-heading">Approval or receipt</h3><dl className="facts">{outcome.map(row => <Fragment key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></Fragment>)}</dl></section>}
-    <details><summary>Task activity · {data.latestSequence} events · {data.persistence}</summary><ol className="events">{data.frames.edges.map(edge => <li key={edge.node.id}><span>{edge.node.sequence}</span>{edge.node.phase || edge.node.kind}</li>)}</ol>{hasNext && <button disabled={isLoadingNext} onClick={() => loadNext(20)}>{isLoadingNext ? "Loading..." : "Load 20 more events"}</button>}</details>
+    <details><summary>Trace explorer · {data.latestSequence} events · {data.persistence}</summary><label htmlFor="trace-filter">Filter trace</label><input id="trace-filter" type="search" value={traceQuery} onChange={event => setTraceQuery(event.target.value)} placeholder="phase, kind, status, error…" />{phases.length > 0 && <ul className="events">{phases.map(phase => <li key={phase.phase}><span>#{phase.firstSequence}–{phase.lastSequence}</span>{phase.phase} · {phase.frames} frames{phase.errors ? ` · ${phase.errors} errors` : ""}</li>)}</ul>}<ol className="events">{visibleFrames.map(frame => <li key={frame.id}><span>{frame.sequence}</span>{frame.phase || frame.kind}{frame.status ? ` · HTTP ${frame.status}` : ""}{frame.elapsedMs !== null && frame.elapsedMs !== undefined ? ` · ${Math.round(frame.elapsedMs)}ms` : ""}{frame.error ? ` · ${frame.error}` : ""}</li>)}</ol>{!visibleFrames.length && <p className="availability">No trace frame matches that filter.</p>}{hasNext && <button disabled={isLoadingNext} onClick={() => loadNext(20)}>{isLoadingNext ? "Loading..." : "Load 20 more events"}</button>}</details>
   </article>;
 }
 

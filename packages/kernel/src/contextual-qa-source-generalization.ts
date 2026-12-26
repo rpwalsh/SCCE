@@ -1,6 +1,6 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
-import { segmentUnicodeSurfaceV2 } from "./unicode-segmentation-v2.js";
+import { buildSegmentationModel } from "./segmentation-model.js";
 
 export type ContextualQaSourceSurfaceClass = "observed" | "open";
 export interface ContextualQaSourceSpan { slotIndex: number; startCodePoint: number; endCodePoint: number; surfaceClass?: ContextualQaSourceSurfaceClass }
@@ -34,7 +34,7 @@ export function generalizeContextualQaSources(input: { fit: readonly ContextualQ
   for (let gap = 0; gap <= order.length; gap++) {
     const surfaces = rows.map(row => row.gaps[gap]!.surface);
     const points = surfaces.map(surface => [...surface]);
-    const tokens = surfaces.map(surface => segmentUnicodeSurfaceV2(surface).lexicalSegments);
+    const tokens = surfaces.map(surface => buildSegmentationModel(surface).lexicalSegments);
     const counts = tokens.map(sequence => {
       const map = new Map<string, number[]>();
       sequence.forEach((token, index) => { const indexes = map.get(token.surface) ?? []; indexes.push(index); map.set(token.surface, indexes); });
@@ -68,7 +68,7 @@ export function generalizeContextualQaSources(input: { fit: readonly ContextualQ
         while (prefix < minimum && variants.every(value => value[prefix] === variants[0]![prefix])) prefix++;
         while (suffix < minimum - prefix && variants.every(value => value[value.length - suffix - 1] === variants[0]![variants[0]!.length - suffix - 1])) suffix++;
         const boundaries = values.map((value, index) => {
-          const segmentation = segmentUnicodeSurfaceV2(value);
+          const segmentation = buildSegmentationModel(value);
           return new Set([0, variants[index]!.length,
             ...segmentation.surfaceSegments.flatMap(segment => segment.kind === "whitespace" || segment.kind === "control"
               ? Array.from({ length: segment.codePointEnd - segment.codePointStart + 1 }, (_unused, offset) => segment.codePointStart + offset)

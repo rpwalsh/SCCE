@@ -7,6 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runCheckpointCorpusSmoke } from "./checkpoint-corpus-smoke.mjs";
 import { recoverBrainBuildPublication } from "./lib/brain-build-publication.mjs";
 import { assertBuildStateScope, parseArguments, verifyBrainBuildPrerequisites } from "./build-5gb-multicorpus-brain.mjs";
+import {
+  estimateHeapSizeLimitBytes, machineHeapMb, machineSnapshot, workerReservationBytes
+} from "./lib/machine-profile.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const BUILDER_PATH = fileURLToPath(new URL("./build-5gb-multicorpus-brain.mjs", import.meta.url));
@@ -17,7 +20,7 @@ export function brainInitializationUsage() {
     "  node tools/run-brain-initialization.mjs (--fresh-config <empty-brain.json> | --config <base-local-config.json> --output-config <new-ignored-config.json>) --receipt <ignored-receipt.json> [builder options] [supervisor options]",
     "",
     "Supervisor options:",
-    "  --node-heap-mb <n>          default 6144; the safety checkpoint is derived below it",
+    "  --node-heap-mb <n>          default: machine-sized (8GB->3072, 16GB->6144, cap 7168); checkpoint derived below it",
     "  --max-restarts <n>          default 20",
     "  --restart-delay-ms <n>      default 1000",
     "  --checkpoint-smoke-out <p>  run source-bound corpus smoke checks after completion",
@@ -28,9 +31,9 @@ export function brainInitializationUsage() {
   ].join("\n");
 }
 
-export function parseSupervisorArguments(args, cwd = process.cwd()) {
+export function parseSupervisorArguments(args, cwd = process.cwd(), machine = machineSnapshot()) {
   const builderArgs = [];
-  const supervisor = { nodeHeapMb: 6144, maxRestarts: 20, restartDelayMs: 1000 };
+  const supervisor = { nodeHeapMb: machineHeapMb({ totalBytes: machine.totalBytes }), maxRestarts: 20, restartDelayMs: 1000 };
   const own = new Map([
     ["--node-heap-mb", "nodeHeapMb"],
     ["--max-restarts", "maxRestarts"],
@@ -71,6 +74,7 @@ export function parseSupervisorArguments(args, cwd = process.cwd()) {
       throw new Error("--heap-checkpoint-mb must be smaller than --node-heap-mb");
     }
   }
+  assertWorkerReservationFits(builderArgs, supervisor.nodeHeapMb);
   return {
     ...supervisor,
     builderArgs,
@@ -80,9 +84,50 @@ export function parseSupervisorArguments(args, cwd = process.cwd()) {
   };
 }
 
+/**
+ * Environmental failures (item 24): memory headroom, RSS caps, connection
+ * and disk pressure are properties of the moment, not of the corpus. The
+ * old supervisor treated any durable lastFailure as terminal, so a build
+ * that hit host memory pressure could never resume even after the pressure
+ * cleared. These retry (bounded by the no-progress cap); corpus/data
+ * failures still stop.
+ */
+const ENVIRONMENTAL_FAILURE = /memory headroom|RSS budget|heap|ENOMEM|out of memory|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOSPC|EPIPE|connection terminated|too many clients/iu;
+export function isEnvironmentalFailure(lastFailure) {
+  if (!lastFailure) return false;
+  return ENVIRONMENTAL_FAILURE.test(`${lastFailure.failureCode ?? ""} ${lastFailure.message ?? ""}`);
+}
+
+/**
+ * Reservation preflight (item 25): validate source-worker declarations
+ * against the coordinator heap limit before spawning, with the exact
+ * required --max-node-rss-bytes, instead of the child dying identically
+ * three times. heap_size_limit exceeds --max-old-space-size, so plan with
+ * the limit estimate, not the flag value.
+ */
+export function assertWorkerReservationFits(builderArgs, nodeHeapMb) {
+  const workers = Number(flagValue(builderArgs, "--source-workers"));
+  const workerHeapMb = Number(flagValue(builderArgs, "--source-worker-heap-mb"));
+  const maxNodeRssBytes = Number(flagValue(builderArgs, "--max-node-rss-bytes"));
+  if (![workers, workerHeapMb, maxNodeRssBytes].every(value => Number.isSafeInteger(value) && value > 0)) return undefined;
+  const required = workerReservationBytes({
+    coordinatorHeapBytes: estimateHeapSizeLimitBytes(nodeHeapMb), workers, workerHeapMb
+  });
+  if (maxNodeRssBytes < required) {
+    throw new Error(`source worker reservation does not fit: --max-node-rss-bytes ${maxNodeRssBytes} < required ${required} `
+      + `(coordinator heap limit ~${estimateHeapSizeLimitBytes(nodeHeapMb)} bytes at --node-heap-mb ${nodeHeapMb}, `
+      + `${workers} workers x ${workerHeapMb}MB + page budgets); raise --max-node-rss-bytes to at least ${required} `
+      + "or reduce --source-workers/--source-worker-heap-mb/--node-heap-mb");
+  }
+  return required;
+}
+
 export function classifyInitializationAttempt({ state, exitCode, signal, stoppedByUser }) {
   if (stoppedByUser) return { action: "stop", reason: "user_interrupt" };
   if (state?.status === "complete") return { action: "complete", reason: "brain_complete" };
+  if (state?.lastFailure && isEnvironmentalFailure(state.lastFailure)) {
+    return { action: "retry", reason: `environmental_failure:${state.lastFailure.lane ?? "unknown"}` };
+  }
   if (state?.lastFailure) return { action: "fail", reason: "durable_sccE_failure" };
   if (state?.status === "building") {
     return { action: "retry", reason: signal ? `external_signal:${signal}` : `external_exit:${String(exitCode)}` };
@@ -115,7 +160,13 @@ export async function runBrainInitialization(options) {
       }
       if (before?.status === "complete") return await printReceipt(options.receiptPath);
       if (before && before.status !== "building") throw new Error(`Initialization state cannot resume from ${String(before.status)}`);
-      if (before?.lastFailure) throw new Error("Brain initialization has a durable failure; resolve it before resuming the same build");
+      if (before?.lastFailure && !isEnvironmentalFailure(before.lastFailure)) {
+        throw new Error("Brain initialization has a durable failure; resolve it before resuming the same build");
+      }
+      if (before?.lastFailure) {
+        console.error(JSON.stringify({ schema: "scce.brain_initialization_supervisor.v1", status: "resuming_after_environmental_failure",
+          lane: before.lastFailure.lane ?? null, message: String(before.lastFailure.message ?? "").slice(0, 300) }));
+      }
       const resume = before?.status === "building";
       const childArgs = [`--max-old-space-size=${options.nodeHeapMb}`, BUILDER_PATH, ...options.builderArgs, ...(resume ? ["--resume"] : [])];
       const outcome = await new Promise((resolve, reject) => {

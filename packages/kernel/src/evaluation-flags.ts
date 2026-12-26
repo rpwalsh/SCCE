@@ -11,7 +11,7 @@ export const EVALUATION_CONDITION_IDS = [
   "no_graph",
   "lexical_only",
   "no_support_engine",
-  "deterministic_mouth",
+  "no_learned_mouth",
   "no_language_memory",
   "no_incremental_learning",
   "no_shard_router"
@@ -45,7 +45,7 @@ export interface EvaluationFeatureFlags {
   readonly lexicalOnly: boolean;
   readonly disableLearnedSemantics: boolean;
   readonly disableSupportEngine: boolean;
-  readonly deterministicMouth: boolean;
+  readonly disableLearnedMouth: boolean;
   readonly disableLanguageMemory: boolean;
   readonly disableIncrementalLearning: boolean;
   readonly disableShardRouter: boolean;
@@ -99,7 +99,7 @@ const ALL_ENABLED: EvaluationFeatureFlags = Object.freeze({
   lexicalOnly: false,
   disableLearnedSemantics: false,
   disableSupportEngine: false,
-  deterministicMouth: false,
+  disableLearnedMouth: false,
   disableLanguageMemory: false,
   disableIncrementalLearning: false,
   disableShardRouter: false
@@ -123,7 +123,7 @@ const CONDITION_FLAGS: Readonly<Record<EvaluationConditionId, EvaluationFeatureF
     disableGraphRefinement: true
   }),
   no_support_engine: flags({ disableSupportEngine: true }),
-  deterministic_mouth: flags({ deterministicMouth: true }),
+  no_learned_mouth: flags({ disableLearnedMouth: true }),
   no_language_memory: flags({ disableLanguageMemory: true }),
   no_incremental_learning: flags({ disableIncrementalLearning: true }),
   no_shard_router: flags({ disableShardRouter: true })
@@ -248,7 +248,7 @@ function disabledComponentsForFlags(value: EvaluationFeatureFlags): EvaluationCo
   if (value.disableGraph) disabled.push("graph");
   if (value.disableLearnedSemantics) disabled.push("learned-semantics");
   if (value.disableSupportEngine) disabled.push("support-engine");
-  if (value.deterministicMouth) disabled.push("learned-mouth");
+  if (value.disableLearnedMouth) disabled.push("learned-mouth");
   if (value.disableLanguageMemory) disabled.push("language-memory");
   if (value.disableIncrementalLearning) disabled.push("incremental-learning");
   if (value.disableShardRouter) disabled.push("shard-router");

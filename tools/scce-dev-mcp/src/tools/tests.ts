@@ -1,8 +1,43 @@
 // SCCE. Copyright (c) 2026 Ryan P. Walsh. All rights reserved.
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { runProcess, truncate } from '../lib/run.js';
 import { resolveCommand, UnknownCommandError, UnsupportedFilterError, InvalidFilterError, listCommands } from '../lib/commands.js';
 import { resolveRepositoryRoot } from '../lib/repoRoot.js';
+
+/**
+ * The registry's test entries are root package.json scripts that wrap a
+ * single node tool (`test:unit` -> tools/test-unit-sharded.mjs,
+ * `test:structural` -> vitest). They were previously invoked through
+ * `pnpm`, which fails with spawn pnpm ENOENT on any host without a pnpm
+ * shim on PATH even though both tools are installed in the repository
+ * itself. Run the wrapped tool directly with the current node binary --
+ * the same fix 6b96c9b applied to repo_deadcode/repo_deps. Other registry
+ * entries (build/validate/...) keep the pnpm resolution unchanged.
+ */
+const STRUCTURAL_TEST_FILES = [
+  'packages/kernel/src/__tests__/runtime-coherence.test.ts',
+  'packages/kernel/src/__tests__/discourse-state.test.ts',
+  'packages/kernel/src/__tests__/postgres-contract.test.ts'
+];
+
+function directNodeResolution(
+  root: string,
+  resolved: { command: string; args: string[]; timeoutMs: number }
+): { command: string; args: string[]; timeoutMs: number } {
+  if (resolved.command !== 'pnpm') return resolved;
+  const [script, ...rest] = resolved.args;
+  if (script === 'test:unit') {
+    const entry = join(root, 'tools', 'test-unit-sharded.mjs');
+    if (existsSync(entry)) return { command: process.execPath, args: [entry, ...rest], timeoutMs: resolved.timeoutMs };
+  }
+  if (script === 'test:structural') {
+    const entry = join(root, 'node_modules', 'vitest', 'vitest.mjs');
+    if (existsSync(entry)) return { command: process.execPath, args: [entry, 'run', ...STRUCTURAL_TEST_FILES], timeoutMs: resolved.timeoutMs };
+  }
+  return resolved;
+}
 
 export async function handleTestRun(args: { commandId?: string; filter?: string; maxOutputLines?: number }): Promise<string> {
   const maxOutputLines = args.maxOutputLines ?? 200;
@@ -13,12 +48,14 @@ export async function handleTestRun(args: { commandId?: string; filter?: string;
   } catch (error) {
     return commandResolutionError(error, commandId);
   }
+  const root = resolveRepositoryRoot();
+  const direct = directNodeResolution(root, resolved);
   const status = await runProcess({
     commandId,
-    command: resolved.command,
-    args: resolved.args,
-    cwd: resolveRepositoryRoot(),
-    timeoutMs: resolved.timeoutMs
+    command: direct.command,
+    args: direct.args,
+    cwd: root,
+    timeoutMs: direct.timeoutMs
   });
   const combined = [status.stdout, status.stderr].filter(Boolean).join('\n');
   return JSON.stringify({
@@ -44,12 +81,14 @@ export async function handleTestFailures(args: { commandId?: string; maxFailures
   } catch (error) {
     return commandResolutionError(error, commandId);
   }
+  const root = resolveRepositoryRoot();
+  const direct = directNodeResolution(root, resolved);
   const status = await runProcess({
     commandId,
-    command: resolved.command,
-    args: resolved.args,
-    cwd: resolveRepositoryRoot(),
-    timeoutMs: resolved.timeoutMs
+    command: direct.command,
+    args: direct.args,
+    cwd: root,
+    timeoutMs: direct.timeoutMs
   });
   const combined = [status.stdout, status.stderr].join('\n');
   const result: Record<string, unknown> = {

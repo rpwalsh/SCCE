@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { canonicalTemporalCoordinates, createHasher, createIngestStageTracer, validatePooledLanguageProfileOwnership, type LanguageProfile, type SourceInductionBatchExecution } from "@scce/kernel";
 import { createWikipediaInputManifest } from "../wikipedia-input-manifest.js";
-import { createWikipediaV3Ingestor } from "../wikipedia-v3-ingestor.js";
+import { commitWikipediaLanguageSubShards, createWikipediaIngestor, planWikipediaLanguageSubShards } from "../wikipedia-ingestor.js";
 import { corpusSegmentationInputRecipe } from "../corpus-segmentation-producer.js";
 import { rawCorpusSegmentationFixture } from "../../../kernel/src/__tests__/fixtures/raw-corpus-segmentation.js";
 import * as boundary from "../../../kernel/src/boundary-estimator.js";
@@ -86,7 +86,7 @@ describe("Wikipedia shard graph dependency validation", () => {
           putLanguagePatterns: async () => {}, putSemanticFrames: async () => {}
         }
       } as any;
-      const ingestor = createWikipediaV3Ingestor({ storage,
+      const ingestor = createWikipediaIngestor({ storage,
         config: { runtime: { tempRoot: root, corpusSegmentation: declaration, ...(workers ? { sourceInductionExecution: executionPolicy } : {}),
           corpora: { wikipedia: { ngramShardChars: 100_000, ngramMaxOrder: 2, ngramVocabularyLimit: 32 } } } } as any });
       const samples = Array.from({ length: 80 }, (_, index) => {
@@ -158,5 +158,62 @@ describe("Wikipedia shard graph dependency validation", () => {
       vi.restoreAllMocks();
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("durable sub-shard commit (item 2)", () => {
+  const sample = (index: number, chars: number) => ({ uri: `wikipedia://fixture/page/${index}`, title: `T${index}`, text: "x".repeat(chars) });
+  const sampleChars = (item: ReturnType<typeof sample>) => (item.title?.length ?? 0) + 1 + item.text.length;
+
+  it("plans ~240k whole-sample sub-shards and never splits a sample", () => {
+    const samples = Array.from({ length: 12 }, (_, index) => sample(index, 100_000));
+    const planned = planWikipediaLanguageSubShards(samples, sampleChars);
+    expect(planned.length).toBeGreaterThan(1);
+    expect(planned.flat()).toEqual(samples);
+    for (const group of planned) {
+      const chars = group.reduce((sum, item, index) => sum + sampleChars(item) + (index ? 2 : 0), 0);
+      expect(chars).toBeLessThanOrEqual(240_000);
+    }
+    expect(planWikipediaLanguageSubShards([sample(0, 500_000)], sampleChars)).toHaveLength(1);
+  });
+
+  it("kill after a sub-shard commit resumes without double-training; checkpoints advance only at the end", async () => {
+    const samples = Array.from({ length: 12 }, (_, index) => sample(index, 100_000));
+    // Durable state: journal pending + block checkpoints, mutated only inside
+    // the simulated sub-shard transaction (commit callback).
+    let journalPending = [...samples];
+    let blockCheckpointsAdvanced = 0;
+    const trainedUris: string[] = [];
+    let killAfterFirstCommit = true;
+    const runFlush = (pending: typeof samples) => commitWikipediaLanguageSubShards({
+      samples: pending,
+      sampleChars,
+      ingest: async (subSamples, commit) => {
+        // Train + commit atomically; a kill before commit would roll both back.
+        const trained = { uris: subSamples.map(item => item.uri) };
+        await commit(trained);
+        trainedUris.push(...trained.uris);
+        if (killAfterFirstCommit) { killAfterFirstCommit = false; throw new Error("simulated kill after first sub-shard commit"); }
+        return trained;
+      },
+      commitProgress: async (_trained, remaining, isFinal) => {
+        journalPending = [...remaining];
+        if (isFinal) blockCheckpointsAdvanced++;
+      },
+      onSubShardCommitted: remaining => { journalPending = [...remaining]; }
+    });
+    await expect(runFlush(journalPending)).rejects.toThrow("simulated kill");
+    // First sub-shard durable, journal shrunk, block checkpoints NOT advanced.
+    expect(trainedUris.length).toBeGreaterThan(0);
+    expect(trainedUris.length).toBeLessThan(samples.length);
+    expect(journalPending.map(item => item.uri)).toEqual(samples.slice(trainedUris.length).map(item => item.uri));
+    expect(blockCheckpointsAdvanced).toBe(0);
+    // Resume from the journal remainder: regroups identically, trains only the rest.
+    const resumed = await runFlush(journalPending);
+    expect(resumed.length).toBeGreaterThan(0);
+    expect(journalPending).toEqual([]);
+    expect(blockCheckpointsAdvanced).toBe(1);
+    expect([...trainedUris].sort()).toEqual(samples.map(item => item.uri).sort());
+    expect(new Set(trainedUris).size).toBe(samples.length);
   });
 });

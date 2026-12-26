@@ -2,6 +2,7 @@
 // Proprietary: made available for inspection only. No license granted except by separate written agreement. See LICENSE.
 import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
+import { killProcessGroup, processGroupSpawnOptions } from "./process-group.js";
 import { chmod, lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -445,6 +446,7 @@ async function runBoundedProcess(input: {
       env: dockerCliEnvironment(),
       shell: false,
       windowsHide: true,
+      ...processGroupSpawnOptions(),
       stdio: [input.inputChunks ? "pipe" : "ignore", "pipe", "pipe"]
     });
     const stdout: Buffer[] = [];
@@ -458,7 +460,7 @@ async function runBoundedProcess(input: {
       cleaning ??= input.cleanup?.().catch(() => undefined) ?? Promise.resolve();
     };
     const stop = (): void => {
-      if (!child.killed) child.kill("SIGKILL");
+      killProcessGroup(child);
       cleanup();
     };
     const collect = (target: Buffer[], chunk: unknown): void => {

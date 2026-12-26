@@ -129,7 +129,7 @@ import type {
   SemanticFrameRecord
 } from "./storage.js";
 import type { ScceStorage } from "./storage.js";
-import { dominantScriptId, reconstructFromSegmentationModel, segmentUnicodeSurfaceV2 } from "./unicode-segmentation-v2.js";
+import { dominantScriptId, reconstructFromSegmentationModel, buildSegmentationModel } from "./segmentation-model.js";
 import { isSourceRoleProjectionBlankCodePoint } from "./unicode-segmentation.js";
 import type { InformationLabel } from "./types.js";
 import { segmentationAggregateInformationLabel, segmentationAggregateKeyId, segmentationAggregateSpacedRatio } from "./segmentation-aggregate.js";
@@ -359,7 +359,31 @@ export function compileLanguageTrainingBatch(input: {
     maxCountersPerOrder: batch.maxCountersPerOrder,
     vocabularyLimit: batch.vocabularyLimit,
     retainObservations: batch.retainNgramObservations,
-    retainSemanticFrames: index === 0
+    retainSemanticFrames: index === 0,
+    // KN is decoupled from per-chunk memories: chunks contribute symbols and
+    // artifacts only; exactly one model is fit below per population
+    // (profileId, sourceSystem, languageHint, maxOrder) over the full batch.
+    deferKneserNeyModel: true
+  }));
+  const knPopulations = new Map<string, { population: (typeof memories)[number]["knPopulation"]; symbols: string[] }>();
+  for (const memory of memories) {
+    const key = canonicalStringify(memory.knPopulation);
+    const group = knPopulations.get(key) ?? { population: memory.knPopulation, symbols: [] };
+    for (const symbol of memory.trainingSymbols) group.symbols.push(symbol);
+    knPopulations.set(key, group);
+  }
+  const knModels = [...knPopulations.values()].map(group => input.runtime.fitKneserNeyModel({
+    streamId: batch.streamId,
+    sourceSystem: group.population.sourceSystem ?? undefined,
+    profile: batch.profile,
+    sourceVersionId: batch.sourceVersionId,
+    symbols: group.symbols,
+    text: batch.text,
+    createdAt: batch.createdAt,
+    maxOrder: group.population.maxOrder,
+    vocabularyLimit: jsonObject(memories[0]?.audit ?? {}).trainingOptions
+      ? Number((jsonObject(memories[0]!.audit).trainingOptions as { vocabularyLimit?: number }).vocabularyLimit ?? 24_000)
+      : 24_000
   }));
   const constructionSplit = induceNaturalLanguage ? induction.split : splitConstructionEvidence(formalCode ? [] : ownedConstructionEvidence, input.hasher);
   const inducedLanguageProducts = induceNaturalLanguage
@@ -774,7 +798,7 @@ export function compileLanguageTrainingBatch(input: {
     ...ownedCreativePatterns.filter(pattern => !isLanguageConstructionPattern(pattern))
   ]);
   let semanticFrames = uniqueRecords(memories.flatMap(memory => memory.semanticFrames));
-  const rawModels = uniqueRecords(memories.flatMap(memory => memory.models));
+  const rawModels = uniqueRecords(knModels);
   const compileOptions = jsonObject(memories[0]?.audit ?? {}).trainingOptions;
   const stamped = batch.canonicalSource && batch.sourceSystem && compileOptions
     ? stampSourceLanguageCompilation({ owner: { ...batch.canonicalSource, sourceVersionId: batch.sourceVersionId }, profileId: batch.profile.id,
@@ -852,6 +876,10 @@ export function compileLanguageTrainingBatch(input: {
       chunks: textChunks.length,
       chunkUtf16Lengths: textChunks.map(text => text.length),
       completeInputCoverage: textChunks.join("") === batch.text,
+      kn: {
+        fits: knModels.length,
+        populations: [...knPopulations.values()].map(group => ({ ...group.population, trainingSymbols: group.symbols.length }))
+      },
       memory: memories.map(memory => jsonObject(memory.audit)),
       suppliedConstructionSets: batch.constructionSets?.length ?? 0,
       inducedConstructionSets: inducedSets.length,
@@ -997,7 +1025,7 @@ export interface PreparedLanguageTrainingSegmentation {
     corpusRole: string;
     activeImportVersion: string;
   };
-  model: ReturnType<typeof segmentUnicodeSurfaceV2>;
+  model: ReturnType<typeof buildSegmentationModel>;
   observedAt: number;
   principals: readonly string[];
 }
@@ -1012,7 +1040,7 @@ export function prepareLanguageTrainingSegmentation(input: {
   principals?: readonly string[];
 }): PreparedLanguageTrainingSegmentation | undefined {
   if (input.corpusRole === CORPUS_ROLE_IDS.softwareSymbolic || !input.batch.text.trim()) return undefined;
-  const model = segmentUnicodeSurfaceV2(input.batch.text, input.hasher);
+  const model = buildSegmentationModel(input.batch.text, input.hasher);
   if (input.hasher.digestHex(reconstructFromSegmentationModel(model)) !== model.reconstructionHash) {
     throw new Error("segmentation model does not reconstruct its own surface; refusing to fold it into the corpus aggregate");
   }

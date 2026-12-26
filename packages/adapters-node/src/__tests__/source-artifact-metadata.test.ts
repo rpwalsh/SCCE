@@ -32,6 +32,7 @@ function fixture(suffix = "", inherited: Record<string, JsonValue> = {}, schema 
   const state = { accessible: true, row }, calls: Array<{ sql: string; params: unknown[] }> = [];
   const host: CreativeEventStorageHost = { transaction: async operation => operation(), table: name => `"fixture"."${name}"`, requireWritableInformationLabel: value => value ?? label,
     informationAccessPredicate: (alias, first) => ({ sql: `${alias}.information_label->>'tenantId'=$${first}`, params: [label.tenantId] }),
+    internedInformationAccessPredicate: (alias, first) => ({ sql: `${alias}.information_label_id IS NOT NULL OR $${first}::text='x'`, params: [label.tenantId] }),
     query: async <T>(sql: string, params: unknown[] = []): Promise<T[]> => { calls.push({ sql, params }); return state.accessible && (params[0] as string[]).includes(state.row.id) ? [clone(state.row) as T] : []; } };
   const codec = createSourceArtifactMetadataCodec(host);
   const originals = [stamped.units[0]!.metadata, stamped.patterns[0]!.patternJson, stamped.semanticFrames[0]!.frameJson, stamped.models[0]!.modelJson];
@@ -98,21 +99,24 @@ describe("canonical source artifact metadata", () => {
     await expect(f.codec.decodeMany([{ value: stored, informationLabel: label }])).rejects.toThrow("metadata");
   });
 
-  it.each(["scce.language_construction_pattern.v1", "scce.induced_language_model.semantic_memory.v1"])("shares only exact allowed inherited scalar provenance in %s", async schema => {
+  it.each(["scce.language_construction_pattern.v1", "scce.induced_language_model.semantic_memory.v1"])("factors shared scalars except SQL-inline roots in %s", async schema => {
     const provenance = { sourceUri: "fixture://human/\u96ea/e\u0301", sourceHash: "sha256:owned", sourceSystemId: "source:owned", title: "Original e\u0301 title",
       authorship: "human_authored", corpusRole: "opaque.corpus.role", forceClass: "learned_language_prior", provenanceClass: "source_owned",
       transcriptSchema: "scce.dialogue_transcript.v1", annotatedTurns: 222 };
     const inline = { relativePath: "original.rs", streamUri: "fixture://original.rs", formalLanguage: "rust", parameterCount: 3, language: "opaque.language",
-      unknownScalar: "not opted in", scalar: "kept", nullValue: null, sourceSystem: "fixture" };
-    const f=fixture("provenance", {...provenance,...inline}, schema), value=f.originals[1];
+      sourceSystem: "fixture" };
+    const factoredScalars = { unknownScalar: "shared stamp", scalar: "kept", nullValue: null, dumpPath: "/corpus/dump.xml.bz2", pageId: "42" };
+    const f=fixture("provenance", {...provenance,...inline,...factoredScalars}, schema), value=f.originals[1];
     const [encoded]=await f.codec.encodeMany([{artifactFamily:"language_pattern",value,informationLabel:label}]);
-    for(const key of Object.keys(provenance))expect(object(encoded)).not.toHaveProperty(key);
+    for(const key of [...Object.keys(provenance), ...Object.keys(factoredScalars)])expect(object(encoded)).not.toHaveProperty(key);
     for(const [key,member] of Object.entries(inline))expect(object(encoded)[key]).toEqual(member);
     const restored=(await f.codec.decodeMany([{value:JSON.parse(JSON.stringify(encoded)),informationLabel:label}]))[0];
     expect(restored).toEqual(value);expect(canonicalDigestHex(restored,hasher)).toBe(canonicalDigestHex(value,hasher));
     for(const familyValue of [f.originals[0],f.originals[2],f.originals[3]]){
       const [other]=await f.codec.encodeMany([{value:familyValue,informationLabel:label}]);
-      for(const [key,member] of Object.entries(provenance))expect(object(other)[key]).toEqual(member);
+      for(const key of Object.keys(provenance))expect(object(other)).not.toHaveProperty(key);
+      for(const [key,member] of Object.entries(inline))expect(object(other)[key]).toEqual(member);
+      expect(await f.codec.decodeMany([{value:JSON.parse(JSON.stringify(other)),informationLabel:label}])).toEqual([familyValue]);
     }
     const changed:Record<string,unknown>={...object(value),title:"locally learned override"};delete changed.sourceUri;
     const [different]=await f.codec.encodeMany([{artifactFamily:"language_pattern",value:changed,informationLabel:label}]);
@@ -123,10 +127,12 @@ describe("canonical source artifact metadata", () => {
     const unbound={...object(value)};delete unbound.sourceCompilationId;
     expect((await f.codec.encodeMany([{artifactFamily:"language_pattern",value:unbound,informationLabel:label}]))[0]).toBe(unbound);
   });
-  it("keeps scalar provenance inline for arbitrary pattern schemas",async()=>{
-    const f=fixture("other",{title:"attested title",sourceUri:"fixture://owned"});
+  it("factors scalar provenance for arbitrary pattern schemas, keeping SQL roots inline",async()=>{
+    const f=fixture("other",{title:"attested title",sourceUri:"fixture://owned",dumpPath:"/corpus/dump.xml.bz2"});
     const [encoded]=await f.codec.encodeMany([{artifactFamily:"language_pattern",value:f.originals[1],informationLabel:label}]);
-    expect(object(encoded).title).toBe("attested title");expect(object(encoded).sourceUri).toBe("fixture://owned");
+    expect(object(encoded)).not.toHaveProperty("title");expect(object(encoded)).not.toHaveProperty("sourceUri");
+    expect(object(encoded)).not.toHaveProperty("dumpPath");expect(object(encoded).sourceSystem).toBe("fixture");
+    expect(await f.codec.decodeMany([{value:JSON.parse(JSON.stringify(encoded)),informationLabel:label}])).toEqual([f.originals[1]]);
   });
   it("stores inherited objects once and reconstructs all four artifact families exactly", async () => {
     const f = fixture(), before = clone(f.originals);
