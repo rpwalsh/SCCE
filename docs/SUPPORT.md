@@ -17,9 +17,8 @@
   the repository's Security tab (see [SECURITY.md](../SECURITY.md)).
   There is no bug bounty and no guaranteed response-time SLA.
 - **Licensing questions:** an issue labelled `licensing`, or contact the
-  repository owner. Proposed evaluation terms are in
-  [EVALUATION_LICENSE.md](EVALUATION_LICENSE.md) is an optional proposal,
-  not an offer; the inspection-only license is already chosen.
+  repository owner. The source is inspection-only under [LICENSE](../LICENSE);
+  any other use requires a separate written agreement with the owner.
 
 ## What does not exist
 

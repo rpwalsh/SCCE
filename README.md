@@ -110,6 +110,6 @@ Fastest proof, with Docker: `node tools/init.mjs`, `docker compose up --build`, 
 | `packages/cli` | Ingestion, training, inspection, and operations |
 | `packages/vscode` | Reviewed workspace integration |
 
-[Evaluation license proposal](docs/EVALUATION_LICENSE.md) · [Source terms](LICENSE) · [Support](docs/SUPPORT.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+[Source terms](LICENSE) · [Support](docs/SUPPORT.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 [![Ryan P. Walsh](.github/ryan-p-walsh.svg)](https://github.com/rpwalsh)
