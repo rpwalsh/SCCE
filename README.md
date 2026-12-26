@@ -21,6 +21,30 @@ The engine runs on your CPU, with PostgreSQL holding durable memory. Local opera
 
 [Visit the SCCE project site at rpwalsh.com](https://rpwalsh.com/)
 
+## See it
+
+Real captures of the running system (December 2026), not mockups.
+
+**Workbench — an answer with its source.** The engine answers from its learned brain and names the exact source the answer came from.
+
+![Workbench chat answering "Who is Albert Einstein?" with the source passage cited](docs/screenshots/workbench-chat.png)
+
+**Workbench — evidence details open.** Follow-up questions stay grounded; the details pane exposes the answer's graph identity for inspection.
+
+![Workbench answering Star Trek questions with the evidence details pane open](docs/screenshots/workbench-evidence-details.png)
+
+**Workbench — a false premise, answered from evidence.** Asked whether Apollo 11 landed on Mars, the engine answers with what its evidence actually says — and separately reports where it has no evidence yet.
+
+![Workbench answering "Did Apollo 11 land on Mars?" from its evidence](docs/screenshots/workbench-false-premise.png)
+
+**Workbench — a decline is an answer.** With no admissible evidence, the runtime declines instead of inventing one.
+
+![Workbench declining "What was Albert Einstein's shoe size?" with "runtime declined: no admissible answer surface"](docs/screenshots/workbench-decline.png)
+
+**VS Code — the same brain in the editor.** The extension's chat panel works against the local service and the workspace it has actually read, with brain status in the output pane.
+
+![SCCE chat panel inside VS Code beside a TypeScript workspace file](docs/screenshots/vscode.png)
+
 ## Your knowledge, working together
 
 | Bring to SCCE | Put it to work |
