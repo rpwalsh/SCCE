@@ -104,6 +104,24 @@ for (const [from, to] of EXTRA) {
   mkdirSync(path.dirname(path.join(outDir, to)), { recursive: true });
   cpSync(source, path.join(outDir, to), { recursive: statSync(source).isDirectory() });
 }
+// The shipped compose file must only reference build targets that exist in
+// the shipped runtime Dockerfile. The repo compose's `evaluation` service
+// targets the from-source Dockerfile's `evaluation` stage (full build tree +
+// sealed-eval kit), neither of which the prebuilt artifact contains, so that
+// service -- and its dedicated volumes -- are removed from the artifact copy.
+// The repo's own compose.yaml is left untouched.
+const shippedComposePath = path.join(outDir, "compose.yaml");
+if (existsSync(shippedComposePath)) {
+  const compose = readFileSync(shippedComposePath, "utf8");
+  const withoutEvaluation = compose
+    .replace(/\n {2}evaluation:\n(?: {4,}.*\n| *\n)+?(?=secrets:)/u, "\n")
+    .replace(/^ {2}evaluation-(?:workspace|scratch):\n/gmu, "");
+  if (withoutEvaluation === compose || withoutEvaluation.includes("target: evaluation")) {
+    console.error("package-release: failed to strip the evaluation service from the shipped compose.yaml");
+    process.exit(1);
+  }
+  writeFileSync(shippedComposePath, withoutEvaluation);
+}
 try { chmodSync(path.join(outDir, "packages/cli/dist/index.js"), 0o755); } catch { /* Windows */ }
 writeFileSync(path.join(outDir, "INSTALL.md"), [
   `# SCCE ${version} -- installable artifact (prebuilt)`,
