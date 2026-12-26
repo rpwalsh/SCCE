@@ -23,7 +23,8 @@ import type { SourceReferenceBindingDeclaration } from "./source-reference-bindi
 import { LANGUAGE_CONSTRUCTION_PUBLICATION, publishCompiledLanguagePatterns } from "./language-pattern-publication.js";
 import {
   compileLanguageTrainingBatch,
-  observeLanguageTrainingSegmentation
+  observeLanguageTrainingSegmentation,
+  summarizeLanguageTrainingAuditForEvent
 } from "./language-training-batch.js";
 import { CORPUS_ROLE_IDS, CORPUS_SOURCE_SYSTEM_IDS, canonicalCorpusSourceSystemId, corpusSourceAlias, corpusRoleIdForSourceSystem, DEFAULT_NGRAM_SETTINGS } from "./corpus-registry.js";
 import {
@@ -659,7 +660,7 @@ export function createIngestionRuntime(options: {
           typeId: "SymbolPatternLearned",
           payload: requestRequirementLearning || creativeEventCompatibilityLearning
             ? toJsonValue({
-              languageMemory: compiledBatch.audit,
+              languageMemory: summarizeLanguageTrainingAuditForEvent(compiledBatch.audit, hasher),
               ...(requestRequirementLearning
                 ? { requestRequirements: requestRequirementLearning.audit }
                 : {}),
@@ -667,7 +668,7 @@ export function createIngestionRuntime(options: {
                 ? { creativeEventCompatibility: creativeEventCompatibilityLearning.audit }
                 : {})
             })
-            : compiledBatch.audit
+            : summarizeLanguageTrainingAuditForEvent(compiledBatch.audit, hasher)
         })));
         } else {
           events.push(await append(eventFactory.create({ episodeId, typeId: "SymbolPatternLearned", payload: { skipped: "no language-bearing observations", uri: file.uri, typedIngest: slimTypedIngestDiagnostics(typedProjection.diagnostics) } })));

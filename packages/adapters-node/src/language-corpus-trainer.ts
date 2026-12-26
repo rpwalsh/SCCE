@@ -1362,8 +1362,11 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
     typeId: "SymbolPatternLearned",
     payload: {
       // The full audit diagnostics tree is not ledger material (see summarizeLanguageTrainingAuditForEvent):
-      // the event carries its identity and digest; the tree itself travels in this call's returned result.
+      // the event carries its identity and digest plus the audit's own bounded receipts; the tree itself
+      // travels in this call's returned result.
       audit: summarizeLanguageTrainingAuditForEvent(compiledBatch.audit, hasher),
+      graphSurfaceAlignment: jsonRecord(compiledBatch.audit).graphSurfaceAlignment ?? null,
+      constructionObservationReceipt: jsonRecord(compiledBatch.audit).constructionObservationReceipt ?? null,
       segmentation: toJsonValue(input.preparedCorpusSegmentation!.identity),
       sourceSystem,
       sourceSystemId,
@@ -1392,8 +1395,11 @@ async function prepareLanguageCorpusTrainingInternal(input: LanguageCorpusTraini
       },
       compilerRecipe: languageCorpusTrainingRecipeId(sourceSystem),
       graphProjection: { mode: input.graphSnapshotAdditions ? "stored_graph_plus_source_projection" : "stored_graph_snapshot", dependencyDigest: graphSnapshotDigest(batchGraphSnapshot) },
-      // No corpusMetadata copy: it is the source record's own metadata (the largest single payload key,
-      // ~12 KB of outbound links and page structure), recoverable from the source by sourceVersionId.
+      // The learned rows are stamped without the shard's page list; the event is the one place that keeps
+      // it (provenance-once). It keeps the metadata's identity fields only -- the full record (outbound
+      // links, page structure, normalization trees) was the largest single payload key at ~12 KB and is
+      // recoverable from the source record by sourceVersionId.
+      corpusMetadata: slimCorpusMetadataForEvent(metadata),
       ...(input.acquisitionProvenance ? { acquisitionProvenance: input.acquisitionProvenance } : {})
     }
   });
@@ -1976,6 +1982,19 @@ function verifiedPublicCorpusLabel(sourceSystem: string): InformationLabel {
     exportClass: "public",
     mergePolicy: "same_owner"
   };
+}
+
+/** The event-ledger form of corpus metadata: identity fields only (see the SymbolPatternLearned payload). */
+function slimCorpusMetadataForEvent(metadata: JsonValue): JsonValue {
+  const record = jsonRecord(metadata);
+  const slim: Record<string, JsonValue> = {};
+  for (const key of ["sourceVersionIds", "shardUri", "title", "sourceSystemId", "pageId", "sourceUri"]) {
+    const value = record[key];
+    if (typeof value === "string" || (Array.isArray(value) && value.every(item => typeof item === "string"))) {
+      slim[key] = value;
+    }
+  }
+  return toJsonValue(slim);
 }
 
 function jsonRecord(value: JsonValue | undefined): Record<string, JsonValue> {

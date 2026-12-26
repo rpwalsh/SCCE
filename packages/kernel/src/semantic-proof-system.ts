@@ -173,7 +173,7 @@ export function createSemanticProofSystem(options: { hasher?: Hasher; dimensions
 
     atomizeGraph(nodes: readonly GraphNode[] = [], evidence: readonly EvidenceSpan[] = []): SemanticAtom[] {
       const certifyingEvidenceIds = certifyingEvidenceIdSet(evidence);
-      return atomizeGraphNodes(nodes, hasher, dimensions, certifyingEvidenceIds);
+      return atomizeGraphNodes(nodes, hasher, dimensions, certifyingEvidenceIds, evidenceTextResolver(evidence));
     },
 
     unify(left: SemanticAtom, right: SemanticAtom): SemanticUnification {
@@ -196,7 +196,7 @@ export function createSemanticProofSystem(options: { hasher?: Hasher; dimensions
       // certification; only the current proof boundary over the exact spans
       // may restore factual eligibility.
       const certifyingEvidenceIds = certifyingEvidenceIdSet(input.evidence);
-      const graphAtoms = atomizeGraphNodes(input.nodes ?? [], hasher, dimensions, certifyingEvidenceIds).slice(0, 2048);
+      const graphAtoms = atomizeGraphNodes(input.nodes ?? [], hasher, dimensions, certifyingEvidenceIds, evidenceTextResolver(input.evidence)).slice(0, 2048);
       const activeAtoms = applyFieldMass([...evidenceAtoms, ...graphAtoms], input.field);
       const allSupportAtoms = activeAtoms.length ? activeAtoms : [...evidenceAtoms, ...graphAtoms];
       // What counts as one source, for the purpose of two of them disagreeing.
@@ -277,7 +277,8 @@ export function atomizeText(input: {
 }): SemanticAtom[] {
   const hasher = input.hasher ?? createHasher();
   const dimensions = Math.max(16, Math.floor(input.dimensions ?? 64));
-  const sentences = splitSemanticSentences(input.text).slice(0, input.maxAtoms ?? 256);
+  const segments = splitSemanticSentencesWithRanges(input.text).slice(0, input.maxAtoms ?? 256);
+  const sentences = segments.map(segment => segment.text);
   const sentenceSymbols = sentences.map(sentence => symbolizeData(sentence));
   const relationModel = compileRelationHypothesisModel({
     observations: sentenceSymbols.map((symbols, sentenceIndex) => ({
@@ -329,6 +330,7 @@ export function atomizeText(input: {
       modality: modalityFromSurface(sentence, symbols, input.source, grounded),
       source: input.source,
       sourceText: sentence,
+      ...(segments[sentenceIndex]?.range ? { sourceTextRange: segments[sentenceIndex]!.range } : {}),
       evidenceIds: input.evidenceIds ?? [],
       nodeIds: [],
       vector,
@@ -344,14 +346,15 @@ function atomizeGraphNodes(
   nodes: readonly GraphNode[],
   hasher: Hasher,
   dimensions: number,
-  certifyingEvidenceIds: ReadonlySet<string>
+  certifyingEvidenceIds: ReadonlySet<string>,
+  resolveSourceText?: (evidenceId: string) => string | undefined
 ): SemanticAtom[] {
   const atoms: SemanticAtom[] = [];
   for (const node of nodes) {
     // A node that already carries a proposition is read back as that proposition. Re-deriving one from the node's
     // text would make the stored predicate, roles and constraints advisory, and the answer would then depend on
     // whichever relation model happened to be in hand at read time rather than on what was established at write.
-    const stored = propositionAtomFromNode(node, hasher, dimensions, certifyingEvidenceIds);
+    const stored = propositionAtomFromNode(node, hasher, dimensions, certifyingEvidenceIds, resolveSourceText);
     if (stored) {
       atoms.push(stored);
       continue;
@@ -385,6 +388,12 @@ function atomizeGraphNodes(
     }
   }
   return atoms;
+}
+
+/** Span text by evidence id, for resolving stored proposition text references at hydration. */
+function evidenceTextResolver(evidence: readonly EvidenceSpan[]): (evidenceId: string) => string | undefined {
+  const byId = new Map(evidence.map(span => [String(span.id), span.text] as const));
+  return (evidenceId: string) => byId.get(evidenceId);
 }
 
 function certifyingEvidenceIdSet(evidence: readonly EvidenceSpan[]): Set<string> {
@@ -1147,27 +1156,47 @@ function applyFieldMass(atoms: SemanticAtom[], field: FieldState | undefined): S
   });
 }
 
-function splitSemanticSentences(text: string): string[] {
-  const cleaned = text.replace(/\u0000/g, " ").replace(/\s+/g, " ").trim();
+/** The canonical cleaning splitSemanticSentences applies before splitting; a stored (span, range) reference indexes into this form. */
+export function cleanSemanticText(text: string): string {
+  return text.replace(/\u0000/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export interface SemanticSentenceSegment {
+  text: string;
+  /** Char range of text inside cleanSemanticText(source); absent for the symbol-chunk fallback, whose segments are synthesized joins, not substrings. */
+  range?: { start: number; end: number };
+}
+
+export function splitSemanticSentencesWithRanges(text: string): SemanticSentenceSegment[] {
+  const cleaned = cleanSemanticText(text);
   if (!cleaned) return [];
-  const segments: string[] = [];
+  const segments: SemanticSentenceSegment[] = [];
+  const pushTrimmed = (rawStart: number, rawEnd: number): void => {
+    let start = rawStart;
+    let end = rawEnd;
+    while (start < end && cleaned[start] === " ") start++;
+    while (end > start && cleaned[end - 1] === " ") end--;
+    if (start < end) segments.push({ text: cleaned.slice(start, end), range: { start, end } });
+  };
   let start = 0;
   for (let i = 0; i < cleaned.length; i++) {
     const c = cleaned[i]!;
     const next = cleaned[i + 1] ?? "";
     if ((c === "." || c === "!" || c === "?" || c === ";" || c === "\n") && (next === " " || next === "")) {
-      const segment = cleaned.slice(start, i + 1).trim();
-      if (segment) segments.push(segment);
+      pushTrimmed(start, i + 1);
       start = i + 1;
     }
   }
-  const tail = cleaned.slice(start).trim();
-  if (tail) segments.push(tail);
+  pushTrimmed(start, cleaned.length);
   if (segments.length > 0) return segments;
   const symbols = symbolizeData(cleaned);
-  const out: string[] = [];
-  for (let i = 0; i < symbols.length; i += 32) out.push(symbols.slice(i, i + 32).join(" "));
+  const out: SemanticSentenceSegment[] = [];
+  for (let i = 0; i < symbols.length; i += 32) out.push({ text: symbols.slice(i, i + 32).join(" ") });
   return out;
+}
+
+function splitSemanticSentences(text: string): string[] {
+  return splitSemanticSentencesWithRanges(text).map(segment => segment.text);
 }
 
 function deriveRoles(symbols: readonly string[], predicateIndex: number, evidenceIds: EvidenceId[] | undefined, quantityTokens: ReadonlyMap<number, QuantityToken>): SemanticRoleBinding[] {
@@ -1584,8 +1613,31 @@ export function propositionNodeRepresentation(atom: SemanticAtom): JsonValue {
     proofClass: atom.proofClass,
     certifiesFactualProof: atom.certifiesFactualProof,
     proofBoundaryReason: atom.proofBoundaryReason ?? null,
-    text: atom.sourceText
+    // The sentence itself is stored only when it cannot be recovered from its evidence span: with exactly
+    // one evidence id and a known range into the span's cleaned text, the node carries a (span, range)
+    // reference and hydration resolves the text from the span. The sentence was the largest field in the
+    // representation and a verbatim second copy of span text the brain already holds.
+    ...(atom.sourceTextRange && atom.evidenceIds.length === 1
+      ? { textRef: { evidenceId: String(atom.evidenceIds[0]), start: atom.sourceTextRange.start, end: atom.sourceTextRange.end } }
+      : { text: atom.sourceText })
   });
+}
+
+/** Resolve a proposition's stored text reference against its evidence span text; undefined when unresolvable. */
+function resolvePropositionTextRef(record: Record<string, JsonValue>, resolveSourceText: ((evidenceId: string) => string | undefined) | undefined): string | undefined {
+  const ref = record.textRef;
+  if (!resolveSourceText || !ref || typeof ref !== "object" || Array.isArray(ref)) return undefined;
+  const fields = ref as Record<string, JsonValue>;
+  const evidenceId = typeof fields.evidenceId === "string" ? fields.evidenceId : "";
+  const start = fields.start;
+  const end = fields.end;
+  if (!evidenceId || typeof start !== "number" || typeof end !== "number"
+    || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) return undefined;
+  const spanText = resolveSourceText(evidenceId);
+  if (spanText === undefined) return undefined;
+  const cleaned = cleanSemanticText(spanText);
+  if (end > cleaned.length) return undefined;
+  return cleaned.slice(start, end);
 }
 
 /** A role's features and normalized form are functions of its value (roleBinding); the node stores the value only. Its evidenceId is the node's own evidence association, restored on read. */
@@ -1617,7 +1669,8 @@ function propositionAtomFromNode(
   node: GraphNode,
   hasher: Hasher,
   dimensions: number,
-  certifyingEvidenceIds: ReadonlySet<string>
+  certifyingEvidenceIds: ReadonlySet<string>,
+  resolveSourceText?: (evidenceId: string) => string | undefined
 ): SemanticAtom | undefined {
   const representation = node.representation;
   if (!representation || typeof representation !== "object" || Array.isArray(representation)) return undefined;
@@ -1634,7 +1687,7 @@ function propositionAtomFromNode(
     const constraint = stored as unknown as SemanticConstraint;
     return { ...constraint, evidenceIds: constraint.evidenceIds ?? [...node.evidenceIds] };
   });
-  const sourceText = typeof record.text === "string" ? record.text : "";
+  const sourceText = typeof record.text === "string" ? record.text : resolvePropositionTextRef(record, resolveSourceText) ?? "";
   const predicateIndex = typeof record.predicateIndex === "number" && Number.isSafeInteger(record.predicateIndex) && record.predicateIndex >= 0
     ? record.predicateIndex : undefined;
   const predicateFeatures = Array.isArray(record.predicateFeatures)

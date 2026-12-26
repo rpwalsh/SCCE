@@ -58,6 +58,13 @@ export interface SemanticAtom {
   modality: string;
   source: string;
   sourceText: string;
+  /**
+   * Char range of sourceText inside the cleaned source text it was split from
+   * (cleanSemanticText / splitSemanticSentencesWithRanges). Present only when the sentence is an exact
+   * substring of that cleaned text, so a stored proposition node can reference its evidence span by
+   * (evidenceId, range) instead of re-materializing the sentence a second time.
+   */
+  sourceTextRange?: { start: number; end: number };
   evidenceIds: EvidenceId[];
   nodeIds: NodeId[];
   vector: number[];

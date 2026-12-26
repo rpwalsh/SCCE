@@ -59,11 +59,13 @@ export interface StoredCorpusConstructionTrainingOptions {
   creativeEventCompiler?: CreativeEventConstructionCompiler;
   languageOnly?: boolean;
   /**
-   * Pooled shard training for initial language learning (wikipedia languageOnly lane, the builder's
-   * wiki lane): acquired articles accumulate to this many characters (the ingestor's shard budget,
-   * default DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS) and train as durable sub-shards instead of one
-   * profile/model/unit inventory per article. Per-article evidence and graph rows are untouched;
-   * reports stay per article and share the sub-shard profile/model artifacts.
+   * Pooled shard training for initial learning (wikipedia; the builder's wiki lane and any full
+   * stored-corpus replay that opts in): acquired articles accumulate to this many characters (the
+   * ingestor's shard budget, default DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS) and train as durable
+   * sub-shards instead of one profile/model/unit inventory per article. Per-article evidence and
+   * graph rows are untouched; reports stay per article and share the sub-shard profile/model
+   * artifacts. Pooling is the default for wikipedia initial learning in both language-only and
+   * full mode (see pooledEnabled below); this option only sizes the shard accumulation budget.
    */
   pooledShardChars?: number;
   /** Durable commit unit inside a pooled shard (default the ingestor's sub-shard target). */
@@ -203,7 +205,16 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
   // Pooled shard training (builder wiki lane): initial-learning wikipedia articles accumulate to the
   // ingestor's shard budget and commit as sub-shards, instead of publishing a profile, KN model,
   // pattern set and unit inventory per article. Evidence/graph acquisition stays per article.
-  const pooledEnabled = input.languageOnly === true && sourceSystem === CORPUS_SOURCE_SYSTEM_IDS.wikipedia
+  // Pooling is the production default for wikipedia initial learning in BOTH modes: a full compile
+  // over a multi-source shard (source-family ranges keep per-source attribution) replaces the
+  // per-article republication of the same profile/model/pattern state. Measured 2026-12-19 on one
+  // 84-article / 550,241-byte block, full mode: per-article published 11,073 units, 1,920 patterns,
+  // 84 profiles/KN models and grew the brain 85.8x for a 140.9x total; pooled published 562 units,
+  // 123 patterns, 3 profiles/KN models, grew 13.2x for a 68.5x total, trained 5.8x faster, and
+  // compiled the same construction/creative/discourse pattern families per shard. Per-article
+  // training remains for lone sub-shard members, sources that already own a profile, and every
+  // non-wikipedia lane.
+  const pooledEnabled = sourceSystem === CORPUS_SOURCE_SYSTEM_IDS.wikipedia
     && !input.corpusSegmentation && !contextualQaOnly && !jointPool;
   const pooledShardChars = Math.max(1, Math.floor(input.pooledShardChars ?? DEFAULT_WIKIPEDIA_NGRAM_SHARD_CHARS));
   const pooledSubShardChars = Math.max(1, Math.floor(input.pooledSubShardChars ?? WIKIPEDIA_LANGUAGE_SUB_SHARD_TARGET_CHARS));
@@ -308,8 +319,12 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
     }
   };
 
+  // Full-mode pooled checkpoints live under their own root: a language-only shard checkpoint must
+  // never satisfy a full-mode replay (or the reverse) — the two compilations publish different
+  // artifacts under the same shard identity, and replayPooledCovered validates recipe ids that do
+  // not distinguish them. The shard URI/profile stay shared, so a full run upgrades the same shard.
   const pooledCheckpointRootUri = (): string =>
-    `scce://stored-corpus-replay/${sourceSystem}/${LANGUAGE_CORPUS_TRAINING_RECIPE_ID}/initial-language-learning/pooled-shard.v1`;
+    `scce://stored-corpus-replay/${sourceSystem}/${LANGUAGE_CORPUS_TRAINING_RECIPE_ID}/initial-language-learning/pooled-shard.v1${input.languageOnly ? "" : "/full"}`;
   const pooledShardDigest = (members: readonly { sourceVersionId: string; contentHash: string; byteLength: number }[]): string =>
     createHasher().digestHex(canonicalStringify([...members]
       .sort((left, right) => left.sourceVersionId.localeCompare(right.sourceVersionId))));
@@ -419,7 +434,7 @@ export async function trainStoredCorpusConstructions(input: StoredCorpusConstruc
         persistProfile: true,
         skipNgramPersistence: false,
         skipNgramObservationPersistence: true,
-        languageOnly: true,
+        ...(input.languageOnly ? { languageOnly: true } : {}),
         ngramMaxOrder: input.ngramMaxOrder,
         ngramMaxCountersPerOrder: input.ngramMaxCountersPerOrder,
         ngramVocabularyLimit: input.ngramVocabularyLimit,
