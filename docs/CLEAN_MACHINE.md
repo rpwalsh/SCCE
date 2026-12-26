@@ -4,9 +4,8 @@
 > not happened.** Everything below is ready to run; until a person who
 > did not write SCCE completes it on a machine that has never held this
 > checkout and records the result here, "reproducible from a clean
-> checkout" remains *partial* in
-> [ACCEPTANCE_SUITE.md](ACCEPTANCE_SUITE.md) Gate 3. The author running
-> this script does not close the item.
+> checkout" remains *partial*. The author running this script does not
+> close the item.
 
 ## What "clean" means
 

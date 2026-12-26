@@ -1,9 +1,7 @@
 # 100-item hardening (2026-12-16, branch fix/100-item-hardening)
 
 As-of 2026-12-16, updated 2026-12-17. This page documents operator-facing
-changes. Measured quality numbers now exist and live in
-[PROOF_2026-12-17.md](PROOF_2026-12-17.md) (55-prompt battery, ingest,
-amplification, calibration), not on this page.
+changes.
 
 ## First run / demo
 - `pnpm init` — idempotent local secrets + data dirs (never ingests/trains).

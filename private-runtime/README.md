@@ -20,9 +20,8 @@ from a private artifact that exists somewhere else:
   ordinary local state, not a withheld component: anyone who runs the
   training commands produces their own.
 - **No production profile.** There is no configuration that "produces the
-  best measured results" being kept back. Measured results are the dated,
-  revision-bound ones in [COMMERCIAL.md](../COMMERCIAL.md) and the
-  [evaluation index](../docs/README.md#evidence-and-evaluation).
+  best measured results" being kept back. No measured results are
+  published.
 
 This directory is kept, empty except for this note, so that anyone who
 followed a link to the old description lands on the correction instead of

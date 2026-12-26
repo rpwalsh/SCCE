@@ -52,10 +52,9 @@ commercial license.
    breach terminates automatically. On termination the evaluator stops
    running SCCE and deletes copies of the source, retaining clause-4
    material and records needed to substantiate published results.
-9. **No warranty.** As-is, to the extent permitted by law. Evaluation
-   results are the dated, revision-bound measurements in
-   [COMMERCIAL.md](../COMMERCIAL.md); nothing here warrants fitness for a
-   regulated use.
+9. **No warranty.** As-is, to the extent permitted by law. No evaluation
+   results are published; nothing here warrants fitness for a regulated
+   use.
 10. **Conversion.** Evaluation fees, if any, **[DECIDE: none / credited
     against a commercial license / separate]**.
 

@@ -5,7 +5,7 @@ only the contract or reference the task needs.
 
 This is the published documentation subset. Detailed method specifications — alignment, transport, segmentation, language
 induction, calibration, and the mathematical appendix — are proprietary and are not published in this repository. They
-are available to licensees and to evaluators under a signed agreement; see [COMMERCIAL.md](../COMMERCIAL.md).
+are available to licensees and to evaluators under a signed agreement.
 
 ## Start here
 
@@ -29,18 +29,11 @@ are available to licensees and to evaluators under a signed agreement; see [COMM
 - [Ingestion-to-runtime build plan](INGESTION_BRAIN_BUILD_PLAN.md) — the Nov 5 frozen build scope, resource and speech
   acceptance gates, and required artifact trail. The full user-built initial brain has not yet passed the whole-machine
   8 GB and learned-speech qualification.
-- [Ingestion recovery audit](INGESTION_RECOVERY_AUDIT.md) — recorded incident analysis, repairs, audits, and bounded
-  verification evidence. Stored-data integrity and completed jobs do not establish conversational quality.
 
 ## Evidence and evaluation
 
-- [Measured proof run, 2026-12-17](PROOF_2026-12-17.md) — ingest throughput, storage amplification, the 55-prompt battery, calibration, and the rare-math ablation, with what is not done stated plainly.
 - [Rare-math inventory](RARE_MATH_INVENTORY.md) — the `0.19782` trace (`sigmoid(-1.4)`, test fixture only), invented-constant neutralization, and its battery ablation.
 - [Gate audit](GATE_AUDIT.md) — ceremony gates removed from answering/activation; real safety/provenance gates kept.
-- [Acceptance suite](ACCEPTANCE_SUITE.md) — twenty behaviours the architecture must demonstrate, with the coverage
-  each has today.
-- [Ablation](ABLATION.md) — what each component is worth, measured by disabling it. Regenerated from the run's own
-  records by `tools/ablation-delta.mjs`; no figure in it is hand-written.
 - [Public review contract](PUBLIC_REVIEW_CONTRACT.md) — the evidence required before a reproducible public-review
   claim, and what a third party would need to run.
 - [Runtime reachability](RUNTIME_REACHABILITY.json) — every exported symbol, whether a real entry point reaches it,

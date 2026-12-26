@@ -5,15 +5,12 @@
 SCCE turns documents, conversations, books, and source code into persistent cognitive structure. It learns language and program patterns, connects knowledge in a graph, and brings reasoning, planning, response composition, and local actions into one runtime.
 
 > **Claims and evidence.** Capability statements in this README describe
-> what the code is built to do. Measured results — the sealed cloze
-> benchmark, ablation, latency — are dated, revision-bound, and recorded in
-> [COMMERCIAL.md](COMMERCIAL.md), the
-> [2026-12-17 measured proof run](docs/PROOF_2026-12-17.md), and the
-> [evaluation index](docs/README.md#evidence-and-evaluation), including
-> where a lexical baseline beats SCCE. Repository counts (schema version,
-> test files) are generated, not hand-written: see
-> [docs/REPO_FACTS.md](docs/REPO_FACTS.md). Where this README and a dated
-> measurement disagree, the measurement wins.
+> what the code is built to do. No measured results are published: earlier
+> run reports were removed on 2026-12-25 because they were produced by
+> running unfinished code, and numbers from unfinished code are not
+> evidence. Measurements will be recorded when the finished code is run.
+> Repository counts (schema version, test files) are generated, not
+> hand-written: see [docs/REPO_FACTS.md](docs/REPO_FACTS.md).
 
 Your material becomes persistent memory the engine can work with. Add sources, ask questions, explore connections, work on a project, and carry the learned state into the next session.
 
@@ -113,6 +110,6 @@ Fastest proof, with Docker: `node tools/init.mjs`, `docker compose up --build`, 
 | `packages/cli` | Ingestion, training, inspection, and operations |
 | `packages/vscode` | Reviewed workspace integration |
 
-[Commercial licensing](COMMERCIAL.md) · [Evaluation license proposal](docs/EVALUATION_LICENSE.md) · [Source terms](LICENSE) · [Support](docs/SUPPORT.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+[Evaluation license proposal](docs/EVALUATION_LICENSE.md) · [Source terms](LICENSE) · [Support](docs/SUPPORT.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 [![Ryan P. Walsh](.github/ryan-p-walsh.svg)](https://github.com/rpwalsh)

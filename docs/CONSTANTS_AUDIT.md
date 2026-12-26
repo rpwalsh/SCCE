@@ -77,12 +77,10 @@ scoring constants are principled vs invented?
 
 ## Not done / caveats
 
-- Battery impact since measured on a 12-prompt subset against the proof
-  brain (rare-math neutralization, which includes these changes):
-  factual/creative/code outputs identical to base, mean latency
-  25.9 s -> 23.3 s. See [RARE_MATH_INVENTORY.md](RARE_MATH_INVENTORY.md)
-  and [PROOF_2026-12-17.md](PROOF_2026-12-17.md). The full 55x2 was not
-  run.
+- Battery impact of the rare-math neutralization was measured on a
+  12-prompt subset against an unfinished tree; those run numbers were
+  removed on 2026-12-25 with the other premature run reports and are not
+  evidence. See [RARE_MATH_INVENTORY.md](RARE_MATH_INVENTORY.md).
 - Pre-existing test failures at base a9b3dbc (verified in a clean
   worktree): creative-selection-calibration (1),
   candidate-commitment-admission (2), kneser-ney-prediction-context

@@ -3,10 +3,9 @@
 Status: historical plan (Nov 2026), superseded where it conflicts with
 the current direction: SCCE is a local PostgreSQL-backed runtime and
 stays that way — there is no Cloudflare rewrite, and the Cloudflare
-Pages hosting requirement below is not current direction. Latest
-measured results: `PROOF_2026-12-17.md`; recovery history in
-`INGESTION_RECOVERY_AUDIT.md`. The saved 32-document training batch is a
-diagnostic candidate, not a qualified conversational brain.
+Pages hosting requirement below is not current direction. The saved
+32-document training batch is a diagnostic candidate, not a qualified
+conversational brain.
 
 User-directed scope update, 2026-11-05: first deliver a useful initial brain
 that users build from bounded source inputs on a machine with 8 GB RAM.
@@ -26,7 +25,7 @@ Implementation has started. Parser/source-preservation regressions, the real
 storage. Full dump/index hashes are verified. Factory-identified candidate-to-graph
 bindings and a bounded graph/requirement/graph refinement are implemented; focused
 runtime/ablation regressions and the build pass. Full-suite results are recorded in
-`INGESTION_RECOVERY_AUDIT.md`. Publication
+Publication
 qualification, canonical interrupted-build equivalence and learned-speech
 acceptance remain unfinished; new Wikipedia candidates stay in VALIDATING.
 

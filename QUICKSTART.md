@@ -156,4 +156,4 @@ no paid GitHub CI behind this repository: the local gate is the gate.
 `pnpm hooks:install` installs the local pre-push hook (see
 [engineering guide](docs/ENGINEERING_GUIDE.md#local-gates-no-paid-ci)).
 `pnpm facts:check` verifies the numbers quoted in the docs against a fresh
-count. Capability and resource results have their own revision-bound evidence in the [evaluation index](docs/README.md#evidence-and-evaluation) and [recovery audit](docs/INGESTION_RECOVERY_AUDIT.md).
+count.
