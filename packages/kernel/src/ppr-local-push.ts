@@ -140,8 +140,14 @@ function push(
     // Losing it here would break the mass-conservation property this
     // algorithm exists to guarantee (the `|pi-pihat|_1 = |r|_1` invariant
     // only holds if every unit of removed residual lands somewhere).
-    residual.set(seedNodeId, (residual.get(seedNodeId) ?? 0) + continuing);
+    // Order matters (V2 salvage, scce-v2 turn/activate.ts): zero the
+    // pushed node FIRST and land the re-injected mass after. When the
+    // dangling node IS the seed, the previous order set the seed's
+    // residual to the re-injected total and then zeroed it, silently
+    // dropping the continuing mass and breaking conservation for a
+    // dangling seed.
     residual.set(nodeId, 0);
+    residual.set(seedNodeId, (residual.get(seedNodeId) ?? 0) + continuing);
     return;
   }
   for (const edge of outEdges.get(nodeId) ?? []) {
